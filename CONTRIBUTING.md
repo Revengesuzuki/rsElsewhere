@@ -1,0 +1,17 @@
+# Contributing
+
+A bug report helps most when it has the command you ran, the full output, and what `rselsewhere --doctor` prints. If a country shows `passed` although a setting never reached the tests, please report it even if you are not sure. That is the kind of bug this project cares about most.
+
+To build and test:
+
+```sh
+cmake -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Tests for a language you have not installed are skipped. CI runs all of them.
+
+To add a language or a test tool, include a small project under `tests/fixtures` with one planted bug that must be found and one clean test that must not be reported. Copy console output for `tests/unit.cpp` from a real run.
+
+Please do not name a bug in someone else's project here before its maintainers have answered.

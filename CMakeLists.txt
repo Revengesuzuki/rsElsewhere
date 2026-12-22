@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 0.2.0 LANGUAGES CXX)
+project(rselsewhere VERSION 0.3.0 LANGUAGES CXX)
 
 if(WIN32)
   message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. Windows support is on the roadmap.")

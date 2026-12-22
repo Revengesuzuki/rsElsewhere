@@ -38,24 +38,25 @@ rselsewhere -- npm test
 | Choose the countries by their two-letter codes | `--countries XX,YY` |
 | Choose the language too, where a country has several | `--countries XX:fr` |
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
+| Get the results as JSON | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
 | See what your machine can check | `--doctor` |
 
-The exit code is 0 when nothing differs, 1 when something does, 2 when your tests fail before any setting is changed, and 3 when some countries could not be checked.
+The exit code is 0 when nothing differs, 1 when something does, 3 when some countries could not be checked fully, and 4 when your tests fail before any setting is changed. `rselsewhere --help` lists the rest.
 
 ## Install
 
 <img align="right" width="130" src="docs/images/download.webp" alt="A parcel with a cable and a plug in it">
 
-It runs on Linux. On Ubuntu 24.04, or another x86_64 Linux with glibc 2.38 or newer, take the archive and `SHA256SUMS.txt` from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
+It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on Ubuntu 18.04, Debian 10, CentOS 7 and later ones), take the archive and `SHA256SUMS.txt` from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-0.2.0-linux-x86_64.tar.gz
-sudo install rselsewhere-0.2.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-0.3.0-linux-x86_64.tar.gz
+sudo install rselsewhere-0.3.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
-Everywhere else, build it. You need CMake 3.20 and a C++20 compiler.
+On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
 
 ```sh
 git clone https://github.com/Revengesuzuki/rsElsewhere
@@ -91,6 +92,7 @@ JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest,
 |---|---|
 | `passed` | The same tests pass there. |
 | `time zone passed` | They pass, but this language ignores the system language, so only the time zone was checked. |
+| `INCOMPLETE` | Nothing failed, but fewer tests ran there than at home. |
 | `2 failed only here` | Two tests behave differently there. The fault may be in your code or in the test. |
 | `NOT APPLIED` | The setting did not reach your tests, so there is no result. This is never shown as a pass. |
 
@@ -125,7 +127,7 @@ rselsewhere_test(my_tests)
 
 Without CMake, include [cpp/rselsewhere.hpp](cpp/rselsewhere.hpp) in one source file of the test program. It does nothing unless rsElsewhere is running. Add `STREAMS` after the target name to change `std::cout` and `std::stringstream` as well.
 
-If the helper is missing, rsElsewhere tells you that only the time zone changed.
+Without the helper, rsElsewhere reports `time zone passed`. If your tests already call `setlocale(LC_ALL, "")`, you do not need it: add `--sets-locale` instead.
 
 ## Good to know
 
@@ -135,7 +137,7 @@ If the helper is missing, rsElsewhere tells you that only the time zone changed.
 
 It sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched.
 
-If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. While such a locale is in use, the test command cannot see the other system locales.
+If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install.
 
 rsElsewhere makes no network requests. Your tests still do whatever they normally do.
 
@@ -160,7 +162,10 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
-- The macOS code is written but nobody has tried it yet. There is no Windows version.
+- macOS has fewer locales than Linux and no files to build more. Python, PHP, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, JavaScript, TypeScript and C# can check all 12. For Rust, only the time zone changes.
+- Alpine's C library has no other languages. Python, PHP, C and C++ tests can only check time zones there, with `--only XX:zone`.
+- Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
+- There is no Windows version.
 - It does not change the date, so leap day and New Year bugs stay hidden.
 
 </details>
