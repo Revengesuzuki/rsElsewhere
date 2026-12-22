@@ -41,6 +41,7 @@ public:
     struct Entry {
         bool available = false;
         std::string locpath;  // set when we had to build it
+        std::string problem;  // set when it is not available
     };
     const Entry& get(const std::string& posix_name);
     const std::filesystem::path& scratch() const { return dir_; }
@@ -55,7 +56,7 @@ EnvChanges settings_env(Language lang, const Country& country, Parts parts, Loca
 // Starts a small program in the same runtime and asks it what it sees.
 // Returns an empty string when the setting took effect, otherwise the reason.
 std::string probe(Language lang, const std::vector<std::string>& command, const Country& country, Parts parts,
-                  const EnvChanges& env, const std::filesystem::path& scratch);
+                  const EnvChanges& env, LocaleStore& locales);
 
 // A .NET test project built with InvariantGlobalization ignores every language.
 std::string invariant_dotnet_project(const std::filesystem::path& dir);

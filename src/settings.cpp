@@ -34,15 +34,23 @@ public class RsProbe {
 }
 )";
 
+// A Node built with English data still names the locale it was asked for.
 constexpr const char* kJsProbe =
-    "const o=Intl.DateTimeFormat().resolvedOptions(),l=new Intl.Locale(o.locale),"
+    "const o=Intl.DateTimeFormat().resolvedOptions(),"
+    "l=Intl.NumberFormat.supportedLocalesOf('fr').length||/^en/.test(o.locale)?new Intl.Locale(o.locale)"
+    ":{language:'english-only'},"
     "f=s=>-new Date(s*1000).getTimezoneOffset();"
     "console.log('probe',l.language,l.region||'-',f(1799971200),f(1815609600))";
+
+// musl accepts any locale name and then ignores it, so also try one that cannot exist.
+constexpr const char* kFakeLocale = "xx_XX.UTF-8";
 
 constexpr const char* kPythonProbe =
     "import locale,datetime as d\n"
     "try: n=locale.setlocale(locale.LC_ALL,'')\n"
     "except locale.Error: n='C'\n"
+    "try: locale.setlocale(locale.LC_ALL,'xx_XX.UTF-8'); n='no-locales'\n"
+    "except locale.Error: pass\n"
     "p=(n.split('.')[0].split('@')[0]+'_-').split('_')\n"
     "f=lambda s:int(d.datetime.fromtimestamp(s,d.timezone.utc).astimezone().utcoffset().total_seconds()//60)\n"
     "print('probe',p[0],p[1],f(1799971200),f(1815609600))\n";
@@ -50,6 +58,8 @@ constexpr const char* kPythonProbe =
 constexpr const char* kCsharpProbe = R"(using System;
 using System.Globalization;
 string[] name = CultureInfo.CurrentCulture.Name.Split('-');
+if (name[0] is not ("" or "en") && !Array.Exists(CultureInfo.GetCultures(CultureTypes.NeutralCultures), c => c.Name == "fr"))
+    name = new[] { "english-only" };
 int Offset(long s) => (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeSeconds(s)).TotalMinutes;
 Console.WriteLine(FormattableString.Invariant(
     $"probe {(name[0] == "" ? "-" : name[0])} {(name.Length > 1 ? name[^1] : "-")} {Offset(1799971200)} {Offset(1815609600)}"));
@@ -86,6 +96,7 @@ func main() { fmt.Println("probe - -", offset(1799971200), offset(1815609600)) }
 constexpr const char* kPhpProbe =
     "$n=setlocale(LC_ALL,'')?:'C';"
     "if($n!=='C'&&class_exists('Locale'))$n=Locale::getDefault();"
+    "if(setlocale(LC_ALL,'xx_XX.UTF-8'))$n='no-locales';"
     "$p=explode('_',preg_replace('/[.@].*/','',$n));"
     "echo 'probe ',$p[0],' ',count($p)>1?end($p):'-',' ',intdiv((int)date('Z',1799971200),60),"
     "' ',intdiv((int)date('Z',1815609600),60),\"\\n\";";
@@ -189,6 +200,18 @@ bool zone_exists(const std::string& zone) {
     return fs::exists(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone);
 }
 
+std::string why_no_locale(const std::string& name, const RunResult& localedef) {
+    const std::string missing = "this system has no " + name + " locale";
+    if (!localedef.started) return missing;
+    const fs::path sources = "/usr/share/i18n";
+    if (!fs::exists(sources / "locales/en_US"))
+        return missing + " and no files to build it from. Install locales (Debian, Ubuntu), "
+                         "glibc-locale-source (Fedora, RHEL) or glibc-i18ndata (openSUSE)";
+    if (fs::exists(sources / "charmaps/UTF-8.gz") && !run_process({"gzip", "--version"}, {}, std::chrono::seconds(10)).started)
+        return missing + ", and localedef needs gzip to build it";
+    return missing;
+}
+
 bool system_has(const std::string& name) {
     locale_t l = newlocale(LC_ALL_MASK, name.c_str(), static_cast<locale_t>(nullptr));
     if (!l) return false;
@@ -272,7 +295,11 @@ Follows follows(Language lang, const fs::path& dir) {
     };
     // chrono and time only know the local zone with the feature that adds these.
     const bool zone = uses("chrono", "\"iana-time-zone") || uses("time", "\"num_threads") || uses("jiff");
+#ifdef __APPLE__
+    const bool language = false;  // sys-locale asks macOS itself, not the environment
+#else
     const bool language = uses("sys-locale");
+#endif
     if (zone && language) return {};
     if (zone) return {false, true, "no crate here reads the system language"};
     if (language) return {true, false, "no crate here reads the time zone"};
@@ -289,11 +316,13 @@ const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
         // localedef only writes where we point it, and needs no root for that.
         fs::path dir = dir_ / "locales" / name;
         fs::create_directories(dir);
-        run_process({"localedef", "-i", name, "-f", "UTF-8", (dir / (name + ".UTF-8")).string()}, {},
-                    std::chrono::seconds(60));
+        const RunResult r = run_process({"localedef", "-i", name, "-f", "UTF-8", (dir / (name + ".UTF-8")).string()},
+                                        {}, std::chrono::seconds(60));
         if (fs::exists(dir / (name + ".UTF-8") / "LC_CTYPE")) {
             e.available = true;
             e.locpath = dir.string();
+        } else {
+            e.problem = why_no_locale(name, r);
         }
     }
     return known_.emplace(name, e).first->second;
@@ -327,7 +356,8 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
 }
 
 std::string probe(Language lang, const std::vector<std::string>& command, const Country& c, Parts parts,
-                  const EnvChanges& env, const fs::path& scratch) {
+                  const EnvChanges& env, LocaleStore& locales) {
+    const fs::path& scratch = locales.scratch();
     if (parts.zone && !zone_exists(c.zone)) return "no time zone data for " + c.zone;
 
     // Each test binary reads the variables itself; follows() has looked at Cargo.lock.
@@ -374,8 +404,13 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
     if (!seen) return "could not run a check with " + base_name(argv[0]);
     if (lang == Language::go || lang == Language::ruby) parts.language = false;
     if (parts.language && (seen->language != c.language || seen->region != c.code)) {
-        std::string got = seen->language + "_" + seen->region;
-        return base_name(argv[0]) + " still sees " + got + " instead of " + c.posix_locale();
+        const std::string program = argv[0] == g_self ? "a C program" : base_name(argv[0]);
+        if (seen->language == "english-only") return program + " was built without data for other languages";
+        if (seen->language == "no-locales") return "the C library here (musl) has no other languages";
+        const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
+                               lang == Language::other;
+        if (c_library && !locales.get(c.posix_locale()).problem.empty()) return locales.get(c.posix_locale()).problem;
+        return program + " still sees " + seen->language + "_" + seen->region + " instead of " + c.posix_locale();
     }
     if (parts.zone) {
         // Runtimes rename zones (Asia/Katmandu), so compare offsets.
@@ -440,6 +475,7 @@ void set_self_path(std::string path) { g_self = std::move(path); }
 int self_probe() {
     const char* set = std::setlocale(LC_ALL, "");
     std::string name = set ? set : "C";
+    if (std::setlocale(LC_ALL, kFakeLocale)) name = "no-locales";
     name = name.substr(0, name.find_first_of(".@"));
     size_t cut = name.find('_');
     std::string lang = name.substr(0, cut);

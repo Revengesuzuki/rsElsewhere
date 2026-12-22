@@ -115,7 +115,7 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     report.country = country;
 
     const EnvChanges env = settings_env(language_, country, options_.parts, locales_);
-    report.reason = probe(language_, options_.command, country, options_.parts, env, scratch_.path());
+    report.reason = probe(language_, options_.command, country, options_.parts, env, locales_);
     if (report.reason.empty() && language_ == Language::csharp && options_.parts.language)
         if (std::string project = invariant_dotnet_project(dir_); !project.empty())
             report.reason = project + " is built with InvariantGlobalization, so no language reaches it";

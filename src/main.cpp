@@ -203,7 +203,7 @@ int doctor() {
         std::string reason;
         for (const auto& c : countries) {
             if (interrupted()) return 130;
-            std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), scratch.path());
+            std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), locales);
             if (!why.empty()) failed.push_back(c.code), reason = why;
             if (why.rfind("could not run", 0) == 0) break;  // not installed
         }
