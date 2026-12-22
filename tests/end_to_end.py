@@ -109,7 +109,9 @@ elif which == "cpp":
         out = run(build, "--countries", "TR,NP", "--", "ctest", code=1)
         assert "reads_decimal" in block(out, "Türkiye") and "epoch_minute" in nepal(build, out, "ctest")
         assert "rselsewhere.hpp" not in out
-        subprocess.run(["cmake", "-DWITHOUT_HELPER=ON", build], check=True, capture_output=True)
+    # A folder of its own: the make on macOS misses changes within one second.
+    with tempfile.TemporaryDirectory() as build:
+        subprocess.run(["cmake", "-DWITHOUT_HELPER=ON", "-S", fixtures / "cpp", "-B", build], check=True, capture_output=True)
         subprocess.run(["cmake", "--build", build], check=True, capture_output=True)
         out = run(build, "--countries", "TR", "--", "ctest", code=0)
         assert "did not load rselsewhere.hpp" in out and "time zone passed" in block(out, "Türkiye")
