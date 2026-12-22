@@ -116,7 +116,7 @@ JO,Jordan,ar-JO,Asia/Amman,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧
 KZ,Kazakhstan,ru-KZ,Asia/Almaty,7,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
 KE,Kenya,sw-KE,Africa/Nairobi,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
 KI,Kiribati,en-KI,Pacific/Tarawa,3,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
-XK,Kosovo,sq-XK,,0,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+XK,Kosovo,sq-XK,Europe/Belgrade,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
 KW,Kuwait,ar-KW,Asia/Kuwait,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
 KG,Kyrgyzstan,ky-KG,Asia/Bishkek,1,comma,NBSP,latn,gregory,ydm,h23,,ltr,"1 234 567,5","2027-04-03",quick
 LA,Laos,lo-LA,Asia/Vientiane,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
