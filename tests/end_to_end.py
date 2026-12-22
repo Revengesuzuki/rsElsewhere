@@ -203,7 +203,7 @@ elif which == "jobs":
     with tempfile.TemporaryDirectory() as parent:
         cwd = pathlib.Path(parent) / "p"
         shutil.copytree(fixtures / "python", cwd)
-        cmd = ["--countries", "US,TR,NP", "--", sys.executable]
+        cmd = ["--countries", "US,TR,FR", "--", sys.executable]
         out = both(cwd, *cmd, "test_report.py", code=1)
         assert "each in its own copy" in out
 
