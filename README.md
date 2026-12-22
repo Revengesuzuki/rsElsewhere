@@ -39,7 +39,7 @@ rselsewhere -- npm test
 | Choose the language too, where a country has several | `--countries XX:fr` |
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
 | Try three countries at a time | `--jobs 3` |
-| Get the results as JSON | `--json FILE` |
+| Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
 | See what your machine can check | `--doctor` |
 
@@ -179,6 +179,16 @@ In C#, test names come from the TRX report, which `dotnet test` is asked for thr
 PHP ignores the `TZ` variable. rsElsewhere sets `date.timezone` through an extra ini folder that exists only during the run. A framework that sets its own time zone at start-up still wins.
 
 tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through.
+
+</details>
+
+<details>
+<summary><b>What you can build on</b></summary>
+<br>
+
+Until 2.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
+
+The text on the screen, the Markdown summary, the output of `--doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
 
 </details>
 

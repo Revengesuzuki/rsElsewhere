@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 0.4.0 LANGUAGES CXX)
+project(rselsewhere VERSION 1.0.0 LANGUAGES CXX)
+set(PRERELEASE "-rc.3")  # empty for a release
 
 if(WIN32)
   message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. Windows support is on the roadmap.")
@@ -22,7 +23,7 @@ target_compile_options(rse PRIVATE -Wall -Wextra -Wpedantic)
 add_executable(rselsewhere src/main.cpp)
 target_link_libraries(rselsewhere PRIVATE rse)
 target_compile_options(rselsewhere PRIVATE -Wall -Wextra -Wpedantic)
-target_compile_definitions(rselsewhere PRIVATE RSE_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(rselsewhere PRIVATE RSE_VERSION="${PROJECT_VERSION}${PRERELEASE}")
 install(TARGETS rselsewhere RUNTIME DESTINATION bin)
 
 include(CTest)

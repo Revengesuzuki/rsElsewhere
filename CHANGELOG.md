@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.0
+
+- The options, exit codes, JSON fields and action inputs now stay the same until 2.0.
+- The JSON report is [documented](docs/json.md).
+- Fixed: Java printed `Picked up JAVA_TOOL_OPTIONS` in other countries, and tests that expect an empty error output failed because of it. The variable is now set only where the system lacks the locale.
+- Fixed: Jest tests outside `describe()` were not named, only the exit code was reported.
+- Fixed: Jest tests of the same name in different files were treated as one test. Names now start with the file.
+
 ## 0.4.0
 
 - Added `--jobs N`, which tries several countries at a time, each in its own copy of the project. What goes wrong in a copy is tried again alone before it is reported.
