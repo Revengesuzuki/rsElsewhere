@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
   workflow_dispatch:
 
@@ -33,3 +33,71 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
         env:
           RSELSEWHERE_TEST_ALL: 1  # fail instead of skipping a missing language
+
+  # The download, tried on systems older than the one it was built for.
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sh tools/package.sh
+      - run: |
+          try() {
+            echo "::group::$1"
+            docker run --rm -v "$PWD:/src:ro" "$1" sh -euc "$2"'
+              for t in usage python; do
+                python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t
+              done'
+            echo "::endgroup::"
+          }
+          try amazonlinux:2 'yum install -y -q python3 glibc-locale-source tzdata gzip;'
+          try rockylinux:8 'dnf install -y -q python39 glibc-locale-source tzdata;'
+          try ubuntu:20.04 'apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 locales tzdata;'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS.txt
+
+  # musl accepts every locale name and applies none of them.
+  alpine:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/src:ro" alpine sh -euc '
+            apk add -q g++ cmake make python3 tzdata php nodejs
+            cmake -S /src -B /tmp/build
+            cmake --build /tmp/build -j4
+            /tmp/build/tests/unit
+            python3 /src/tests/end_to_end.py /tmp/build/rselsewhere musl'
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          for tool in go php kotlinc; do
+            command -v $tool || brew install --quiet "$(echo $tool | sed s/kotlinc/kotlin/)"
+          done
+      - run: cmake -B build
+      - run: cmake --build build -j3
+      - run: |
+          sw_vers
+          command -v localedef || echo "no localedef"
+          locale -a | grep -c UTF-8
+          build/rselsewhere --doctor
+      - run: ctest --test-dir build --output-on-failure
+        env:
+          RSELSEWHERE_TEST_ALL: 1
