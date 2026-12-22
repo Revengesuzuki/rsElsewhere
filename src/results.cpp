@@ -167,13 +167,199 @@ bool read_file(const fs::path& p, std::string& out) {
     return true;
 }
 
+void parse_report(std::string_view xml, TestResults& into) {
+    if (!parse_junit(xml, into)) parse_trx(xml, into);
+}
+
 void read_reports(const fs::path& dir, fs::file_time_type since, TestResults& into) {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (it->path().extension() != ".xml" || !it->is_regular_file(ec)) continue;
+        const auto type = it->path().extension();
+        if ((type != ".xml" && type != ".trx") || !it->is_regular_file(ec)) continue;
         auto written = it->last_write_time(ec);
         std::string xml;
-        if (!ec && written >= since && read_file(it->path(), xml)) parse_junit(xml, into);
+        if (!ec && written >= since && read_file(it->path(), xml)) parse_report(xml, into);
+    }
+}
+
+// The non-empty lines after `from`, up to the first gap.
+std::string paragraph(const std::vector<std::string_view>& lines, size_t from) {
+    std::string out;
+    for (size_t i = from; i < lines.size() && i < from + 12; ++i) {
+        const std::string_view l = trim(lines[i]);
+        if (l.empty()) break;
+        if (starts(l, "--- Expected") || starts(l, "+++ Actual") || starts(l, "@@")) continue;
+        if (!out.empty()) out += "  ";
+        out += l;
+    }
+    return one_line(out);
+}
+
+std::string json_text(const std::string& s) {
+    std::string out;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] != '\\' || i + 1 == s.size()) {
+            out += s[i];
+        } else if (s[++i] == 'u' && i + 4 < s.size()) {
+            append_utf8(out, std::strtoul(s.substr(i + 1, 4).c_str(), nullptr, 16));
+            i += 4;
+        } else {
+            out += s[i] == 'n' || s[i] == 't' ? ' ' : s[i];
+        }
+    }
+    return out;
+}
+
+void parse_go(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex failed(R"(^\s*--- FAIL: (.+) \(\d[\d.]*s\)$)");
+    static const std::regex package(R"(^(ok  |FAIL)\t(\S+)(?:\t|\s+\[)(.*)$)");
+    static const std::regex message(R"(^\s+\S+\.go:\d+: .+)");
+    static const std::regex json(R"-(^\{.*"Action":"(\w+)","Package":"([^"]+)"(?:,"Test":"((?:[^"\\]|\\.)*)")?(?:.*"Output":"((?:[^"\\]|\\.)*)")?.*\}$)-");
+
+    std::map<std::string, std::string> found, pending, said;
+    std::string last_message;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::string line(lines[i]);
+        if (line.size() > 4000) continue;
+        if (std::regex_match(line, m, failed)) {
+            // -v prints the message before this line, the short form after it.
+            std::string detail = i + 1 < lines.size() && std::regex_match(std::string(lines[i + 1]), message)
+                                     ? std::string(trim(lines[i + 1])) : last_message;
+            pending.emplace(m[1].str(), one_line(detail));
+            last_message.clear();
+        } else if (std::regex_match(line, message)) {
+            last_message = line;
+        } else if (starts(line, "=== RUN")) {
+            last_message.clear();
+        } else if (std::regex_match(line, m, package)) {
+            into.named = true;
+            const std::string name = m[2].str();
+            if (m[1] == "FAIL" && pending.empty()) found.emplace(name, one_line(m[3].str()));
+            for (const auto& [test, detail] : pending) found.emplace(name + " " + test, detail);
+            pending.clear();
+        } else if (starts(line, "{\"") && std::regex_match(line, m, json)) {
+            into.named = true;
+            const std::string key = m[2].str() + (m[3].matched ? " " + json_text(m[3].str()) : "");
+            const std::string text = json_text(m[4].str());
+            if (std::regex_match(text, message)) said[key] = one_line(text);
+            if (m[1] == "fail") found.emplace(key, said[key]);
+        }
+    }
+    found.merge(pending);
+    // A failing subtest fails its parent and its package too. Keep the innermost.
+    for (const auto& [name, detail] : found) {
+        auto inner = [&](const std::string& prefix) {
+            auto it = found.lower_bound(prefix);
+            return it != found.end() && starts(it->first, prefix);
+        };
+        if (!inner(name + "/") && !inner(name + " ")) into.failures.emplace(one_line(name), detail);
+    }
+}
+
+void parse_rust(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex running(R"(^\s+Running .*\((?:.*/)?(.+)-[0-9a-f]{16}\)$)");
+    static const std::regex block(R"(^---- (.+) stdout ----$)");
+    std::string binary;
+    std::map<std::string, std::string> details;
+    std::vector<std::string> names;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, running)) {
+            binary = m[1].str() + " ";
+        } else if (starts(line, "   Doc-tests ")) {
+            binary = std::string(trim(line).substr(10)) + " ";
+        } else if (std::regex_match(line, m, block)) {
+            for (size_t j = i + 1; j < lines.size() && j < i + 40 && !starts(lines[j], "----"); ++j) {
+                if (!starts(lines[j], "thread '")) continue;
+                std::string text;
+                for (size_t k = j + 1; k < lines.size() && !trim(lines[k]).empty() && !starts(lines[k], "note: "); ++k)
+                    text += std::string(trim(lines[k])) + "  ";
+                details[m[1].str()] = one_line(text);
+                break;
+            }
+        } else if (line == "failures:") {
+            // Printed twice: before the messages and before the list of names.
+            names.clear();
+            for (size_t j = i + 1; j < lines.size() && starts(lines[j], "    "); ++j)
+                names.emplace_back(trim(lines[j]));
+        } else if (starts(line, "test result: ")) {
+            into.named = true;
+            if (starts(line, "test result: FAILED"))
+                for (const auto& n : names) into.failures.emplace(one_line(binary + n), details[n]);
+            names.clear();
+            details.clear();
+        }
+    }
+}
+
+void parse_php(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex section(R"(^There (?:was|were) \d+ (.+):$)");
+    static const std::regex item(R"(^\d+\) (.+)$)");
+    static const std::regex summary(R"(^(OK \(\d+ tests?, .*|Tests: \d+, Assertions: \d+.*|\s*Tests: .*\(\d+ assertions?\))$)");
+    bool failing = false;
+    std::string group;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, section)) {
+            const std::string what = m[1].str();
+            failing = what == "error" || what == "errors" || what == "failure" || what == "failures";
+        } else if (failing && std::regex_match(line, m, item)) {
+            into.failures.emplace(one_line(m[1].str()), paragraph(lines, i + 1));
+        } else if (std::regex_match(line, summary)) {
+            into.named = true;
+            failing = false;
+        } else if (starts(line, " ✘ ")) {  // --testdox, under a line with the class
+            std::string name = group + ": " + std::string(trim(std::string_view(line).substr(5)));
+            std::string_view next = i + 2 < lines.size() ? trim(lines[i + 2]) : "";
+            if (starts(next, "│")) next.remove_prefix(std::string_view("│").size());
+            into.failures.emplace(one_line(name), one_line(next));
+        } else if (starts(trim(line), "FAILED  ") && line.find(" > ") != std::string::npos) {  // Pest
+            std::string_view name = trim(line).substr(8);
+            into.failures.emplace(one_line(name.substr(0, name.find("   "))), paragraph(lines, i + 1));
+        }
+        if (!line.empty() && line[0] != ' ') group = line;
+    }
+}
+
+void parse_ruby(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex kind(R"(^\s*(?:\d+\) )?(?:Failure|Error):$)");
+    static const std::regex minitest(R"(^(\S+#.+?)(?: \[.*\])?:$)");
+    static const std::regex test_unit(R"(^(?:Failure|Error): (\S.*?\(\S+\))(?:: (.*))?$)");
+    static const std::regex rspec(R"(^rspec \S+ # (.+)$)");
+    static const std::regex rspec_item(R"(^\s+\d+\) (.+)$)");
+    static const std::regex summary(R"(^(\d+ runs, \d+ assertions, .*|\d+ tests, \d+ assertions, \d+ failures, .*|\d+ examples?, \d+ failures?.*)$)");
+    std::map<std::string, std::string> details;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, kind) && i + 1 < lines.size()) {
+            const std::string next(lines[i + 1]);
+            if (std::regex_match(next, m, minitest))
+                into.failures.emplace(one_line(m[1].str()), paragraph(lines, i + 2));
+        } else if (std::regex_match(line, m, test_unit)) {
+            std::string detail = m[2].str();
+            for (size_t j = i + 1; detail.empty() && j < lines.size() && !starts(lines[j], "====="); ++j)
+                if (starts(lines[j], "<")) detail = paragraph(lines, j);
+            into.failures.emplace(one_line(m[1].str()), one_line(detail));
+        } else if (std::regex_match(line, m, rspec)) {
+            into.failures.emplace(one_line(m[1].str()), details[one_line(m[1].str())]);
+        } else if (std::regex_match(line, m, rspec_item)) {
+            std::string text;
+            for (size_t j = i + 1; j < lines.size() && j < i + 12 && !starts(trim(lines[j]), "# "); ++j) {
+                const std::string_view l = trim(lines[j]);
+                if (starts(l, "expected") || starts(l, "got")) text += std::string(l) + "  ";
+            }
+            if (text.empty() && i + 1 < lines.size()) text = std::string(lines[i + 1]);
+            details.emplace(one_line(m[1].str()), one_line(text));
+        } else if (std::regex_match(line, summary)) {
+            into.named = true;
+        }
     }
 }
 
@@ -236,6 +422,60 @@ bool parse_junit(std::string_view xml, TestResults& into) {
     return is_report;
 }
 
+bool parse_trx(std::string_view xml, TestResults& into) {
+    struct Failure { std::string id, name, detail; };
+    std::vector<Failure> failed;
+    std::map<std::string, std::string> classes;  // test id -> class
+    bool is_report = false, in_failed = false;
+    std::string defining;
+    for (size_t pos = 0; auto tag = next_tag(xml, pos);) {
+        pos = tag->end;
+        if (tag->closing) {
+            if (tag->name == "UnitTestResult") in_failed = false;
+        } else if (tag->name == "TestRun") {
+            is_report = true;
+        } else if (tag->name == "UnitTestResult") {
+            const std::string outcome = attribute(tag->attributes, "outcome");
+            const bool bad = outcome == "Failed" || outcome == "Error" || outcome == "Timeout" || outcome == "Aborted";
+            if (bad) failed.push_back({attribute(tag->attributes, "testId"), attribute(tag->attributes, "testName"), {}});
+            in_failed = bad && !tag->empty;
+        } else if (tag->name == "Message" && in_failed && failed.back().detail.empty() && !tag->empty) {
+            failed.back().detail = one_line(element_text(xml.substr(pos, xml.find("</Message", pos) - pos)));
+        } else if (tag->name == "UnitTest") {
+            defining = attribute(tag->attributes, "id");
+        } else if (tag->name == "TestMethod") {
+            classes.emplace(defining, attribute(tag->attributes, "className"));
+        }
+    }
+    if (!is_report) return false;
+    into.named = true;
+    for (const auto& f : failed) {
+        // NUnit and MSTest give the bare method name.
+        const std::string cls = classes[f.id];
+        const bool full = cls.empty() || f.name.rfind(cls, 0) == 0;
+        into.failures.emplace(one_line(full ? f.name : cls + "." + f.name), f.detail);
+    }
+    return true;
+}
+
+bool reused_results(std::string_view output) {
+    static const std::regex gradle(R"(^> Task (?:\S*:)?(\w+) (?:UP-TO-DATE|FROM-CACHE)$)");
+    const std::string text = strip_ansi(output);
+    std::smatch m;
+    for (auto l : split_lines(text)) {
+        const std::string line(trim(l));
+        if (line.size() > 4000) continue;
+        if (line.find("ok  \t") != std::string::npos && line.find("\t(cached)") != std::string::npos) return true;
+        if (line.find("ok  \\t") != std::string::npos && line.find("\\t(cached)") != std::string::npos) return true;
+        // "test" and "integrationTest", but not "compileTestJava" or "processTestResources".
+        if (starts(line, "> Task ") && std::regex_match(line, m, gradle)) {
+            const std::string task = m[1].str();
+            if (task == "test" || (task.size() > 4 && task.substr(task.size() - 4) == "Test")) return true;
+        }
+    }
+    return false;
+}
+
 void parse_console(std::string_view raw, TestResults& into) {
     const std::string text = strip_ansi(raw);
     const auto lines = split_lines(text);
@@ -288,6 +528,14 @@ void parse_console(std::string_view raw, TestResults& into) {
             into.named = true;
         }
     }
+    for (auto parse : {parse_go, parse_rust, parse_php, parse_ruby}) {
+        TestResults found;
+        parse(lines, found);
+        // Without its summary line this is not that tool's output.
+        if (!found.named) continue;
+        into.named = true;
+        into.failures.merge(found.failures);
+    }
 }
 
 TestResults collect_results(const fs::path& root, fs::file_time_type since, const std::vector<fs::path>& extra,
@@ -302,9 +550,10 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
         std::error_code entry_error;
         if (!it->is_directory(entry_error)) continue;
         const std::string name = it->path().filename().string();
-        if (name == "node_modules" || name == ".git" || name == ".venv" || it.depth() > 8) {
+        if (name == "node_modules" || name == ".git" || name == ".venv" || name == "vendor" || it.depth() > 8) {
             it.disable_recursion_pending();
-        } else if (name == "surefire-reports" || name == "failsafe-reports" || name == "test-results") {
+        } else if (name == "surefire-reports" || name == "failsafe-reports" || name == "test-results" ||
+                   name == "TestResults") {
             read_reports(it->path(), since, results);
             it.disable_recursion_pending();
         }
@@ -313,7 +562,7 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
         std::string xml;
         if (fs::is_directory(p, ec)) read_reports(p, since, results);
         else if (auto written = fs::last_write_time(p, ec); !ec && written >= since && read_file(p, xml))
-            parse_junit(xml, results);
+            parse_report(xml, results);
     }
     if (!results.named) parse_console(output, results);
     return results;

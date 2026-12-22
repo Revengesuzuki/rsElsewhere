@@ -20,8 +20,7 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
         if (!base.failures.count(name) && !base.flaky.count(name)) out.emplace(name, detail);
 
     // The command broke without naming a test, for example at build time.
-    bool explained = !run.failures.empty() || !base.failures.empty() || !base.flaky.empty();
-    if (exit_code != 0 && !explained)
+    if (exit_code != 0 && run.failures.empty())
         out.emplace("(the command itself)", "exit code " + std::to_string(exit_code));
     return out;
 }
@@ -44,6 +43,19 @@ Checker::Run Checker::run(const EnvChanges& changes, std::chrono::milliseconds t
         std::string addopts = env_or_empty("PYTEST_ADDOPTS");
         env["PYTEST_ADDOPTS"] = addopts + (addopts.empty() ? "" : " ") + "--junitxml=" + xml.string();
         reports.push_back(xml);
+        // tox drops every variable it does not know, TZ and LC_ALL included.
+        std::string tox = env_or_empty("TOX_OVERRIDE");
+        env["TOX_OVERRIDE"] = tox + (tox.empty() ? "" : ";") +
+                              "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE";
+    }
+    if (language_ == Language::csharp) {
+        // MSBuild reads these as properties. The console output is translated, the report is not.
+        fs::path dir = scratch_.path() / ("trx-" + std::to_string(++runs_));
+        fs::create_directories(dir);
+        std::string logger = env_or_empty("VSTestLogger");
+        env["VSTestLogger"] = logger + (logger.empty() ? "" : ";") + "trx";
+        env["VSTestResultsDirectory"] = dir.string();
+        reports.push_back(dir);
     }
 
     const auto since = fs::file_time_type::clock::now();
@@ -77,6 +89,12 @@ Baseline Checker::baseline() {
     Run b = run({}, limit(base), "baseline-2");
     if (interrupted()) return base;
 
+    if (reused_results(b.process.output)) {
+        base.problem = "the second run reused old test results. Add " +
+                       std::string(language_ == Language::go ? "-count=1" : "--rerun-tasks (Gradle) or -count=1 (Go)");
+        return base;
+    }
+
     base.named = a.tests.named && b.tests.named;
     for (const auto& [name, detail] : a.tests.failures)
         (b.tests.failures.count(name) ? (void)base.failures.emplace(name, detail) : (void)base.flaky.insert(name));
@@ -98,20 +116,36 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
 
     const EnvChanges env = settings_env(language_, country, options_.parts, locales_);
     report.reason = probe(language_, options_.command, country, options_.parts, env, scratch_.path());
+    if (report.reason.empty() && language_ == Language::csharp && options_.parts.language)
+        if (std::string project = invariant_dotnet_project(dir_); !project.empty())
+            report.reason = project + " is built with InvariantGlobalization, so no language reaches it";
     if (!report.reason.empty()) {
         report.outcome = Outcome::not_applied;
         return report;
     }
 
+    bool reused = false;
     auto failures = [&](Parts parts, const std::string& suffix) {
         Run r = run(settings_env(language_, country, parts, locales_), limit(base), country.code + suffix);
+        reused |= reused_results(r.process.output);
         auto found = new_failures(base, r.tests, r.process.exit_code);
         if (r.process.timed_out) found.emplace("(the command itself)", "timed out");
         return found;
     };
 
     const auto found = failures(options_.parts, "");
-    if (found.empty() || interrupted()) return report;
+    if (interrupted()) return report;
+    if (found.empty()) {
+        const Follows seen = follows();
+        const bool language = options_.parts.language && seen.language;
+        const bool zone = options_.parts.zone && seen.zone;
+        if (reused) report.reason = "old test results were reused";
+        else if (!language && !zone) report.reason = seen.note;
+        else if (language != options_.parts.language) report.only = "time zone";
+        else if (zone != options_.parts.zone) report.only = "language";
+        if (!report.reason.empty()) report.outcome = Outcome::not_applied;
+        return report;
+    }
     report.outcome = Outcome::differs;
 
     std::map<std::string, std::string> with_language, with_zone;

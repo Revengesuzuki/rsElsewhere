@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <iterator>
 #include <locale.h>
 #include <sstream>
 #ifdef __APPLE__
@@ -45,6 +46,52 @@ constexpr const char* kPythonProbe =
     "p=(n.split('.')[0].split('@')[0]+'_-').split('_')\n"
     "f=lambda s:int(d.datetime.fromtimestamp(s,d.timezone.utc).astimezone().utcoffset().total_seconds()//60)\n"
     "print('probe',p[0],p[1],f(1799971200),f(1815609600))\n";
+
+constexpr const char* kCsharpProbe = R"(using System;
+using System.Globalization;
+string[] name = CultureInfo.CurrentCulture.Name.Split('-');
+int Offset(long s) => (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeSeconds(s)).TotalMinutes;
+Console.WriteLine(FormattableString.Invariant(
+    $"probe {(name[0] == "" ? "-" : name[0])} {(name.Length > 1 ? name[^1] : "-")} {Offset(1799971200)} {Offset(1815609600)}"));
+)";
+
+// Targets whatever SDK is installed and needs no packages, so nothing is downloaded.
+constexpr const char* kCsharpProject = R"(<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework>
+    <UseAppHost>false</UseAppHost>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+</Project>
+)";
+
+constexpr const char* kGoProbe = R"(package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func offset(s int64) int {
+	_, o := time.Unix(s, 0).Zone()
+	return o / 60
+}
+
+func main() { fmt.Println("probe - -", offset(1799971200), offset(1815609600)) }
+)";
+
+// intl reads the environment by itself, everything else needs setlocale().
+constexpr const char* kPhpProbe =
+    "$n=setlocale(LC_ALL,'')?:'C';"
+    "if($n!=='C'&&class_exists('Locale'))$n=Locale::getDefault();"
+    "$p=explode('_',preg_replace('/[.@].*/','',$n));"
+    "echo 'probe ',$p[0],' ',count($p)>1?end($p):'-',' ',intdiv((int)date('Z',1799971200),60),"
+    "' ',intdiv((int)date('Z',1815609600),60),\"\\n\";";
+
+constexpr const char* kRubyProbe =
+    "f=->(s){Time.at(s).utc_offset/60};puts \"probe - - #{f[1799971200]} #{f[1815609600]}\"";
 
 struct Seen {
     std::string language, region;
@@ -87,6 +134,50 @@ bool has_token(const std::vector<std::string>& command, std::initializer_list<st
     return false;
 }
 
+std::string read_text(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Kotlin builds with the same commands as Java, so only the build file tells.
+bool mentions_kotlin(const fs::path& dir) {
+    if (fs::exists(dir / "src/test/kotlin")) return true;
+    for (const char* f : {"build.gradle.kts", "build.gradle", "pom.xml"}) {
+        const std::string text = read_text(dir / f);
+        for (const char* s : {"kotlin(\"", "org.jetbrains.kotlin", "libs.plugins.kotlin"})
+            if (text.find(s) != std::string::npos) return true;
+    }
+    return false;
+}
+
+bool has_file_ending(const fs::path& dir, std::initializer_list<std::string_view> endings) {
+    std::error_code ec;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        for (auto e : endings)
+            if (it->path().extension().string() == e) return true;
+    return false;
+}
+
+// Cargo.lock sits at the workspace root, which may be above us.
+std::string cargo_lock(fs::path dir) {
+    for (;; dir = dir.parent_path()) {
+        if (fs::exists(dir / "Cargo.lock")) return read_text(dir / "Cargo.lock");
+        if (dir == dir.parent_path()) return {};
+    }
+}
+
+// The [[package]] entries of one crate. There can be several versions.
+std::string lock_entries(const std::string& lock, const std::string& crate) {
+    std::string out;
+    const std::string wanted = "[[package]]\nname = \"" + crate + "\"\n";
+    for (size_t at = 0; (at = lock.find(wanted, at)) != std::string::npos;) {
+        const size_t next = lock.find("[[package]]", at + 1);
+        out += lock.substr(at, next == std::string::npos ? next : next - at);
+        at += wanted.size();
+    }
+    return out;
+}
+
 int offset_minutes(std::time_t t) {
     std::tm local{};
     localtime_r(&t, &local);
@@ -110,9 +201,15 @@ bool system_has(const std::string& name) {
 std::string_view language_name(Language l) {
     switch (l) {
         case Language::java: return "Java";
+        case Language::kotlin: return "Kotlin";
         case Language::javascript: return "JavaScript";
         case Language::python: return "Python";
         case Language::cpp: return "C++";
+        case Language::csharp: return "C#";
+        case Language::go: return "Go";
+        case Language::rust: return "Rust";
+        case Language::php: return "PHP";
+        case Language::ruby: return "Ruby";
         case Language::other: break;
     }
     return "other";
@@ -120,15 +217,28 @@ std::string_view language_name(Language l) {
 
 std::optional<Language> parse_language(std::string_view s) {
     if (s == "java") return Language::java;
+    if (s == "kotlin") return Language::kotlin;
     if (s == "js" || s == "javascript" || s == "ts" || s == "typescript") return Language::javascript;
     if (s == "python") return Language::python;
     if (s == "cpp" || s == "c++" || s == "c") return Language::cpp;
+    if (s == "csharp" || s == "c#" || s == "cs" || s == "dotnet") return Language::csharp;
+    if (s == "go") return Language::go;
+    if (s == "rust") return Language::rust;
+    if (s == "php") return Language::php;
+    if (s == "ruby") return Language::ruby;
     if (s == "other") return Language::other;
     return std::nullopt;
 }
 
 Language detect_language(const std::vector<std::string>& cmd, const fs::path& dir) {
-    if (has_token(cmd, {"mvn", "mvnw", "mvnd", "gradle", "gradlew", "java", "ant"})) return Language::java;
+    const Language jvm = mentions_kotlin(dir) ? Language::kotlin : Language::java;
+    if (has_token(cmd, {"mvn", "mvnw", "mvnd", "gradle", "gradlew", "java", "ant"})) return jvm;
+    if (has_token(cmd, {"kotlin", "kotlinc"})) return Language::kotlin;
+    if (has_token(cmd, {"dotnet"})) return Language::csharp;
+    if (has_token(cmd, {"go", "gotestsum", "ginkgo"})) return Language::go;
+    if (has_token(cmd, {"cargo"})) return Language::rust;
+    if (has_token(cmd, {"php", "phpunit", "pest", "paratest", "composer"})) return Language::php;
+    if (has_token(cmd, {"ruby", "rake", "rspec", "bundle", "rails"})) return Language::ruby;
     if (has_token(cmd, {"npm", "npx", "yarn", "pnpm", "node", "bun", "bunx", "deno", "jest", "vitest", "mocha"}))
         return Language::javascript;
     if (has_token(cmd, {"python", "python3", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch"}))
@@ -136,11 +246,38 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has_token(cmd, {"ctest", "cmake", "ninja", "meson"})) return Language::cpp;
 
     auto has = [&](const char* f) { return fs::exists(dir / f); };
-    if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return Language::java;
+    if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return jvm;
+    if (has_file_ending(dir, {".sln", ".slnx", ".csproj"})) return Language::csharp;
+    if (has("go.mod")) return Language::go;
+    if (has("Cargo.toml")) return Language::rust;
+    if (has("composer.json")) return Language::php;
+    if (has("Gemfile")) return Language::ruby;
     if (has("package.json")) return Language::javascript;
     if (has("pyproject.toml") || has("setup.py")) return Language::python;
     if (has("CMakeLists.txt") || has("meson.build") || has("CTestTestfile.cmake")) return Language::cpp;
     return Language::other;
+}
+
+Follows follows(Language lang, const fs::path& dir) {
+    if (lang == Language::go || lang == Language::ruby)
+        return {false, true, std::string(language_name(lang)) + " does not read the system language"};
+    if (lang != Language::rust) return {};
+
+    // std has neither, so it comes down to the crates in use.
+    const std::string lock = cargo_lock(dir);
+    if (lock.empty()) return {false, false, "there is no Cargo.lock here, so it is unclear what these tests read"};
+    auto uses = [&](const char* crate, const char* dependency = "") {
+        const std::string entry = lock_entries(lock, crate);
+        return !entry.empty() && entry.find(dependency) != std::string::npos;
+    };
+    // chrono and time only know the local zone with the feature that adds these.
+    const bool zone = uses("chrono", "\"iana-time-zone") || uses("time", "\"num_threads") || uses("jiff");
+    const bool language = uses("sys-locale");
+    if (zone && language) return {};
+    if (zone) return {false, true, "no crate here reads the system language"};
+    if (language) return {true, false, "no crate here reads the time zone"};
+    return {false, false, "nothing in Cargo.lock reads the system language or time zone (looked for chrono, "
+                          "jiff, time with local-offset, and sys-locale)"};
 }
 
 const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
@@ -165,6 +302,13 @@ const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
 EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStore& locales) {
     EnvChanges env;
     if (parts.zone) env["TZ"] = c.zone;
+    if (parts.zone && lang == Language::php) {
+        // PHP ignores TZ. An empty first entry keeps the usual ini folder.
+        const fs::path dir = locales.scratch() / ("php-" + c.code);
+        fs::create_directories(dir);
+        std::ofstream(dir / "rselsewhere.ini") << "date.timezone=\"" << c.zone << "\"\n";
+        env["PHP_INI_SCAN_DIR"] = env_or_empty("PHP_INI_SCAN_DIR") + ":" + dir.string();
+    }
     if (parts.language) {
         const std::string name = c.posix_locale();
         env["LC_ALL"] = name + ".UTF-8";
@@ -172,7 +316,7 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
         env["LANGUAGE"] = std::nullopt;
         const auto& entry = locales.get(name);
         if (!entry.locpath.empty()) env["LOCPATH"] = entry.locpath;
-        if (lang == Language::java) {
+        if (lang == Language::java || lang == Language::kotlin) {
             // Works even where the system lacks the locale. Keep what the user already set.
             std::string options = env_or_empty("JAVA_TOOL_OPTIONS");
             if (!options.empty()) options += ' ';
@@ -186,8 +330,11 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
                   const EnvChanges& env, const fs::path& scratch) {
     if (parts.zone && !zone_exists(c.zone)) return "no time zone data for " + c.zone;
 
+    // Each test binary reads the variables itself; follows() has looked at Cargo.lock.
+    if (lang == Language::rust) return {};
+
     std::vector<std::string> argv;
-    if (lang == Language::java) {
+    if (lang == Language::java || lang == Language::kotlin) {
         fs::path source = scratch / "RsProbe.java";
         if (!fs::exists(source)) std::ofstream(source) << kJavaProbe;
         std::string home = env_or_empty("JAVA_HOME");
@@ -200,12 +347,32 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
         std::string exe = "python3";
         if (!command.empty() && base_name(command[0]).rfind("python", 0) == 0) exe = command[0];
         argv = {exe, "-c", kPythonProbe};
+    } else if (lang == Language::csharp) {
+        const fs::path project = scratch / "probe-cs", built = project / "out" / "probe.dll";
+        if (!fs::exists(project)) {
+            fs::create_directories(project);
+            std::ofstream(project / "Program.cs") << kCsharpProbe;
+            std::ofstream(project / "probe.csproj") << kCsharpProject;
+            run_process({"dotnet", "build", (project / "probe.csproj").string(), "-o", (project / "out").string(),
+                         "-nodeReuse:false"}, {{"DOTNET_CLI_TELEMETRY_OPTOUT", "1"}}, std::chrono::seconds(180));
+        }
+        if (!fs::exists(built)) return "could not run a check with dotnet";
+        argv = {"dotnet", built.string()};
+    } else if (lang == Language::go) {
+        fs::path source = scratch / "probe.go";
+        if (!fs::exists(source)) std::ofstream(source) << kGoProbe;
+        argv = {"go", "run", source.string()};
+    } else if (lang == Language::php) {
+        argv = {"php", "-r", kPhpProbe};
+    } else if (lang == Language::ruby) {
+        argv = {"ruby", "-e", kRubyProbe};
     } else {
         argv = {g_self, "--self-probe"};
     }
 
     auto seen = run_probe(argv, env);
     if (!seen) return "could not run a check with " + base_name(argv[0]);
+    if (lang == Language::go || lang == Language::ruby) parts.language = false;
     if (parts.language && (seen->language != c.language || seen->region != c.code)) {
         std::string got = seen->language + "_" + seen->region;
         return base_name(argv[0]) + " still sees " + got + " instead of " + c.posix_locale();
@@ -215,6 +382,44 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
         auto want = run_probe({g_self, "--self-probe"}, {{"TZ", c.zone}});
         if (!want || want->winter != seen->winter || want->summer != seen->summer)
             return base_name(argv[0]) + " did not switch to " + c.zone;
+    }
+    return {};
+}
+
+std::string invariant_dotnet_project(const fs::path& dir) {
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name == "node_modules" || name == ".git" || it.depth() > 8) {
+            it.disable_recursion_pending();
+            continue;
+        }
+        constexpr std::string_view ending = ".runtimeconfig.json";
+        if (name.size() <= ending.size() || name.substr(name.size() - ending.size()) != ending) continue;
+        const fs::path bin = it->path().parent_path();
+        const bool tests = fs::exists(bin / "testhost.dll") || fs::exists(bin / "Microsoft.Testing.Platform.dll") ||
+                           fs::exists(bin / "Microsoft.TestPlatform.CoreUtilities.dll");
+        if (tests && read_text(it->path()).find("\"System.Globalization.Invariant\": true") != std::string::npos)
+            return name.substr(0, name.size() - ending.size());
+    }
+    return {};
+}
+
+std::string container_problem(const std::vector<std::string>& cmd) {
+    // Only words that start a command: "pytest tests/docker" is fine.
+    for (const auto& arg : cmd) {
+        const bool script = arg.find(' ') != std::string::npos;
+        if (!script && &arg != &cmd.front()) continue;
+        std::istringstream words(arg);
+        bool first = true;
+        for (std::string w; words >> w;) {
+            if (first)
+                for (std::string_view n : {"docker", "docker-compose", "podman", "sail", "ddev", "lando"})
+                    if (base_name(w) == n)
+                        return "settings do not reach inside " + base_name(w) + ". Run rselsewhere in the container instead.";
+            first = w == "&&" || w == "||" || w == "|" || w.back() == ';';
+        }
     }
     return {};
 }

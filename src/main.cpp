@@ -35,8 +35,9 @@ Options:
   --countries A,B    country codes, with an optional language (CH:fr)
   --tier NAME        quick (12, default), standard (35) or world (250)
   --only CODE:PART   one country, only its "language" or its "zone"
-  --lang NAME        java, js, python, cpp or other; detected by default
-  --junit PATH       also read JUnit XML from this file or folder
+  --lang NAME        java, kotlin, js, python, cpp, csharp, go, rust, php, ruby
+                     or other; detected by default
+  --junit PATH       also read JUnit XML or TRX from this file or folder
   --logs DIR         keep the full output of every run
   --timeout SECONDS  per run; default is ten times the normal run
   --no-cause         skip the two extra runs that name the cause
@@ -108,7 +109,7 @@ Arguments parse(int argc, char** argv) {
         } else if (arg == "--lang") {
             std::string name = value(arg);
             a.options.language = parse_language(name);
-            if (!a.options.language) throw UsageError("--lang takes java, js, python, cpp or other");
+            if (!a.options.language) throw UsageError("--lang takes java, kotlin, js, python, cpp, csharp, go, rust, php, ruby or other");
         } else if (arg == "--junit") {
             a.options.junit.push_back(fs::absolute(value(arg)));
         } else if (arg == "--logs") {
@@ -196,16 +197,23 @@ int doctor() {
     LocaleStore locales(scratch.path());
     std::cout << "rselsewhere " << RSE_VERSION << "\n\n";
     const auto countries = countries_in(Tier::quick);
-    for (Language lang : {Language::java, Language::javascript, Language::python, Language::cpp}) {
+    for (Language lang : {Language::java, Language::javascript, Language::python, Language::cpp, Language::csharp, Language::go,
+                          Language::php, Language::ruby}) {
         std::vector<std::string> failed;
         std::string reason;
         for (const auto& c : countries) {
             if (interrupted()) return 130;
             std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), scratch.path());
             if (!why.empty()) failed.push_back(c.code), reason = why;
+            if (why.rfind("could not run", 0) == 0) break;  // not installed
+        }
+        if (reason.rfind("could not run", 0) == 0) {
+            std::cout << pad(std::string(language_name(lang)), 12) << reason << std::endl;
+            continue;
         }
         std::cout << pad(std::string(language_name(lang)), 12) << countries.size() - failed.size() << " of "
                   << countries.size() << " quick countries";
+        if (!follows(lang, {}).language) std::cout << ", time zone only";
         if (!failed.empty()) {
             std::cout << ", not:";
             for (const auto& f : failed) std::cout << " " << f;
@@ -213,12 +221,14 @@ int doctor() {
         }
         std::cout << std::endl;
     }
+    std::cout << pad("Rust", 12) << "depends on the crates in your Cargo.lock\n";
     return kSame;
 }
 
 int check(const Options& options) {
     const Style style;
     if (std::string problem = caching_problem(options.command); !problem.empty()) throw UsageError(problem);
+    if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
     Checker checker(options);
     std::cout << pad("Your settings", 26) << std::flush;
@@ -238,6 +248,16 @@ int check(const Options& options) {
         std::cout << style.dim("  These tests did not load rselsewhere.hpp. Unless they call setlocale() themselves,\n"
                                "  only the time zone changes. See \"C and C++\" in the README.") << "\n";
 
+    const Follows follows = checker.follows();
+    const bool everything = options.parts.language && options.parts.zone;
+    if (everything && !follows.language && !follows.zone) {
+        std::cout << "NOT APPLIED to any country: " << follows.note << "\n";
+        return kIncomplete;
+    }
+    if (everything && !follows.note.empty())
+        std::cout << style.dim("  Only the " + std::string(follows.zone ? "time zone" : "language") + " is checked: " +
+                               follows.note + ".") << "\n";
+
     int differs = 0, skipped = 0;
     for (const auto& country : options.countries) {
         std::cout << pad(label(country), 26) << std::flush;
@@ -245,7 +265,7 @@ int check(const Options& options) {
         if (interrupted()) return std::cout << "stopped\n", 130;
         switch (r.outcome) {
             case Outcome::same:
-                std::cout << "passed\n";
+                std::cout << (r.only.empty() ? "" : r.only + " ") << "passed\n";
                 break;
             case Outcome::not_applied:
                 ++skipped;

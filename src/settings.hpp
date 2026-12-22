@@ -10,7 +10,7 @@
 
 namespace rse {
 
-enum class Language { java, javascript, python, cpp, other };
+enum class Language { java, kotlin, javascript, python, cpp, csharp, go, rust, php, ruby, other };
 
 std::string_view language_name(Language l);
 std::optional<Language> parse_language(std::string_view s);
@@ -24,6 +24,15 @@ struct Parts {
     bool zone = true;
 };
 
+// Which settings the language's runtime reads at all. Go, for one, has no idea
+// of a system language, so "passed" there would only speak for the time zone.
+struct Follows {
+    bool language = true;
+    bool zone = true;
+    std::string note;  // shown to the user when one of them is missing
+};
+Follows follows(Language lang, const std::filesystem::path& dir);
+
 // Finds system locales and builds missing ones in the temporary folder.
 class LocaleStore {
 public:
@@ -34,6 +43,7 @@ public:
         std::string locpath;  // set when we had to build it
     };
     const Entry& get(const std::string& posix_name);
+    const std::filesystem::path& scratch() const { return dir_; }
 
 private:
     std::filesystem::path dir_;
@@ -47,8 +57,14 @@ EnvChanges settings_env(Language lang, const Country& country, Parts parts, Loca
 std::string probe(Language lang, const std::vector<std::string>& command, const Country& country, Parts parts,
                   const EnvChanges& env, const std::filesystem::path& scratch);
 
+// A .NET test project built with InvariantGlobalization ignores every language.
+std::string invariant_dotnet_project(const std::filesystem::path& dir);
+
 // Commands that would quietly skip the tests on the second run.
 std::string caching_problem(const std::vector<std::string>& command);
+
+// Commands that start the tests somewhere our settings do not reach.
+std::string container_problem(const std::vector<std::string>& command);
 
 // Body of the hidden --self-probe option.
 int self_probe();

@@ -33,6 +33,7 @@ struct CountryReport {
     Country country;
     Outcome outcome = Outcome::same;
     std::string reason;  // why a setting was not applied
+    std::string only;    // "time zone" when that is all this language can show
     std::vector<Difference> differences;
 };
 
@@ -55,6 +56,8 @@ public:
     explicit Checker(const Options& options);
 
     Language language() const { return language_; }
+    // Ask after the baseline: cargo may only write Cargo.lock then.
+    Follows follows() const { return rse::follows(language_, dir_); }
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
 
