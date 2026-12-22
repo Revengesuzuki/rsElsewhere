@@ -1,0 +1,17 @@
+# Roadmap
+
+| Version | Plan |
+|---|---|
+| 0.1 | Java, JavaScript, TypeScript, Python, C and C++ on Linux. Done. |
+| 0.2 | C#, Kotlin, Go, Rust, PHP and Ruby. Each needs a planted bug the tool catches and a clean project it leaves alone. |
+| 0.3 | macOS tried on real machines. Prebuilt downloads. |
+| 0.4 | GitHub Action, JSON output, parallel runs. |
+| 1.0 | A field test on 30 known projects, with every finding checked by hand. |
+| 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, once we have measured how they react. |
+| 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. |
+
+Windows has no version yet because most runtimes there read the language from system settings instead of the environment. Changing those would affect your whole computer, which rsElsewhere will not do.
+
+## Bugs found in other projects
+
+If rsElsewhere finds a bug in a library, tell its maintainers first and give them a small example. We will not list a project here before they have answered.
