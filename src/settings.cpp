@@ -134,13 +134,19 @@ std::optional<Seen> run_probe(const std::vector<std::string>& argv, const EnvCha
 
 std::string base_name(const std::string& path) { return path.substr(path.find_last_of('/') + 1); }
 
+// "python3.12" -> "python", "php8.3" -> "php"
+std::string without_version(const std::string& program) {
+    const size_t end = program.find_last_not_of("0123456789.");
+    return end == std::string::npos ? program : program.substr(0, end + 1);
+}
+
 bool has_token(const std::vector<std::string>& command, std::initializer_list<std::string_view> names) {
     // "sh -c 'cd app && npm test'" arrives as one argument, so look inside too.
     for (const auto& arg : command) {
         std::istringstream words(arg);
         for (std::string w; words >> w;)
             for (auto n : names)
-                if (base_name(w) == n) return true;
+                if (without_version(base_name(w)) == n) return true;
     }
     return false;
 }
@@ -267,7 +273,7 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has_token(cmd, {"ruby", "rake", "rspec", "bundle", "rails"})) return Language::ruby;
     if (has_token(cmd, {"npm", "npx", "yarn", "pnpm", "node", "bun", "bunx", "deno", "jest", "vitest", "mocha"}))
         return Language::javascript;
-    if (has_token(cmd, {"python", "python3", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch"}))
+    if (has_token(cmd, {"python", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch"}))
         return Language::python;
     if (has_token(cmd, {"ctest", "cmake", "ninja", "meson"})) return Language::cpp;
 
