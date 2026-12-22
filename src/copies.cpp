@@ -187,6 +187,10 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count)
             shown.compare(shown.size() - below.size(), below.size(), below) == 0)
             spellings_.push_back(shown.substr(0, shown.size() - below.size()));
     }
+#ifdef __APPLE__
+    // /var, /tmp and /etc are links into /private there.
+    if (starts(root_.string(), "/private/")) spellings_.push_back(root_.string().substr(8));
+#endif
     try {
         const TreeSize size = tree_size(root_);
         const std::uintmax_t need = size.bytes * static_cast<unsigned>(count);
