@@ -404,6 +404,13 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
     // Each test binary reads the variables itself; follows() has looked at Cargo.lock.
     if (lang == Language::rust) return {};
 
+    // These read the C library's locales. Ask the library itself: a PHP built with GNU
+    // gettext says a missing locale was set.
+    const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
+                           lang == Language::other;
+    if (parts.language && c_library)
+        if (const auto& entry = locales.get(c.posix_locale()); !entry.available) return entry.problem;
+
     std::vector<std::string> argv;
     if (lang == Language::java || lang == Language::kotlin) {
         fs::path source = scratch / "RsProbe.java";
@@ -448,9 +455,6 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
         const std::string program = argv[0] == g_self ? "a C program" : base_name(argv[0]);
         if (seen->language == "english-only") return program + " was built without data for other languages";
         if (seen->language == "no-locales") return "the C library here (musl) has no other languages";
-        const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
-                               lang == Language::other;
-        if (c_library && !locales.get(c.posix_locale()).problem.empty()) return locales.get(c.posix_locale()).problem;
         return program + " still sees " + seen->language + "_" + seen->region + " instead of " + c.posix_locale();
     }
     if (parts.zone) {
