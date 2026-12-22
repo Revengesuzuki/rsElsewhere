@@ -12,6 +12,7 @@
 
 #include "check.hpp"
 #include "json.hpp"
+#include "summary.hpp"
 
 #ifndef RSE_VERSION
 #define RSE_VERSION "dev"
@@ -39,9 +40,11 @@ Options:
   --only CODE:PART   one country, only its "language" or its "zone"
   --lang NAME        java, kotlin, js, python, cpp, csharp, go, rust, php, ruby
                      or other; detected by default
+  --jobs N           try N countries at a time, each in its own copy of the project
   --junit PATH       also read JUnit XML or TRX from this file or folder
   --logs DIR         keep the full output of every run
   --json FILE        write the results as JSON; "-" prints them instead of the report
+  --summary FILE     add a Markdown report to the end of this file
   --sets-locale      C and C++: the tests call setlocale(LC_ALL, "") themselves
   --timeout SECONDS  per run; default is ten times the normal run
   --no-cause         skip the two extra runs that name the cause
@@ -73,6 +76,13 @@ std::string self_path(const char* argv0) {
 Country parse_country(const std::string& spec) {
     if (auto c = find_country(spec)) return *c;
     throw UsageError("unknown country \"" + spec + "\", see --list");
+}
+
+int positive(const std::string& s, const char* problem) {
+    int n = 0;
+    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
+    if (ec != std::errc() || end != s.data() + s.size() || n <= 0) throw UsageError(problem);
+    return n;
 }
 
 struct Arguments {
@@ -130,15 +140,14 @@ Arguments parse(int argc, char** argv) {
         } else if (arg == "--json") {
             const std::string file = value(arg);
             a.options.json = file == "-" ? file : fs::absolute(file).string();
+        } else if (arg == "--summary") {
+            a.options.summary = fs::absolute(value(arg)).string();
         } else if (arg == "--sets-locale") {
             a.options.sets_locale = true;
+        } else if (arg == "--jobs") {
+            a.options.jobs = positive(value(arg), "--jobs takes a whole number");
         } else if (arg == "--timeout") {
-            std::string s = value(arg);
-            int seconds = 0;
-            auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), seconds);
-            if (ec != std::errc() || end != s.data() + s.size() || seconds <= 0)
-                throw UsageError("--timeout takes a whole number of seconds");
-            a.options.timeout = std::chrono::seconds(seconds);
+            a.options.timeout = std::chrono::seconds(positive(value(arg), "--timeout takes a whole number of seconds"));
         } else if (arg == "--no-cause") {
             a.options.find_cause = false;
         } else if (arg == "--list") {
@@ -270,6 +279,11 @@ int check(const Options& options) {
         if (!options.json.empty())
             write_json(options.json, json_report(options, checker.language(), checker.checked(), base, reports,
                                                  checker.hidden_locales(), code, RSE_VERSION));
+        if (!options.summary.empty()) {
+            std::ofstream out(options.summary, std::ios::binary | std::ios::app);
+            if (!(out << markdown_report(checker.language(), base, reports)) || !out.flush())
+                throw std::runtime_error("cannot write " + options.summary);
+        }
         return code;
     };
     if (!base.usable) {
@@ -298,10 +312,28 @@ int check(const Options& options) {
         std::cout << style.dim("  Only the " + std::string(follows.zone ? "time zone" : "language") + " is checked: " +
                                follows.note + ".") << "\n";
 
-    int differs = 0, skipped = 0, incomplete = 0;
-    for (const auto& country : options.countries) {
+    std::vector<std::optional<CountryReport>> early(options.countries.size());
+    if (options.jobs > 1 && early.size() > 1) {
+        const std::string problem = checker.prepare_copies();
+        if (interrupted()) return std::cout << "stopped\n", kStopped;
+        if (problem.empty()) {
+            std::cout << style.dim("  " + std::to_string(checker.copies()) + " countries at a time, each in its own copy.") << "\n";
+            early = checker.check_in_copies(base, [&](size_t done) {
+                if (style.on) std::cout << "\r  " << done << " of " << early.size() << " tried" << std::flush;
+            });
+            if (style.on) std::cout << "\r\033[K";
+        } else {
+            std::cout << style.dim("  One country at a time: " + problem + ".") << "\n";
+        }
+    }
+
+    int differs = 0, skipped = 0, incomplete = 0, only_crowded = 0;
+    for (size_t i = 0; i < options.countries.size(); ++i) {
+        const Country& country = options.countries[i];
         std::cout << pad(label(country), 26) << std::flush;
-        const CountryReport r = checker.check(country, base);
+        // What went wrong in a copy may be the crowd's fault, so it is tried again alone.
+        const CountryReport r = early[i] ? *early[i] : checker.check(country, base);
+        only_crowded += checker.copies() && !early[i] && r.outcome == Outcome::same;
         if (interrupted()) return std::cout << "stopped\n", kStopped;
         reports.push_back(r);
         switch (r.outcome) {
@@ -330,6 +362,8 @@ int check(const Options& options) {
     if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";
+    if (only_crowded)
+        std::cout << style.dim(std::to_string(only_crowded) + " went wrong in a copy and passed alone, so --jobs may not suit these tests.") << "\n";
     if (const auto& hidden = checker.hidden_locales(); !hidden.empty())
         std::cout << style.dim("The tests could not see " + std::to_string(hidden.size()) + " installed locales, " + hidden[0] +
                                " among them. A test that asks for one of those by name fails because of that.") << "\n";

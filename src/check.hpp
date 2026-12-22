@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -7,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "copies.hpp"
 #include "results.hpp"
 #include "settings.hpp"
 
@@ -22,6 +24,8 @@ struct Options {
     std::chrono::seconds timeout{0};  // 0: ten times the normal run, at least a minute
     bool find_cause = true;
     bool sets_locale = false;  // the user vouches for setlocale() in the tests
+    int jobs = 1;              // countries at a time, each in its own copy
+    std::string summary;       // file that gets a Markdown report at its end
     std::string json;          // file for the JSON report, "-" for stdout
 };
 
@@ -69,6 +73,14 @@ public:
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
 
+    // Copies the project for options.jobs runs at a time. Returns why it cannot, or empty.
+    std::string prepare_copies();
+    // Tries every country in the copies. Only a clean result counts. The countries
+    // left empty need check(), alone in the original folder.
+    std::vector<std::optional<CountryReport>> check_in_copies(const Baseline& base,
+                                                              const std::function<void(size_t)>& finished);
+    size_t copies() const { return copies_ ? copies_->size() : 0; }
+
     const std::vector<std::string>& hidden_locales() const { return locales_.hidden(); }
 
     // What a difference could show in this run. Set after the baseline.
@@ -84,7 +96,12 @@ private:
         RunResult process;
         TestResults tests;
     };
-    Run run(const EnvChanges& env, std::chrono::milliseconds timeout, const std::string& log_name);
+    // `copy` is the number of a copy, or -1 for the original folder.
+    Run run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy = -1);
+    // Why the settings do not reach the tests, or empty.
+    std::string unreached(const Country& country, const EnvChanges& env);
+    // Fills in the result of a run without new failures.
+    void judge_clean(CountryReport& report, bool reused) const;
     std::filesystem::path marker() const { return scratch_.path() / "cpp-helper-used"; }
     std::chrono::milliseconds limit(const Baseline& base) const;
 
@@ -93,7 +110,8 @@ private:
     Language language_;
     TempDir scratch_;
     LocaleStore locales_;
-    int runs_ = 0;
+    std::optional<Copies> copies_;  // inside scratch_
+    std::atomic<int> runs_ = 0;
 };
 
 }  // namespace rse

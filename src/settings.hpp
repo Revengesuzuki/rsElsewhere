@@ -74,6 +74,9 @@ std::string caching_problem(const std::vector<std::string>& command);
 // Commands that start the tests somewhere our settings do not reach.
 std::string container_problem(const std::vector<std::string>& command);
 
+// Commands whose server would build in the original folder for every copy.
+std::string server_problem(const std::vector<std::string>& command);
+
 // Body of the hidden --self-probe option.
 int self_probe();
 void set_self_path(std::string path);

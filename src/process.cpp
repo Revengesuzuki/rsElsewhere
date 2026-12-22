@@ -5,12 +5,18 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <mutex>
 #include <poll.h>
 #include <stdexcept>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
+#ifdef __linux__
+#include <sched.h>
+#include <sys/mount.h>
+#endif
 
 extern char** environ;
 
@@ -53,6 +59,53 @@ std::string find_program(const std::string& name) {
     return {};
 }
 
+bool write_file(const char* path, const char* text) {
+    const int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const auto size = static_cast<ssize_t>(std::strlen(text));
+    const bool ok = write(fd, text, static_cast<size_t>(size)) == size;
+    close(fd);
+    return ok;
+}
+
+// Prepared before fork, because nothing may allocate after it.
+struct Entry {
+    std::string root, copy, cwd, uid_map, gid_map;
+    struct stat expected {};
+    bool mounted;
+
+    explicit Entry(const Place& p)
+        : root(p.root.string()), copy(p.copy.string()), cwd(p.cwd.string()),
+          uid_map(std::to_string(geteuid()) + " " + std::to_string(geteuid()) + " 1"),
+          gid_map(std::to_string(getegid()) + " " + std::to_string(getegid()) + " 1"), mounted(p.mounted) {
+        stat(copy.c_str(), &expected);
+    }
+
+    // In the child. The mount is private to it and goes away with it.
+    bool enter() const {
+#ifdef __linux__
+        if (mounted) {
+            if (unshare(CLONE_NEWNS) != 0) {
+                if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) return false;
+                write_file("/proc/self/setgroups", "deny");
+                if (!write_file("/proc/self/uid_map", uid_map.c_str()) || !write_file("/proc/self/gid_map", gid_map.c_str()))
+                    return false;
+            }
+            if (mount(nullptr, "/", nullptr, MS_REC | MS_PRIVATE, nullptr) != 0) return false;
+            if (mount(copy.c_str(), root.c_str(), nullptr, MS_BIND, nullptr) != 0) return false;
+            struct stat seen {};
+            if (stat(root.c_str(), &seen) != 0 || seen.st_ino != expected.st_ino || seen.st_dev != expected.st_dev)
+                return false;
+        }
+#else
+        if (mounted) return false;
+#endif
+        return chdir(cwd.c_str()) == 0;
+    }
+};
+
+std::mutex g_fork;
+
 }  // namespace
 
 std::string env_or_empty(const char* name) {
@@ -66,12 +119,13 @@ void install_signal_handlers() {
     sigemptyset(&sa.sa_mask);
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
+    sigaction(SIGHUP, &sa, nullptr);
 }
 
 bool interrupted() { return g_stop != 0; }
 
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
-                      std::chrono::milliseconds timeout) {
+                      std::chrono::milliseconds timeout, const Place* place) {
     using clock = std::chrono::steady_clock;
     RunResult result;
     const std::string program = argv.empty() ? "" : find_program(argv[0]);
@@ -87,9 +141,14 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
     auto arg_ptrs = pointers(args);
     auto env_ptrs = pointers(env_strings);
 
+    std::optional<Entry> entry;
+    if (place) entry.emplace(*place);
+
     int out[2];
+    std::unique_lock lock(g_fork);  // no other child may inherit the pipe
     if (pipe(out) != 0) throw std::system_error(errno, std::generic_category(), "pipe");
     fcntl(out[0], F_SETFD, FD_CLOEXEC);
+    fcntl(out[1], F_SETFD, FD_CLOEXEC);
 
     const auto begin = clock::now();
     const pid_t pid = fork();
@@ -103,17 +162,19 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         setpgid(0, 0);
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
+        signal(SIGHUP, SIG_DFL);
+        if (entry && !entry->enter()) _exit(125);
         // A background process group must not read the terminal.
         int null = open("/dev/null", O_RDONLY);
         if (null >= 0) dup2(null, STDIN_FILENO);
         dup2(out[1], STDOUT_FILENO);
         dup2(out[1], STDERR_FILENO);
-        if (out[1] > 2) close(out[1]);
         execve(program.c_str(), arg_ptrs.data(), env_ptrs.data());
         _exit(errno == ENOENT ? 127 : 126);
     }
     setpgid(pid, pid);
     close(out[1]);
+    lock.unlock();
 
     // Waits for the command itself. A daemon it leaves behind (Gradle, for one)
     // may keep the pipe open for hours, so end of file is not the signal to stop.
@@ -147,6 +208,8 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         if (!exited && term_sent && now > kill_at) kill(-pid, SIGKILL);
     }
     close(out[0]);
+    // It would go on writing to the copy that the next country gets.
+    if (place) kill(-pid, SIGKILL);
 
     result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     result.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - begin);
@@ -169,8 +232,16 @@ TempDir::TempDir() {
 }
 
 TempDir::~TempDir() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::remove_all(path_, ec);
+    if (!ec) return;
+    // A test left a read-only folder in its copy.
     std::error_code ignored;
-    std::filesystem::remove_all(path_, ignored);
+    chmod(path_.c_str(), 0700);
+    for (fs::recursive_directory_iterator it(path_, ignored), end; !ignored && it != end; it.increment(ignored))
+        if (it->symlink_status(ec).type() == fs::file_type::directory) chmod(it->path().c_str(), 0700);
+    fs::remove_all(path_, ignored);
 }
 
 }  // namespace rse

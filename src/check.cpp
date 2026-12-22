@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <fstream>
+#include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -48,35 +50,57 @@ Checker::Checker(const Options& options)
     if (options_.logs) fs::create_directories(*options_.logs);
 }
 
-Checker::Run Checker::run(const EnvChanges& changes, std::chrono::milliseconds timeout, const std::string& log_name) {
-    EnvChanges env = changes;
+Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy) {
     env["RSELSEWHERE"] = marker().string();  // cpp/rselsewhere.hpp creates this file
+    auto append = [&](const char* name, const std::string& text, const char* between = " ") {
+        const auto set = env.find(name);
+        const std::string before = set != env.end() && set->second ? *set->second : env_or_empty(name);
+        env[name] = before + (before.empty() ? "" : between) + text;
+    };
     auto reports = options_.junit;
     if (language_ == Language::python) {
         // pytest reads this variable; other Python test runners ignore it.
         fs::path xml = scratch_.path() / ("pytest-" + std::to_string(++runs_) + ".xml");
-        std::string addopts = env_or_empty("PYTEST_ADDOPTS");
-        env["PYTEST_ADDOPTS"] = addopts + (addopts.empty() ? "" : " ") + "--junitxml=" + xml.string();
+        append("PYTEST_ADDOPTS", "--junitxml=" + xml.string());
         reports.push_back(xml);
         // tox drops every variable it does not know, TZ and LC_ALL included.
-        std::string tox = env_or_empty("TOX_OVERRIDE");
-        env["TOX_OVERRIDE"] = tox + (tox.empty() ? "" : ";") +
-                              "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE";
+        append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR", ";");
     }
     if (language_ == Language::csharp) {
         // MSBuild reads these as properties. The console output is translated, the report is not.
         fs::path dir = scratch_.path() / ("trx-" + std::to_string(++runs_));
         fs::create_directories(dir);
-        std::string logger = env_or_empty("VSTestLogger");
-        env["VSTestLogger"] = logger + (logger.empty() ? "" : ";") + "trx";
+        append("VSTestLogger", "trx", ";");
         env["VSTestResultsDirectory"] = dir.string();
         reports.push_back(dir);
     }
 
+    auto command = options_.command;
+    fs::path dir = dir_;
+    const Place* place = nullptr;
+    if (copy >= 0) {
+        const auto i = static_cast<size_t>(copy);
+        env = copies_->env(i, env);
+        if (language_ == Language::java || language_ == Language::kotlin) {
+            append("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + *env["TMPDIR"]);  // Java ignores TMPDIR
+            // A daemon started earlier lives outside the copy and would build the original.
+            append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
+        }
+        if (language_ == Language::csharp) {  // the same goes for the servers of .NET
+            env["MSBUILDDISABLENODEREUSE"] = "1";
+            env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+            env["UseSharedCompilation"] = "false";
+        }
+        command = copies_->command(i, command);
+        dir = copies_->inside(i, dir_);
+        for (auto& r : reports) r = copies_->inside(i, r);
+        place = &copies_->place(i);
+    }
+
     const auto since = fs::file_time_type::clock::now();
     Run r;
-    r.process = run_process(options_.command, env, timeout);
-    r.tests = collect_results(dir_, since, reports, r.process.output);
+    r.process = run_process(command, env, timeout, place);
+    r.tests = collect_results(dir, since, reports, r.process.output);
     if (options_.logs) std::ofstream(*options_.logs / (log_name + ".log"), std::ios::binary) << r.process.output;
     return r;
 }
@@ -126,15 +150,94 @@ Baseline Checker::baseline() {
     return base;
 }
 
+std::string Checker::unreached(const Country& country, const EnvChanges& env) {
+    std::string why = probe(language_, options_.command, country, options_.parts, env, locales_);
+    if (why.empty() && language_ == Language::csharp && options_.parts.language)
+        if (std::string project = invariant_dotnet_project(dir_); !project.empty())
+            why = project + " is built with InvariantGlobalization, so no language reaches it";
+    return why;
+}
+
+void Checker::judge_clean(CountryReport& report, bool reused) const {
+    const auto [language, zone] = checked();
+    if (reused) report.reason = "old test results were reused";
+    else if (!language && !zone)
+        report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp" : follows().note;
+    else if (language != options_.parts.language) report.only = "time zone";
+    else if (zone != options_.parts.zone) report.only = "language";
+    if (!report.reason.empty()) report.outcome = Outcome::not_applied;
+    else if (!report.missing.empty()) report.outcome = Outcome::incomplete;
+}
+
+std::string Checker::prepare_copies() {
+    if (std::string why = server_problem(options_.command); !why.empty()) return why;
+    const int jobs = std::min(options_.jobs, static_cast<int>(options_.countries.size()));
+    copies_.emplace(dir_, scratch_.path(), jobs);
+    std::string why = copies_->problem();
+    for (const auto& report : options_.junit)
+        if (why.empty() && !copies_->covers(report)) why = "all copies would write the same " + report.string();
+    if (!why.empty()) copies_.reset();
+    return why;
+}
+
+std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baseline& base,
+                                                                   const std::function<void(size_t)>& finished) {
+    const auto& countries = options_.countries;
+    std::vector<std::optional<CountryReport>> reports(countries.size());
+    std::vector<EnvChanges> envs;
+    for (const auto& country : countries) {
+        if (interrupted()) return reports;
+        envs.push_back(settings_env(language_, country, options_.parts, locales_));
+        if (std::string why = unreached(country, envs.back()); !why.empty()) {
+            CountryReport& r = reports[envs.size() - 1].emplace();
+            r.country = country;
+            r.outcome = Outcome::not_applied;
+            r.reason = why;
+        }
+    }
+
+    std::vector<std::optional<Run>> runs(countries.size());
+    std::atomic<size_t> next = 0;
+    std::mutex progress;
+    size_t done = 0;
+    auto work = [&](int copy) {
+        for (size_t i; (i = next++) < countries.size() && !interrupted();) {
+            if (!reports[i]) {
+                try {
+                    runs[i] = run(envs[i], limit(base), countries[i].code, copy);
+                } catch (const std::exception&) {
+                    // Left empty, so it runs again alone.
+                }
+            }
+            const std::lock_guard lock(progress);
+            finished(++done);
+        }
+    };
+    std::vector<std::thread> workers;
+    for (size_t copy = 0; copy < copies(); ++copy) workers.emplace_back(work, static_cast<int>(copy));
+    for (auto& w : workers) w.join();
+    if (interrupted()) return reports;
+
+    for (size_t i = 0; i < countries.size(); ++i) {
+        if (!runs[i]) continue;
+        const Run& r = *runs[i];
+        if (r.process.timed_out || reused_results(r.process.output) || !missing_tests(base, r.tests).empty() ||
+            !new_failures(base, r.tests, r.process.exit_code).empty())
+            continue;
+        CountryReport& report = reports[i].emplace();
+        report.country = countries[i];
+        report.ran = r.tests.ran;
+        judge_clean(report, false);
+    }
+    return reports;
+}
+
 CountryReport Checker::check(const Country& country, const Baseline& base) {
     CountryReport report;
     report.country = country;
 
     const EnvChanges env = settings_env(language_, country, options_.parts, locales_);
-    report.reason = probe(language_, options_.command, country, options_.parts, env, locales_);
-    if (report.reason.empty() && language_ == Language::csharp && options_.parts.language)
-        if (std::string project = invariant_dotnet_project(dir_); !project.empty())
-            report.reason = project + " is built with InvariantGlobalization, so no language reaches it";
+    report.reason = unreached(country, env);
     if (!report.reason.empty()) {
         report.outcome = Outcome::not_applied;
         return report;
@@ -156,14 +259,7 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     const auto found = failures(options_.parts, "");
     if (interrupted()) return report;
     if (found.empty()) {
-        const auto [language, zone] = checked();
-        if (reused) report.reason = "old test results were reused";
-        else if (!language && !zone)
-            report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp" : follows().note;
-        else if (language != options_.parts.language) report.only = "time zone";
-        else if (zone != options_.parts.zone) report.only = "language";
-        if (!report.reason.empty()) report.outcome = Outcome::not_applied;
-        else if (!report.missing.empty()) report.outcome = Outcome::incomplete;
+        judge_clean(report, reused);
         return report;
     }
     report.outcome = Outcome::differs;

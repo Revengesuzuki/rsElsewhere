@@ -504,6 +504,12 @@ std::string container_problem(const std::vector<std::string>& cmd) {
     return {};
 }
 
+std::string server_problem(const std::vector<std::string>& cmd) {
+    for (const char* tool : {"mvnd", "bazel", "bazelisk"})
+        if (has_token(cmd, {tool})) return std::string(tool) + " runs the tests in a server that all copies would share";
+    return {};
+}
+
 std::string caching_problem(const std::vector<std::string>& cmd) {
     std::string all;
     for (const auto& a : cmd) all += " " + a;
