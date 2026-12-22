@@ -76,6 +76,69 @@ static void consoles() {
     CHECK(console("Ran 2 tests in 0.001s\nOK\n").named);
 }
 
+static void reports() {
+    TestResults r;
+    CHECK(parse_trx(R"xml(<?xml version="1.0"?><TestRun><Results>
+        <UnitTestResult testId="1" testName="N.C.Full(a: &quot;I&quot;)" outcome="Failed"><Output><ErrorInfo><Message>Expected: 1,5
+Actual: 15</Message></ErrorInfo></Output></UnitTestResult>
+        <UnitTestResult testId="2" testName="Bare" outcome="Failed"/>
+        <UnitTestResult testId="3" testName="Fine" outcome="Passed"><Output><ErrorInfo><Message>no</Message></ErrorInfo></Output></UnitTestResult>
+        </Results><TestDefinitions><UnitTest id="1"><TestMethod className="N.C" name="Full"/></UnitTest>
+        <UnitTest id="2"><TestMethod className="N.D" name="Bare"/></UnitTest></TestDefinitions></TestRun>)xml", r));
+    CHECK(r.named && r.failures.size() == 2);
+    CHECK(r.failures["N.C.Full(a: \"I\")"] == "Expected: 1,5 Actual: 15" && r.failures.count("N.D.Bare"));
+    TestResults other;
+    CHECK(!parse_trx("<testsuite/>", other) && !other.named);
+    for (const char* broken : {"<TestRun><Results><UnitTestResult outcome='Failed'>", "<TestRun><Message>",
+                               "<TestRun></UnitTestResult><Message>x"}) {
+        TestResults b;
+        parse_trx(broken, b);
+    }
+}
+
+// Output captured from the real tools.
+static void more_consoles() {
+    auto r = console("--- FAIL: TestMinute (0.00s)\n    x_test.go:3: minute 30\n--- FAIL: TestSub (0.00s)\n"
+                     "    --- FAIL: TestSub/one_case (0.00s)\n        x_test.go:4: bad\nFAIL\nFAIL\tex/a\t0.004s\n"
+                     "--- FAIL: TestMinute (0.00s)\nFAIL\tex/b\t0.004s\nFAIL\tex/c [build failed]\nok  \tex/d\t0.1s\n");
+    CHECK(r.named && r.failures.size() == 4 && r.failures["ex/a TestMinute"] == "x_test.go:3: minute 30");
+    CHECK(r.failures.count("ex/a TestSub/one_case") && r.failures.count("ex/b TestMinute") && r.failures.count("ex/c"));
+    r = console("{\"Time\":\"t\",\"Action\":\"output\",\"Package\":\"ex/a\",\"Test\":\"TestM\",\"Output\":\"    x_test.go:3: minute 30\\n\"}\n"
+                "{\"Time\":\"t\",\"Action\":\"fail\",\"Package\":\"ex/a\",\"Test\":\"TestM\",\"Elapsed\":0}\n"
+                "{\"Time\":\"t\",\"Action\":\"fail\",\"Package\":\"ex/a\",\"Elapsed\":0}\n");
+    CHECK(r.failures.size() == 1 && r.failures["ex/a TestM"] == "x_test.go:3: minute 30");
+
+    r = console("     Running unittests src/lib.rs (target/debug/deps/app-21c9aec8219d2b70)\n\nfailures:\n\n---- t::min stdout ----\n\n"
+                "thread 't::min' (3418) panicked at src/lib.rs:4:28:\nassertion `left == right` failed\n  left: 30\n right: 0\n"
+                "note: run with\n\n\nfailures:\n    t::min\n\ntest result: FAILED. 1 passed; 1 failed\n"
+                "     Running tests/it.rs (target/debug/deps/it-7f1f1fca589d53d0)\ntest result: ok. 1 passed\n");
+    CHECK(r.failures.size() == 1 && r.failures["app t::min"] == "assertion `left == right` failed left: 30 right: 0");
+
+    r = console("There was 1 error:\n\n1) ATest::testErr\nRuntimeException: boom\n\n--\n\nThere was 1 failure:\n\n1) ATest::testPrice\n"
+                "Failed asserting that two strings are identical.\n--- Expected\n+++ Actual\n@@ @@\n-'1.5'\n+'1,5'\n\n"
+                "There was 1 risky test:\n\n1) ATest::testRisky\nx\n\nTests: 3, Assertions: 2, Errors: 1, Failures: 1, Risky: 1.\n");
+    CHECK(r.failures.size() == 2 && r.failures.count("ATest::testErr"));
+    CHECK(r.failures["ATest::testPrice"] == "Failed asserting that two strings are identical. -'1.5' +'1,5'");
+    r = console("Report\n ✘ Day\n   │\n   │ Failed asserting x.\n\nTests: 1, Assertions: 1, Failures: 1.\n");
+    CHECK(r.failures.size() == 1 && r.failures["Report: Day"] == "Failed asserting x.");
+    r = console("   FAILED  Tests\\ATest > epoch minute        \n  Failed asserting x.\n  -'00'\n\n  Tests:    1 failed, 1 passed (2 assertions)\n");
+    CHECK(r.failures.size() == 1 && r.failures["Tests\\ATest > epoch minute"] == "Failed asserting x. -'00'");
+    CHECK(console("OK (6 tests, 6 assertions)\n").named);
+
+    r = console("  1) Failure:\nATest#test_min [t.rb:3]:\nExpected: 0\n  Actual: 30\n\n  2) Error:\nATest#test_err:\nRuntimeError: boom\n\n"
+                "3 runs, 2 assertions, 1 failures, 1 errors, 0 skips\n");
+    CHECK(r.failures.size() == 2 && r.failures["ATest#test_min"] == "Expected: 0 Actual: 30" && r.failures.count("ATest#test_err"));
+    r = console("Failure: test_min(ATest)\nt.rb:3:in `test_min'\n<0> expected but was\n<30>\n\n=====\n3 tests, 2 assertions, 1 failures, 0 errors\n");
+    CHECK(r.failures.size() == 1 && r.failures["test_min(ATest)"] == "<0> expected but was <30>");
+    r = console("  1) Report has zero\n     Failure/Error: x\n\n       expected: 0\n            got: 30\n\n     # ./a_spec.rb:2\n\n"
+                "2 examples, 1 failure\n\nrspec ./a_spec.rb:2 # Report has zero\n");
+    CHECK(r.failures.size() == 1 && r.failures["Report has zero"] == "expected: 0 got: 30");
+
+    CHECK(reused_results("ok  \tex/a\t(cached)\n") && !reused_results("ok  \tex/a\t0.1s\n"));
+    CHECK(reused_results("> Task :app:test UP-TO-DATE\n") && reused_results("> Task :integrationTest FROM-CACHE\n"));
+    CHECK(!reused_results("> Task :compileTestJava UP-TO-DATE\n> Task :testClasses UP-TO-DATE\n> Task :test\n"));
+}
+
 static void text() {
     CHECK(one_line("a\n\tb\x1b[31mc\x07") == "a bc");
     CHECK(one_line("١٢٣٤", 3) == "١...");
@@ -91,6 +154,8 @@ static void comparing() {
     CHECK(found.size() == 1 && found.count("new"));
     CHECK(new_failures(Baseline{}, TestResults{}, 7).count("(the command itself)"));
     CHECK(new_failures(Baseline{}, TestResults{}, 0).empty());
+    // A build that breaks only there must not hide behind a test that always fails.
+    CHECK(new_failures(base, TestResults{}, 1).count("(the command itself)"));
     CHECK(cause_of(true, false) == "language" && cause_of(false, true) == "time zone");
 }
 
@@ -100,7 +165,17 @@ static void languages() {
     CHECK(detect({"sh", "-c", "cd app && npm test"}) == Language::javascript);
     CHECK(detect({".venv/bin/python", "-m", "pytest"}) == Language::python);
     CHECK(detect({"ctest"}) == Language::cpp);
+    CHECK(detect({"dotnet", "test"}) == Language::csharp);
+    CHECK(detect({"go", "test"}) == Language::go);
+    CHECK(detect({"cargo", "test"}) == Language::rust);
+    CHECK(detect({"vendor/bin/phpunit"}) == Language::php);
+    CHECK(detect({"bundle", "exec", "rspec"}) == Language::ruby);
     CHECK(detect({"make", "check"}) == Language::other);
+    CHECK(!container_problem({"docker", "compose", "run", "app"}).empty());
+    CHECK(!container_problem({"sh", "-c", "cd app && podman run x"}).empty());
+    CHECK(container_problem({"pytest", "tests/docker", "docker"}).empty());
+    CHECK(!follows(Language::go, "/nonexistent").language && follows(Language::java, "/nonexistent").language);
+    CHECK(!follows(Language::rust, "/nonexistent").zone);
     CHECK(!caching_problem({"./gradlew", "test"}).empty());
     CHECK(caching_problem({"./gradlew", "test", "--rerun-tasks"}).empty());
     CHECK(!caching_problem({"go", "test", "./..."}).empty());
@@ -137,6 +212,8 @@ int main() {
     countries();
     junit();
     consoles();
+    reports();
+    more_consoles();
     text();
     comparing();
     languages();

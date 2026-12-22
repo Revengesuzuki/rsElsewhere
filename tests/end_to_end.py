@@ -33,8 +33,17 @@ def block(out, country):
 
 def need(program):
     if not shutil.which(program):
+        # CI sets this, so a missing runtime cannot pass for a tested one.
+        assert not os.environ.get("RSELSEWHERE_TEST_ALL"), f"{program} is missing"
         print(f"{program} is missing, skipping")
         sys.exit(77)
+
+
+def copied(name):
+    """Compilers write next to the source, so build in a throwaway copy."""
+    parent = tempfile.TemporaryDirectory()
+    shutil.copytree(fixtures / name, pathlib.Path(parent.name) / name)
+    return parent, pathlib.Path(parent.name) / name
 
 
 if which == "python":
@@ -66,6 +75,65 @@ elif which == "cpp":
         subprocess.run(["cmake", "--build", build], check=True, capture_output=True)
         out = run(build, "--countries", "TR", "--", "ctest", code=0)
         assert "did not load rselsewhere.hpp" in out
+elif which == "csharp":
+    need("dotnet")
+    keep, cwd = copied("csharp")
+    out = run(cwd, "--countries", "TR,NP,US", "--", "dotnet", "test", code=1)
+    assert "Report.ReadsPrice" in block(out, "Türkiye") and "Report.EpochMinute" not in block(out, "Türkiye")
+    assert "Report.EpochMinute" in block(out, "Nepal") and "passed" in block(out, "United States")
+    assert "Report.Clean" not in out
+    run(cwd, "--", "dotnet", "test", "--no-build", "--filter", "Clean", code=0)
+    out = run(cwd, "--countries", "TR", "--", "dotnet", "test", "-p:InvariantGlobalization=true", code=3)
+    assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
+elif which == "kotlin":
+    need("kotlinc")
+    keep, cwd = copied("kotlin")
+    subprocess.run(["kotlinc", "Report.kt", "-include-runtime", "-d", "report.jar"], cwd=cwd, check=True)
+    cmd = ["--lang", "kotlin", "--", "java", "-jar", "report.jar"]
+    out = run(cwd, "--countries", "TR,EG,NP,US", *cmd, code=1)
+    assert "price" in block(out, "Türkiye") and "price" in block(out, "Egypt")
+    assert "epoch minute" in block(out, "Nepal") and "passed" in block(out, "United States")
+    assert "clean" not in out and "(Kotlin)" in out
+    run(cwd, *cmd, "clean", code=0)
+elif which == "go":
+    need("go")
+    keep, cwd = copied("go")
+    cmd = ["go", "test", "-count=1"]
+    out = run(cwd, "--countries", "TR,NP", "--", *cmd, code=1)
+    assert "report TestEpochMinute" in block(out, "Nepal") and "minute is 30" in block(out, "Nepal")
+    assert "time zone passed" in block(out, "Türkiye") and "TestClean" not in out
+    run(cwd, "--", *cmd, "-run", "Clean", code=0)
+    assert "NOT APPLIED" in run(cwd, "--only", "TR:language", "--", *cmd, code=3)
+    # Hidden behind another command, Go reuses its results and nothing is tested.
+    (cwd / "Makefile").write_text("test:\n\tgo test .\n")
+    assert "reused old test results" in run(cwd, "--countries", "NP", "--", "make", "test", code=2)
+elif which == "rust":
+    need("cargo")
+    keep, cwd = copied("rust")
+    out = run(cwd, "--countries", "TR,NP,US", "--", "cargo", "test", code=1)
+    assert "report tests::decimal_mark" in block(out, "Türkiye") and "epoch_minute" not in block(out, "Türkiye")
+    assert "report tests::epoch_minute" in block(out, "Nepal") and "passed" in block(out, "United States")
+    assert "tests::clean" not in out
+    run(cwd, "--", "cargo", "test", "clean", code=0)
+    # The standard library reads neither setting, so there is nothing to pass.
+    (cwd / "Cargo.toml").write_text('[package]\nname = "report"\nversion = "0.0.0"\nedition = "2021"\n')
+    (cwd / "src/lib.rs").write_text("#[test]\nfn clean() {}\n")
+    assert "NOT APPLIED to any country" in run(cwd, "--", "cargo", "test", code=3)
+elif which == "php":
+    need("php")
+    cmd = ["--", "php", "report.php"]
+    out = run(fixtures / "php", "--countries", "TR,NP,US", *cmd, code=1)
+    assert "price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
+    assert "epoch minute" in block(out, "Nepal") and "passed" in block(out, "United States")
+    assert "clean" not in out
+    run(fixtures / "php", *cmd, "clean", code=0)
+elif which == "ruby":
+    need("ruby")
+    cmd = ["--", "ruby", "test_report.rb"]
+    out = run(fixtures / "ruby", "--countries", "TR,NP", *cmd, code=1)
+    assert "ReportTest#test_epoch_minute" in block(out, "Nepal") and "time zone passed" in block(out, "Türkiye")
+    assert "test_clean" not in out
+    run(fixtures / "ruby", *cmd, "-n", "test_clean", code=0)
 elif which == "usage":
     run(fixtures, "--countries", "XX", "--", "true", code=2)
     run(fixtures, "--nope", code=2)
@@ -73,6 +141,7 @@ elif which == "usage":
     run(fixtures, "--", "false", code=2)
     run(fixtures, "--", "no-such-program-here", code=2)
     run(fixtures, "--", "gradle", "test", code=2)
+    run(fixtures, "--", "docker", "compose", "run", "app", "phpunit", code=2)
     assert run(fixtures, "--tier", "world", "--list", code=0).count("\n") == 250
     assert "exit codes are compared" in run(fixtures, "--countries", "TR", "--", "true", code=0)
     # No system ships a French locale for Turkey, so this must never read as a pass.
