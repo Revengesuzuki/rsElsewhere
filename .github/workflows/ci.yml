@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, cxx: g++, flags: "" }
+          - { name: gcc sanitizers, cxx: g++, flags: "-fsanitize=address,undefined -fno-sanitize-recover=all" }
+          - { name: clang, cxx: clang++, flags: "" }
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y locales
+      - run: cmake -B build
+        env:
+          CXX: ${{ matrix.cxx }}
+          CXXFLAGS: ${{ matrix.flags }}
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
