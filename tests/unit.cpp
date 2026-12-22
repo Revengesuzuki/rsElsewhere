@@ -1,9 +1,12 @@
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <sys/stat.h>
 #include <set>
 
 #include "check.hpp"
 #include "json.hpp"
+#include "summary.hpp"
 
 using namespace rse;
 
@@ -263,6 +266,49 @@ static void processes() {
     CHECK(!std::filesystem::exists(kept));
 }
 
+void copies() {
+    namespace fs = std::filesystem;
+    const TempDir tmp;
+    const fs::path from = tmp.path() / "from", to = tmp.path() / "to";
+    fs::create_directories(from / "bin");
+    std::ofstream(from / "bin/run") << "text";
+    fs::permissions(from / "bin/run", fs::perms(0750));
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(1000);
+    fs::last_write_time(from / "bin/run", old);
+    fs::last_write_time(from / "bin", old);
+    const auto written = fs::last_write_time(from / "bin/run"), folder = fs::last_write_time(from / "bin");
+    fs::create_hard_link(from / "bin/run", from / "same");
+    fs::create_symlink("nowhere", from / "link");
+    CHECK(mkfifo((from / "pipe").c_str(), 0600) == 0);
+    copy_tree(from, to);
+    CHECK(fs::last_write_time(to / "bin/run") == written && fs::last_write_time(to / "bin") == folder);
+    CHECK(fs::status(to / "bin/run").permissions() == fs::perms(0750));
+    CHECK(fs::file_size(to / "bin/run") == 4 && fs::equivalent(to / "same", to / "bin/run"));
+    CHECK(fs::read_symlink(to / "link") == "nowhere" && !fs::exists(to / "pipe"));
+
+    CHECK(file_mentioning(to, {from.string()}).empty());
+    std::ofstream(to / "bin/cache") << std::string("a\0", 2) << from.string() << "/x";
+    CHECK(file_mentioning(to, {from.string()}) == "bin/cache");
+    fs::create_directory(from / ".git");
+    CHECK(project_root(from / "bin") == from && project_root(to / "bin") == to / "bin");
+}
+
+void summary() {
+    CHECK(markdown_text("a|b <i>\n") == "a&#124;b &#60;i&#62; ");
+    Baseline base;
+    base.usable = base.named = true;
+    CountryReport r;
+    r.country = *find_country("TR");
+    CHECK(markdown_report(Language::python, base, {r}).find("no differences") != std::string::npos);
+    r.outcome = Outcome::not_applied;
+    r.reason = "why";
+    const std::string text = markdown_report(Language::python, base, {r});
+    CHECK(text.find("1 of 1 not fully checked") != std::string::npos && text.find("passed") == std::string::npos);
+    r.outcome = Outcome::differs;
+    for (int i = 0; i < 30; ++i) r.differences.push_back({std::string(20000, '_'), "", "language"});
+    CHECK(markdown_report(Language::python, base, std::vector<CountryReport>(9, r)).size() < 300 * 1024);
+}
+
 int main() {
     countries();
     junit();
@@ -276,6 +322,8 @@ int main() {
     comparing();
     languages();
     processes();
+    copies();
+    summary();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
