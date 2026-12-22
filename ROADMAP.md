@@ -3,7 +3,7 @@
 | Version | Plan |
 |---|---|
 | 0.1 | Java, JavaScript, TypeScript, Python, C and C++ on Linux. Done. |
-| 0.2 | C#, Kotlin, Go, Rust, PHP and Ruby. Each needs a planted bug the tool catches and a clean project it leaves alone. |
+| 0.2 | C#, Kotlin, Go, Rust, PHP and Ruby, each with a planted bug the tool catches and a clean test it leaves alone. Done. |
 | 0.3 | macOS tried on real machines. Prebuilt downloads. |
 | 0.4 | GitHub Action, JSON output, parallel runs. |
 | 1.0 | A field test on 30 known projects, with every finding checked by hand. |
