@@ -2,8 +2,8 @@
 //
 // A test program starts in the neutral "C" locale. Desktop programs do not: GTK
 // calls setlocale() at start-up, and from then on strtod("1.5") returns 1 in
-// Germany and Turkey. This header makes the test program do the same, but only
-// while rselsewhere runs it.
+// every country that writes a decimal comma. This header makes the test program
+// do the same, but only while rselsewhere runs it.
 //
 // Define RSELSEWHERE_STREAMS first to change the default C++ stream locale too.
 #ifndef RSELSEWHERE_HPP
