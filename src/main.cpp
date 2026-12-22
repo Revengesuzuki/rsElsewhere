@@ -317,7 +317,7 @@ int check(const Options& options) {
         const std::string problem = checker.prepare_copies();
         if (interrupted()) return std::cout << "stopped\n", kStopped;
         if (problem.empty()) {
-            std::cout << style.dim("  " + std::to_string(checker.copies()) + " countries at a time, each in its own copy.") << "\n";
+            std::cout << style.dim("  " + std::to_string(checker.copies()) + " countries at a time, each in its own copy.") << std::endl;
             early = checker.check_in_copies(base, [&](size_t done) {
                 if (style.on) std::cout << "\r  " << done << " of " << early.size() << " tried" << std::flush;
             });
