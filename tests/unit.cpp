@@ -215,6 +215,7 @@ static void comparing() {
 
 static void languages() {
     auto detect = [](std::vector<std::string> c) { return detect_language(c, "/nonexistent"); };
+    CHECK(detect({"/usr/bin/python3.12", "t.py"}) == Language::python && detect({"php8.3", "t.php"}) == Language::php);
     CHECK(detect({"./mvnw", "test"}) == Language::java);
     CHECK(detect({"sh", "-c", "cd app && npm test"}) == Language::javascript);
     CHECK(detect({".venv/bin/python", "-m", "pytest"}) == Language::python);

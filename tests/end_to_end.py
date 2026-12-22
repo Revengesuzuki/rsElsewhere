@@ -169,7 +169,7 @@ elif which == "php":
     assert "price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
     assert "epoch minute" in nepal(fixtures / "php", out, "php", "report.php")
     assert "passed" in block(out, "United States") and "clean" not in out
-    run(fixtures / "php", *cmd, "clean", code=0)
+    run(fixtures / "php", *cmd, "clean", code=3 if mac else 0)  # not every locale exists there
 elif which == "ruby":
     need("ruby")
     cmd = ["--", "ruby", "test_report.rb"]
