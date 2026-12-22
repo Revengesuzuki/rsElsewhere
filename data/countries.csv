@@ -1,0 +1,251 @@
+﻿code,country,locale,first_timezone,timezone_count,decimal,group,digits,calendar,date_order,hour_cycle,turkic_i,direction,number_sample,date_sample,tier
+AF,Afghanistan,fa-AF,Asia/Kabul,1,٫,٬,arabext,persian,ymd,h23,,rtl,"۱٬۲۳۴٬۵۶۷٫۵","۱۴۰۵/۱۲/۱۳",world
+AL,Albania,sq-AL,Europe/Tirane,1,comma,NBSP,latn,gregory,dmy,h12,,ltr,"1 234 567,5","4.3.2027",standard
+DZ,Algeria,ar-DZ,Africa/Algiers,1,comma,dot,latn,gregory,dmy,h12,,rtl,"1.234.567,5","4‏/3‏/2027",standard
+AS,American Samoa,sm-AS,Pacific/Pago_Pago,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+AD,Andorra,ca-AD,Europe/Andorra,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+AO,Angola,pt-AO,Africa/Luanda,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+AI,Anguilla,en-AI,America/Anguilla,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+AQ,Antarctica,en-AQ,Antarctica/McMurdo,10,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+AG,Antigua & Barbuda,en-AG,America/Antigua,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+AR,Argentina,es-AR,America/Argentina/Buenos_Aires,12,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",standard
+AM,Armenia,hy-AM,Asia/Yerevan,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
+AW,Aruba,nl-AW,America/Aruba,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4-3-2027",world
+AU,Australia,en-AU,Australia/Lord_Howe,12,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+AT,Austria,de-AT,Europe/Vienna,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+AZ,Azerbaijan,az-AZ,Asia/Baku,1,comma,dot,latn,gregory,dmy,h23,yes,ltr,"1.234.567,5","04.03.2027",world
+BS,Bahamas,en-BS,America/Nassau,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+BH,Bahrain,ar-BH,Asia/Bahrain,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+BD,Bangladesh,bn-BD,Asia/Dhaka,1,dot,comma,beng,gregory,dmy,h12,,ltr,"১২,৩৪,৫৬৭.৫","৪/৩/২০২৭",quick
+BB,Barbados,en-BB,America/Barbados,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+BY,Belarus,ru-BY,Europe/Minsk,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
+BE,Belgium,nl-BE,Europe/Brussels,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+BZ,Belize,en-BZ,America/Belize,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+BJ,Benin,fr-BJ,Africa/Porto-Novo,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+BM,Bermuda,en-BM,Atlantic/Bermuda,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+BT,Bhutan,dz-BT,Asia/Thimphu,1,dot,comma,tibt,gregory,ymd,h12,,ltr,"༡༢,༣༤,༥༦༧.༥","༢༠༢༧-༣-༤",quick
+BO,Bolivia,es-BO,America/La_Paz,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+BA,Bosnia & Herzegovina,bs-BA,Europe/Sarajevo,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4. 3. 2027.",world
+BW,Botswana,en-BW,Africa/Gaborone,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+BV,Bouvet Island,no-BV,,0,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+BR,Brazil,pt-BR,America/Noronha,16,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04/03/2027",world
+IO,British Indian Ocean Territory,en-IO,Indian/Chagos,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+VG,British Virgin Islands,en-VG,America/Tortola,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+BN,Brunei,ms-BN,Asia/Brunei,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+BG,Bulgaria,bg-BG,Europe/Sofia,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.03.2027 г.",world
+BF,Burkina Faso,fr-BF,Africa/Ouagadougou,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+BI,Burundi,rn-BI,Africa/Bujumbura,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+KH,Cambodia,km-KH,Asia/Phnom_Penh,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+CM,Cameroon,fr-CM,Africa/Douala,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+CA,Canada,en-CA,America/St_Johns,23,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027-03-04",world
+CV,Cape Verde,pt-CV,Atlantic/Cape_Verde,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+BQ,Caribbean Netherlands,pap-BQ,America/Kralendijk,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+KY,Cayman Islands,en-KY,America/Cayman,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+CF,Central African Republic,sg-CF,Africa/Bangui,1,comma,dot,latn,gregory,ymd,h23,,ltr,"1.234.567,5","2027-03-04",standard
+TD,Chad,ar-TD,Africa/Ndjamena,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+CL,Chile,es-CL,America/Santiago,4,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","04-03-2027",world
+CN,China,zh-CN,Asia/Shanghai,2,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027/3/4",standard
+CX,Christmas Island,en-CX,Indian/Christmas,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+CC,Cocos (Keeling) Islands,ms-CC,Indian/Cocos,1,dot,comma,latn,gregory,dmy,h12,,rtl,"1,234,567.5","4/3/2027",world
+CO,Colombia,es-CO,America/Bogota,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+KM,Comoros,ar-KM,Indian/Comoro,1,٫,٬,arab,gregory,dmy,h23,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",standard
+CG,Congo - Brazzaville,fr-CG,Africa/Brazzaville,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+CD,Congo - Kinshasa,fr-CD,Africa/Kinshasa,2,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+CK,Cook Islands,en-CK,Pacific/Rarotonga,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+CR,Costa Rica,es-CR,America/Costa_Rica,1,comma,NBSP,latn,gregory,dmy,h12,,ltr,"1 234 567,5","4/3/2027",world
+HR,Croatia,hr-HR,Europe/Zagreb,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04. 03. 2027.",world
+CU,Cuba,es-CU,America/Havana,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+CW,Curaçao,pap-CW,America/Curacao,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+CY,Cyprus,el-CY,Asia/Nicosia,2,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+CZ,Czechia,cs-CZ,Europe/Prague,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4. 3. 2027",world
+CI,Côte d’Ivoire,fr-CI,Africa/Abidjan,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+DK,Denmark,da-DK,Europe/Copenhagen,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4.3.2027",world
+DJ,Djibouti,fr-DJ,Africa/Djibouti,1,comma,NNBSP,latn,gregory,dmy,h12,,ltr,"1 234 567,5","04/03/2027",standard
+DM,Dominica,en-DM,America/Dominica,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+DO,Dominican Republic,es-DO,America/Santo_Domingo,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+EC,Ecuador,es-EC,America/Guayaquil,2,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+EG,Egypt,ar-EG,Africa/Cairo,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",quick
+SV,El Salvador,es-SV,America/El_Salvador,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+GQ,Equatorial Guinea,es-GQ,Africa/Malabo,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+ER,Eritrea,ti-ER,Africa/Asmara,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+EE,Estonia,et-EE,Europe/Tallinn,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+SZ,Eswatini,en-SZ,Africa/Mbabane,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+ET,Ethiopia,am-ET,Africa/Addis_Ababa,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+FK,Falkland Islands,en-FK,Atlantic/Stanley,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+FO,Faroe Islands,fo-FO,Atlantic/Faroe,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04.03.2027",standard
+FJ,Fiji,en-FJ,Pacific/Fiji,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+FI,Finland,fi-FI,Europe/Helsinki,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+FR,France,fr-FR,Europe/Paris,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",quick
+GF,French Guiana,fr-GF,America/Cayenne,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+PF,French Polynesia,fr-PF,Pacific/Tahiti,3,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+TF,French Southern Territories,fr-TF,Indian/Kerguelen,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+GA,Gabon,fr-GA,Africa/Libreville,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+GM,Gambia,en-GM,Africa/Banjul,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+GE,Georgia,ka-GE,Asia/Tbilisi,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+DE,Germany,de-DE,Europe/Berlin,2,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4.3.2027",world
+GH,Ghana,ak-GH,Africa/Accra,1,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027/3/4",world
+GI,Gibraltar,en-GI,Europe/Gibraltar,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+GR,Greece,el-GR,Europe/Athens,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+GL,Greenland,kl-GL,America/Nuuk,4,comma,dot,latn,gregory,ymd,h23,,ltr,"1.234.567,5","2027-03-04",world
+GD,Grenada,en-GD,America/Grenada,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+GP,Guadeloupe,fr-GP,America/Guadeloupe,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+GU,Guam,en-GU,Pacific/Guam,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+GT,Guatemala,es-GT,America/Guatemala,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+GG,Guernsey,en-GG,Europe/Guernsey,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+GN,Guinea,fr-GN,Africa/Conakry,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+GW,Guinea-Bissau,pt-GW,Africa/Bissau,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+GY,Guyana,en-GY,America/Guyana,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+HT,Haiti,ht-HT,America/Port-au-Prince,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+HM,Heard & McDonald Islands,en-HM,,0,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+HN,Honduras,es-HN,America/Tegucigalpa,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+HK,Hong Kong SAR China,zh-HK,Asia/Hong_Kong,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+HU,Hungary,hu-HU,Europe/Budapest,1,comma,NBSP,latn,gregory,ymd,h23,,ltr,"1 234 567,5","2027. 03. 04.",world
+IS,Iceland,is-IS,Atlantic/Reykjavik,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4.3.2027",world
+IN,India,hi-IN,Asia/Kolkata,1,dot,comma,latn,gregory,dmy,h12,,ltr,"12,34,567.5","4/3/2027",standard
+ID,Indonesia,id-ID,Asia/Jakarta,4,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",standard
+IR,Iran,fa-IR,Asia/Tehran,1,٫,٬,arabext,persian,ymd,h23,,rtl,"۱٬۲۳۴٬۵۶۷٫۵","۱۴۰۵/۱۲/۱۳",quick
+IQ,Iraq,ar-IQ,Asia/Baghdad,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+IE,Ireland,en-IE,Europe/Dublin,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
+IM,Isle of Man,en-IM,Europe/Isle_of_Man,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+IL,Israel,he-IL,Asia/Jerusalem,1,dot,comma,latn,gregory,dmy,h23,,rtl,"1,234,567.5","4.3.2027",standard
+IT,Italy,it-IT,Europe/Rome,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04/03/2027",world
+JM,Jamaica,en-JM,America/Jamaica,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+JP,Japan,ja-JP,Asia/Tokyo,1,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027/3/4",world
+JE,Jersey,en-JE,Europe/Jersey,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+JO,Jordan,ar-JO,Asia/Amman,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+KZ,Kazakhstan,ru-KZ,Asia/Almaty,7,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
+KE,Kenya,sw-KE,Africa/Nairobi,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
+KI,Kiribati,en-KI,Pacific/Tarawa,3,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+XK,Kosovo,sq-XK,,0,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+KW,Kuwait,ar-KW,Asia/Kuwait,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+KG,Kyrgyzstan,ky-KG,Asia/Bishkek,1,comma,NBSP,latn,gregory,ydm,h23,,ltr,"1 234 567,5","2027-04-03",quick
+LA,Laos,lo-LA,Asia/Vientiane,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+LV,Latvia,lv-LV,Europe/Riga,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.03.2027.",world
+LB,Lebanon,ar-LB,Asia/Beirut,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+LS,Lesotho,st-LS,Africa/Maseru,1,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027-03-04",world
+LR,Liberia,en-LR,Africa/Monrovia,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+LY,Libya,ar-LY,Africa/Tripoli,1,comma,dot,latn,gregory,dmy,h12,,rtl,"1.234.567,5","4‏/3‏/2027",world
+LI,Liechtenstein,de-LI,Europe/Vaduz,1,dot,',latn,gregory,dmy,h23,,ltr,"1'234'567.5","4.3.2027",world
+LT,Lithuania,lt-LT,Europe/Vilnius,1,comma,NBSP,latn,gregory,ymd,h23,,ltr,"1 234 567,5","2027-03-04",world
+LU,Luxembourg,fr-LU,Europe/Luxembourg,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04/03/2027",world
+MO,Macao SAR China,zh-MO,Asia/Macau,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+MG,Madagascar,mg-MG,Indian/Antananarivo,1,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027-03-04",world
+MW,Malawi,en-MW,Africa/Blantyre,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+MY,Malaysia,ms-MY,Asia/Kuala_Lumpur,2,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+MV,Maldives,dv-MV,Indian/Maldives,1,dot,comma,latn,gregory,mdy,h12,,rtl,"1,234,567.5","3/4/2027",standard
+ML,Mali,bm-ML,Africa/Bamako,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
+MT,Malta,mt-MT,Europe/Malta,1,dot,comma,latn,gregory,mdy,h23,,ltr,"1,234,567.5","3/4/2027",standard
+MH,Marshall Islands,en-MH,Pacific/Majuro,2,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+MQ,Martinique,fr-MQ,America/Martinique,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+MR,Mauritania,ar-MR,Africa/Nouakchott,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+MU,Mauritius,fr-MU,Indian/Mauritius,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+YT,Mayotte,fr-YT,Indian/Mayotte,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+MX,Mexico,es-MX,America/Mexico_City,12,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",standard
+FM,Micronesia,en-FM,Pacific/Chuuk,3,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+MD,Moldova,ro-MD,Europe/Chisinau,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04.03.2027",world
+MC,Monaco,fr-MC,Europe/Monaco,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+MN,Mongolia,mn-MN,Asia/Ulaanbaatar,2,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027.03.04",world
+ME,Montenegro,sr-ME,Europe/Podgorica,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4. 3. 2027.",world
+MS,Montserrat,en-MS,America/Montserrat,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+MA,Morocco,ar-MA,Africa/Casablanca,1,comma,dot,latn,gregory,dmy,h23,,rtl,"1.234.567,5","4‏/3‏/2027",standard
+MZ,Mozambique,pt-MZ,Africa/Maputo,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+MM,Myanmar (Burma),my-MM,Asia/Yangon,1,dot,comma,mymr,gregory,dmy,h23,,ltr,"၁,၂၃၄,၅၆၇.၅","၄/၃/၂၀၂၇",quick
+NA,Namibia,af-NA,Africa/Windhoek,1,comma,NBSP,latn,gregory,ymd,h12,,ltr,"1 234 567,5","2027-03-04",standard
+NR,Nauru,en-NR,Pacific/Nauru,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+NP,Nepal,ne-NP,Asia/Kathmandu,1,dot,comma,deva,gregory,ymd,h23,,ltr,"१२,३४,५६७.५","२०२७-०३-०४",quick
+NL,Netherlands,nl-NL,Europe/Amsterdam,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4-3-2027",world
+NC,New Caledonia,fr-NC,Pacific/Noumea,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+NZ,New Zealand,en-NZ,Pacific/Auckland,2,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/03/2027",world
+NI,Nicaragua,es-NI,America/Managua,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+NE,Niger,ha-NE,Africa/Niamey,1,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027-03-04",world
+NG,Nigeria,en-NG,Africa/Lagos,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",standard
+NU,Niue,en-NU,Pacific/Niue,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+NF,Norfolk Island,en-NF,Pacific/Norfolk,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+KP,North Korea,ko-KP,Asia/Pyongyang,1,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027. 3. 4.",world
+MK,North Macedonia,mk-MK,Europe/Skopje,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4.3.2027 г.",world
+MP,Northern Mariana Islands,en-MP,Pacific/Saipan,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+NO,Norway,nb-NO,Europe/Oslo,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",standard
+OM,Oman,ar-OM,Asia/Muscat,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+PK,Pakistan,ur-PK,Asia/Karachi,1,dot,comma,latn,gregory,dmy,h12,,rtl,"1,234,567.5","4/3/2027",standard
+PW,Palau,pau-PW,Pacific/Palau,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+PS,Palestinian Territories,ar-PS,Asia/Gaza,2,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+PA,Panama,es-PA,America/Panama,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","03/04/2027",world
+PG,Papua New Guinea,tpi-PG,Pacific/Port_Moresby,2,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+PY,Paraguay,gn-PY,America/Asuncion,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+PE,Peru,es-PE,America/Lima,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+PH,Philippines,fil-PH,Asia/Manila,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+PN,Pitcairn Islands,en-PN,Pacific/Pitcairn,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+PL,Poland,pl-PL,Europe/Warsaw,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.03.2027",world
+PT,Portugal,pt-PT,Europe/Lisbon,3,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+PR,Puerto Rico,es-PR,America/Puerto_Rico,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","03/04/2027",world
+QA,Qatar,ar-QA,Asia/Qatar,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+RO,Romania,ro-RO,Europe/Bucharest,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04.03.2027",world
+RU,Russia,ru-RU,Europe/Kaliningrad,26,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",standard
+RW,Rwanda,rw-RW,Africa/Kigali,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04-03-2027",world
+RE,Réunion,fr-RE,Indian/Reunion,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+WS,Samoa,sm-WS,Pacific/Apia,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+SM,San Marino,it-SM,Europe/San_Marino,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04/03/2027",world
+SA,Saudi Arabia,ar-SA,Asia/Riyadh,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+SN,Senegal,wo-SN,Africa/Dakar,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04-03-2027",world
+RS,Serbia,sr-RS,Europe/Belgrade,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4. 3. 2027.",world
+SC,Seychelles,fr-SC,Indian/Mahe,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+SL,Sierra Leone,en-SL,Africa/Freetown,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+SG,Singapore,en-SG,Asia/Singapore,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+SX,Sint Maarten,en-SX,America/Lower_Princes,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+SK,Slovakia,sk-SK,Europe/Bratislava,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4. 3. 2027",world
+SI,Slovenia,sl-SI,Europe/Ljubljana,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4. 3. 2027",world
+SB,Solomon Islands,en-SB,Pacific/Guadalcanal,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+SO,Somalia,so-SO,Africa/Mogadishu,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+ZA,South Africa,en-ZA,Africa/Johannesburg,1,comma,NBSP,latn,gregory,ymd,h23,,ltr,"1 234 567,5","2027/03/04",standard
+GS,South Georgia & South Sandwich Islands,en-GS,Atlantic/South_Georgia,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+KR,South Korea,ko-KR,Asia/Seoul,1,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027. 3. 4.",standard
+SS,South Sudan,ar-SS,Africa/Juba,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+ES,Spain,es-ES,Europe/Madrid,3,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+LK,Sri Lanka,si-LK,Asia/Colombo,1,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027-3-4",world
+BL,St. Barthélemy,fr-BL,America/St_Barthelemy,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+SH,St. Helena,en-SH,Atlantic/St_Helena,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+KN,St. Kitts & Nevis,en-KN,America/St_Kitts,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+LC,St. Lucia,en-LC,America/St_Lucia,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+MF,St. Martin,fr-MF,America/Marigot,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+PM,St. Pierre & Miquelon,fr-PM,America/Miquelon,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+VC,St. Vincent & Grenadines,en-VC,America/St_Vincent,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+SD,Sudan,ar-SD,Africa/Khartoum,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+SR,Suriname,nl-SR,America/Paramaribo,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4-3-2027",world
+SJ,Svalbard & Jan Mayen,nb-SJ,Arctic/Longyearbyen,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+SE,Sweden,sv-SE,Europe/Stockholm,1,comma,NBSP,latn,gregory,ymd,h23,,ltr,"1 234 567,5","2027-03-04",standard
+CH,Switzerland,de-CH,Europe/Zurich,1,dot,',latn,gregory,dmy,h23,,ltr,"1'234'567.5","4.3.2027",quick
+SY,Syria,ar-SY,Asia/Damascus,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+ST,São Tomé & Príncipe,pt-ST,Africa/Sao_Tome,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+TW,Taiwan,zh-TW,Asia/Taipei,1,dot,comma,latn,gregory,ymd,h12,,ltr,"1,234,567.5","2027/3/4",world
+TJ,Tajikistan,tg-TJ,Asia/Dushanbe,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","4.3.2027",world
+TZ,Tanzania,sw-TZ,Africa/Dar_es_Salaam,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
+TH,Thailand,th-TH,Asia/Bangkok,1,dot,comma,latn,buddhist,dmy,h23,,ltr,"1,234,567.5","4/3/2570",quick
+TL,Timor-Leste,pt-TL,Asia/Dili,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+TG,Togo,fr-TG,Africa/Lome,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+TK,Tokelau,tkl-TK,Pacific/Fakaofo,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+TO,Tonga,to-TO,Pacific/Tongatapu,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","4/3/2027",world
+TT,Trinidad & Tobago,en-TT,America/Port_of_Spain,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+TN,Tunisia,ar-TN,Africa/Tunis,1,comma,dot,latn,gregory,dmy,h12,,rtl,"1.234.567,5","4‏/3‏/2027",world
+TM,Turkmenistan,tk-TM,Asia/Ashgabat,1,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
+TC,Turks & Caicos Islands,en-TC,America/Grand_Turk,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+TV,Tuvalu,tvl-TV,Pacific/Funafuti,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+TR,Türkiye,tr-TR,Europe/Istanbul,1,comma,dot,latn,gregory,dmy,h23,yes,ltr,"1.234.567,5","04.03.2027",quick
+UM,U.S. Outlying Islands,en-UM,Pacific/Midway,2,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+VI,U.S. Virgin Islands,en-VI,America/St_Thomas,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+UG,Uganda,sw-UG,Africa/Kampala,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","4/3/2027",world
+UA,Ukraine,uk-UA,Europe/Simferopol,2,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04.03.2027",world
+AE,United Arab Emirates,ar-AE,Asia/Dubai,1,dot,comma,latn,gregory,dmy,h12,,rtl,"1,234,567.5","4‏/3‏/2027",world
+GB,United Kingdom,en-GB,Europe/London,1,dot,comma,latn,gregory,dmy,h23,,ltr,"1,234,567.5","04/03/2027",world
+US,United States,en-US,America/New_York,29,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",quick
+UY,Uruguay,es-UY,America/Montevideo,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+UZ,Uzbekistan,uz-UZ,Asia/Samarkand,2,comma,NBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+VU,Vanuatu,bi-VU,Pacific/Efate,1,dot,comma,latn,gregory,mdy,h12,,ltr,"1,234,567.5","3/4/2027",world
+VA,Vatican City,it-VA,Europe/Vatican,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","04/03/2027",world
+VE,Venezuela,es-VE,America/Caracas,1,comma,dot,latn,gregory,dmy,h12,,ltr,"1.234.567,5","4/3/2027",world
+VN,Vietnam,vi-VN,Asia/Ho_Chi_Minh,1,comma,dot,latn,gregory,dmy,h23,,ltr,"1.234.567,5","4/3/2027",world
+WF,Wallis & Futuna,fr-WF,Pacific/Wallis,1,comma,NNBSP,latn,gregory,dmy,h23,,ltr,"1 234 567,5","04/03/2027",world
+EH,Western Sahara,ar-EH,Africa/El_Aaiun,1,dot,comma,latn,gregory,dmy,h12,,rtl,"1,234,567.5","4‏/3‏/2027",world
+YE,Yemen,ar-YE,Asia/Aden,1,٫,٬,arab,gregory,dmy,h12,,rtl,"١٬٢٣٤٬٥٦٧٫٥","٤‏/٣‏/٢٠٢٧",world
+ZM,Zambia,en-ZM,Africa/Lusaka,1,dot,comma,latn,gregory,dmy,h12,,ltr,"1,234,567.5","04/03/2027",world
+ZW,Zimbabwe,sn-ZW,Africa/Harare,1,dot,comma,latn,gregory,ymd,h23,,ltr,"1,234,567.5","2027-03-04",world
+AX,Åland Islands,sv-AX,Europe/Mariehamn,1,comma,NBSP,latn,gregory,ymd,h23,,ltr,"1 234 567,5","2027-03-04",world
