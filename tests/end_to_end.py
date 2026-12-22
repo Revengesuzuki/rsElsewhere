@@ -111,7 +111,11 @@ elif which == "rust":
     need("cargo")
     keep, cwd = copied("rust")
     out = run(cwd, "--countries", "TR,NP,US", "--", "cargo", "test", code=1)
-    assert "report tests::decimal_mark" in block(out, "Türkiye") and "epoch_minute" not in block(out, "Türkiye")
+    if sys.platform == "darwin":  # sys-locale asks macOS, not the environment
+        assert "time zone passed" in block(out, "Türkiye")
+    else:
+        assert "report tests::decimal_mark" in block(out, "Türkiye")
+    assert "epoch_minute" not in block(out, "Türkiye")
     assert "report tests::epoch_minute" in block(out, "Nepal") and "passed" in block(out, "United States")
     assert "tests::clean" not in out
     run(cwd, "--", "cargo", "test", "clean", code=0)
@@ -134,6 +138,16 @@ elif which == "ruby":
     assert "ReportTest#test_epoch_minute" in block(out, "Nepal") and "time zone passed" in block(out, "Türkiye")
     assert "test_clean" not in out
     run(fixtures / "ruby", *cmd, "-n", "test_clean", code=0)
+elif which == "musl":  # started by hand and in CI, on Alpine
+    for lang, tool in ("python", "python3"), ("cpp", None), ("php", "php"):
+        if tool:
+            need(tool)
+        out = run(fixtures, "--countries", "TR", "--lang", lang, "--", "true", code=3)
+        assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
+    if shutil.which("node"):  # Alpine's own package has English data only
+        out = run(fixtures, "--countries", "TR,US", "--lang", "js", "--", "true", code=3)
+        assert "NOT APPLIED" in block(out, "Türkiye") and "passed" in block(out, "United States")
+    run(fixtures, "--only", "NP:zone", "--lang", "python", "--", "true", code=0)
 elif which == "usage":
     run(fixtures, "--countries", "XX", "--", "true", code=2)
     run(fixtures, "--nope", code=2)
