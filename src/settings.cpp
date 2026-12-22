@@ -202,6 +202,9 @@ bool zone_exists(const std::string& zone) {
 
 std::string why_no_locale(const std::string& name, const RunResult& localedef) {
     const std::string missing = "this system has no " + name + " locale";
+#ifdef __APPLE__
+    return missing;  // its localedef comes without the files to build from
+#endif
     if (!localedef.started) return missing;
     const fs::path sources = "/usr/share/i18n";
     if (!fs::exists(sources / "locales/en_US"))
@@ -314,18 +317,50 @@ const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
         e.available = true;
     } else {
         // localedef only writes where we point it, and needs no root for that.
-        fs::path dir = dir_ / "locales" / name;
+        const fs::path dir = dir_ / "locales";
         fs::create_directories(dir);
         const RunResult r = run_process({"localedef", "-i", name, "-f", "UTF-8", (dir / (name + ".UTF-8")).string()},
                                         {}, std::chrono::seconds(60));
         if (fs::exists(dir / (name + ".UTF-8") / "LC_CTYPE")) {
             e.available = true;
-            e.locpath = dir.string();
+            copy_system_locales();
+            // Folders next to the system archive stay visible this way.
+            e.locpath = dir.string() + ":/usr/lib/locale";
+            if (const std::string own = env_or_empty("LOCPATH"); !own.empty()) e.locpath += ":" + own;
         } else {
             e.problem = why_no_locale(name, r);
         }
     }
     return known_.emplace(name, e).first->second;
+}
+
+// glibc stops reading the system archive once LOCPATH is set. Tests that ask for a
+// locale by name would then fail because of us, so build those again next to ours.
+void LocaleStore::copy_system_locales() {
+    if (copied_) return;
+    copied_ = true;
+    constexpr size_t kMost = 40;  // about a second each
+    std::istringstream names(run_process({"locale", "-a"}, {{"LC_ALL", "C"}}, std::chrono::seconds(30)).output);
+    size_t built = 0;
+    for (std::string name; names >> name;) {
+        // Entries without a country are aliases ("french") or built in ("C", "POSIX").
+        if (name.find('_') == std::string::npos || fs::exists(fs::path("/usr/lib/locale") / name)) continue;
+        const fs::path target = dir_ / "locales" / name;
+        if (fs::exists(target)) continue;
+        if (built++ >= kMost) {
+            hidden_.push_back(name);
+            continue;
+        }
+        std::string charmap = run_process({"locale", "charmap"}, {{"LC_ALL", name}}, std::chrono::seconds(10)).output;
+        while (!charmap.empty() && charmap.back() == '\n') charmap.pop_back();
+        std::string source = name;
+        if (size_t dot = source.find('.'); dot != std::string::npos) {
+            const size_t at = source.find('@', dot);
+            source.erase(dot, at == std::string::npos ? at : at - dot);
+        }
+        run_process({"localedef", "-i", source, "-f", charmap, target.string()}, {}, std::chrono::seconds(60));
+        if (!fs::exists(target / "LC_CTYPE")) hidden_.push_back(name);
+    }
 }
 
 EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStore& locales) {

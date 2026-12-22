@@ -10,13 +10,19 @@ namespace rse {
 // What one run of the command told us about its tests.
 struct TestResults {
     bool named = false;                           // we recognised a test report
-    std::map<std::string, std::string> failures;  // test name -> one line of detail
+    std::map<std::string, std::string> failures;  // full test name -> one line of detail
+    long ran = -1;                                // tests that really ran, -1 when the report does not say
+
+    void add_ran(long n) { ran = (ran < 0 ? 0 : ran) + (n > 0 ? n : 0); }
 };
 
 std::string strip_ansi(std::string_view text);
 
 // Drops control characters and cuts long text on a UTF-8 boundary.
 std::string one_line(std::string_view text, size_t max_bytes = 200);
+
+// The same without the cut. Names are compared, so two long ones must not become one.
+std::string full_name(std::string_view text);
 
 // False when the text is not a JUnit report.
 bool parse_junit(std::string_view xml, TestResults& into);

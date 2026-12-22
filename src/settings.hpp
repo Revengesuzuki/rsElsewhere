@@ -46,9 +46,16 @@ public:
     const Entry& get(const std::string& posix_name);
     const std::filesystem::path& scratch() const { return dir_; }
 
+    // System locales that the tests cannot see while a built one is in use.
+    const std::vector<std::string>& hidden() const { return hidden_; }
+
 private:
+    void copy_system_locales();
+
     std::filesystem::path dir_;
     std::map<std::string, Entry> known_;
+    std::vector<std::string> hidden_;
+    bool copied_ = false;
 };
 
 EnvChanges settings_env(Language lang, const Country& country, Parts parts, LocaleStore& locales);

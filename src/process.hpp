@@ -28,6 +28,21 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
 void install_signal_handlers();
 bool interrupted();
 
+// Two runs in one folder read each other's test reports, so the second one has to
+// wait. The lock sits on the folder itself and leaves no file behind.
+class FolderLock {
+public:
+    explicit FolderLock(const std::filesystem::path& dir);
+    ~FolderLock();
+    FolderLock(const FolderLock&) = delete;
+    FolderLock& operator=(const FolderLock&) = delete;
+    bool taken() const { return taken_; }  // by another rselsewhere
+
+private:
+    int fd_ = -1;
+    bool taken_ = false;
+};
+
 // Created with mkdtemp and removed on destruction. Nothing else is ever deleted.
 class TempDir {
 public:

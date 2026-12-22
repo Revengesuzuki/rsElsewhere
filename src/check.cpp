@@ -1,5 +1,6 @@
 #include "check.hpp"
 
+#include <algorithm>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -23,6 +24,20 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
     if (exit_code != 0 && run.failures.empty())
         out.emplace("(the command itself)", "exit code " + std::to_string(exit_code));
     return out;
+}
+
+std::string missing_tests(const Baseline& base, const TestResults& run) {
+    if (base.named && !run.named) return "no test results were found here";
+    if (base.ran < 0 || run.ran < 0 || run.ran >= base.ran) return {};
+    return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
+}
+
+Parts Checker::checked() const {
+    const Follows seen = follows();
+    Parts p{options_.parts.language && seen.language, options_.parts.zone && seen.zone};
+    // Nothing tells us whether a C++ program without the helper calls setlocale().
+    if (cpp_helper_missing() && !options_.sets_locale) p.language = false;
+    return p;
 }
 
 Checker::Checker(const Options& options)
@@ -96,6 +111,7 @@ Baseline Checker::baseline() {
     }
 
     base.named = a.tests.named && b.tests.named;
+    base.ran = std::min(a.tests.ran, b.tests.ran);
     for (const auto& [name, detail] : a.tests.failures)
         (b.tests.failures.count(name) ? (void)base.failures.emplace(name, detail) : (void)base.flaky.insert(name));
     for (const auto& [name, detail] : b.tests.failures)
@@ -128,6 +144,10 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     auto failures = [&](Parts parts, const std::string& suffix) {
         Run r = run(settings_env(language_, country, parts, locales_), limit(base), country.code + suffix);
         reused |= reused_results(r.process.output);
+        if (suffix.empty()) {
+            report.ran = r.tests.ran;
+            if (r.process.exit_code == 0 || r.tests.named) report.missing = missing_tests(base, r.tests);
+        }
         auto found = new_failures(base, r.tests, r.process.exit_code);
         if (r.process.timed_out) found.emplace("(the command itself)", "timed out");
         return found;
@@ -136,14 +156,14 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     const auto found = failures(options_.parts, "");
     if (interrupted()) return report;
     if (found.empty()) {
-        const Follows seen = follows();
-        const bool language = options_.parts.language && seen.language;
-        const bool zone = options_.parts.zone && seen.zone;
+        const auto [language, zone] = checked();
         if (reused) report.reason = "old test results were reused";
-        else if (!language && !zone) report.reason = seen.note;
+        else if (!language && !zone)
+            report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp" : follows().note;
         else if (language != options_.parts.language) report.only = "time zone";
         else if (zone != options_.parts.zone) report.only = "language";
         if (!report.reason.empty()) report.outcome = Outcome::not_applied;
+        else if (!report.missing.empty()) report.outcome = Outcome::incomplete;
         return report;
     }
     report.outcome = Outcome::differs;
