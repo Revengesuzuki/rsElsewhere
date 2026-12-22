@@ -31,3 +31,5 @@ jobs:
           CXXFLAGS: ${{ matrix.flags }}
       - run: cmake --build build -j4
       - run: ctest --test-dir build --output-on-failure
+        env:
+          RSELSEWHERE_TEST_ALL: 1  # fail instead of skipping a missing language
