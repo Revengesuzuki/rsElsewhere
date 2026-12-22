@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+- Added `--jobs N`, which tries several countries at a time, each in its own copy of the project. What goes wrong in a copy is tried again alone before it is reported.
+- Added a GitHub Action.
+- Added `--summary FILE`, a short report in Markdown.
+- Closing the terminal now stops the tests and cleans up, as Ctrl-C does.
+
 ## 0.3.0
 
 - macOS is supported and tested on macOS 15 and 26.

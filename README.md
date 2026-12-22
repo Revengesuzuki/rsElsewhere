@@ -38,11 +38,24 @@ rselsewhere -- npm test
 | Choose the countries by their two-letter codes | `--countries XX,YY` |
 | Choose the language too, where a country has several | `--countries XX:fr` |
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
+| Try three countries at a time | `--jobs 3` |
 | Get the results as JSON | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
 | See what your machine can check | `--doctor` |
 
 The exit code is 0 when nothing differs, 1 when something does, 3 when some countries could not be checked fully, and 4 when your tests fail before any setting is changed. `rselsewhere --help` lists the rest.
+
+## In GitHub Actions
+
+```yaml
+- uses: actions/checkout@v6
+# set up your language and install what the tests need, as usual
+- uses: Revengesuzuki/rsElsewhere@v0.4.0
+  with:
+    command: npm test
+```
+
+The step fails when the exit code is not 0, and the result of every country goes into the job summary. It builds rsElsewhere first, on Linux and macOS runners. `countries`, `jobs`, `working-directory` and `options` are optional.
 
 ## Install
 
@@ -52,8 +65,8 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-0.3.0-linux-x86_64.tar.gz
-sudo install rselsewhere-0.3.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-0.4.0-linux-x86_64.tar.gz
+sudo install rselsewhere-0.4.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -137,9 +150,23 @@ Without the helper, rsElsewhere reports `time zone passed`. If your tests alread
 
 It sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched.
 
-If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install.
+If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install. With `--jobs`, the copies of your project are in that folder too.
 
 rsElsewhere makes no network requests. Your tests still do whatever they normally do.
+
+</details>
+
+<details>
+<summary><b>More than one country at a time</b></summary>
+<br>
+
+`--jobs 3` makes three full copies of your repository and tries three countries at once. A country counts as passed there only if nothing went wrong. Every other country runs again alone, in the original folder, and only that result is reported.
+
+A plain copy is not enough. CMake and Python's virtual environments write down their own path, so a copy of them runs the original. On Linux, each test command therefore sees its copy at the original path, through a mount that no other program sees. Where the system does not allow that, and on macOS, rsElsewhere looks for the path in your files. If it finds it, it says so and goes on with one country at a time.
+
+Copies do not separate ports, databases or anything else outside the project. Tests that share those fail together, run again alone and cost you time.
+
+This helps only if one test run leaves processor cores idle and few countries fail. On a machine with two cores it saved no time in the three projects I timed. Start with 2 or 3 and compare.
 
 </details>
 

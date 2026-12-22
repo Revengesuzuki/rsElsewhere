@@ -189,6 +189,53 @@ elif which == "musl":  # started by hand and in CI, on Alpine
         out = run(fixtures, "--countries", "TR,US", "--lang", "js", "--", "true", code=3)
         assert "NOT APPLIED" in block(out, "Türkiye") and "passed" in block(out, "United States")
     run(fixtures, "--only", "NP:zone", "--lang", "python", "--", "true", code=0)
+elif which == "jobs":
+    def both(cwd, *args, code):
+        """The same report one by one and in copies."""
+        found = []
+        for jobs in "1", "3":
+            out = run(cwd, "--jobs", jobs, "--json", f"{parent}/{jobs}.json", *args, code=code)
+            found.append(json.loads(pathlib.Path(f"{parent}/{jobs}.json").read_text(encoding="utf-8")))
+            found[-1]["home"].pop("milliseconds")
+        assert found[0] == found[1]
+        return out
+
+    with tempfile.TemporaryDirectory() as parent:
+        cwd = pathlib.Path(parent) / "p"
+        shutil.copytree(fixtures / "python", cwd)
+        cmd = ["--countries", "US,TR,FR", "--", sys.executable]
+        out = both(cwd, *cmd, "test_report.py", code=1)
+        assert "each in its own copy" in out
+
+        # Every run leaves a line behind. Those from the copies must not reach the original.
+        (cwd / "t.py").write_text("open('runs', 'a').write('x')\n")
+        run(cwd, "--jobs", "3", *cmd, "t.py", code=0)
+        assert (cwd / "runs").read_text() == "xx"
+
+        # Two of these cannot run together. That is not the fault of a country.
+        (cwd / "t.py").write_text(
+            "import os, sys, time\n"
+            f"try: os.mkdir('{parent}/lock')\n"
+            "except FileExistsError: sys.exit('busy')\n"
+            f"time.sleep(1); os.rmdir('{parent}/lock')\n")
+        out = run(cwd, "--jobs", "3", *cmd, "t.py", code=0)
+        assert "went wrong in a copy and passed alone" in out
+
+        # This project knows where it is. A copy at another path would test the original.
+        (cwd / "where").write_text(str(cwd))
+        (cwd / "t.py").write_text("open(open('where').read() + '/there', 'a').write('x')\n")
+        out = run(cwd, "--jobs", "3", *cmd, "t.py", code=0)
+        copies = "each in its own copy" in out
+        assert copies or "where contains the path of this folder" in out
+        assert (cwd / "there").read_text() == ("xx" if copies else "xxxxx")
+        assert "One country at a time" in run(cwd, "--jobs", "2", "--lang", "python", *cmd[:-1], "sh", "-c", "true # mvnd", code=0)
+
+        os.chmod(cwd, 0o555)  # copies of read-only folders are deleted too
+        before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
+        run(cwd, "--jobs", "2", *cmd, "-c", "pass", code=0)
+        assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
+        os.chmod(cwd, 0o755)
+    run(fixtures, "--jobs", "0", "--", "true", code=2)
 elif which == "usage":
     run(fixtures, "--countries", "XX", "--", "true", code=2)
     run(fixtures, "--nope", code=2)

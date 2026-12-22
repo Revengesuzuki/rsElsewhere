@@ -20,11 +20,22 @@ struct RunResult {
     std::chrono::milliseconds elapsed{0};
 };
 
-// Runs argv in its own process group. The parent's environment never changes.
-RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
-                      std::chrono::milliseconds timeout);
+// Where a command runs when several run at once.
+struct Place {
+    std::filesystem::path root;  // the project
+    std::filesystem::path copy;  // our copy of it
+    std::filesystem::path cwd;
+    // Put the copy over the original path, for this command only (Linux). Everything
+    // that wrote the path down then finds the copy.
+    bool mounted = false;
+};
 
-// Ctrl-C and SIGTERM stop the running child, then let us clean up.
+// Runs argv in its own process group. The parent's environment never changes.
+// With a place, whatever the command leaves behind is stopped as well.
+RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
+                      std::chrono::milliseconds timeout, const Place* place = nullptr);
+
+// Ctrl-C, SIGTERM and SIGHUP stop the running child, then let us clean up.
 void install_signal_handlers();
 bool interrupted();
 
