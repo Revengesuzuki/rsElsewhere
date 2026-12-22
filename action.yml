@@ -1,0 +1,56 @@
+name: rsElsewhere
+description: Run your tests as if the computer were in another country, and list the ones that fail only there.
+author: Revengesuzuki
+branding:
+  icon: globe
+  color: green
+
+inputs:
+  command:
+    description: Your test command, as you would type it in a shell
+    required: true
+  countries:
+    description: Two-letter country codes with commas between them. Empty means the 12 default ones
+    default: ""
+  jobs:
+    description: How many countries to try at a time, each in its own copy of the project
+    default: "1"
+  options:
+    description: More rselsewhere options, for example "--tier standard --json report.json"
+    default: ""
+  working-directory:
+    description: The folder to run in
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Build rsElsewhere
+      shell: bash
+      run: |
+        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rselsewhere" -DBUILD_TESTING=OFF
+        cmake --build "$RUNNER_TEMP/rselsewhere" -j2
+    - name: Run the tests elsewhere
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        RSE_COMMAND: ${{ inputs.command }}
+        RSE_COUNTRIES: ${{ inputs.countries }}
+        RSE_JOBS: ${{ inputs.jobs }}
+        RSE_OPTIONS: ${{ inputs.options }}
+      run: |
+        read -ra options <<< "$RSE_OPTIONS"
+        if [ -n "$RSE_COUNTRIES" ]; then options+=(--countries "$RSE_COUNTRIES"); fi
+        options+=(--jobs "$RSE_JOBS" --summary "$GITHUB_STEP_SUMMARY")
+
+        # A test name could look like a workflow command.
+        token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        echo "::stop-commands::$token"
+        code=0
+        # The tests run many times, so they must not write to the files of this job.
+        env -u GITHUB_STEP_SUMMARY -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
+          -u RSE_COMMAND -u RSE_COUNTRIES -u RSE_JOBS -u RSE_OPTIONS \
+          "$RUNNER_TEMP/rselsewhere/rselsewhere" "${options[@]}" \
+          -- bash -eo pipefail -c "$RSE_COMMAND" || code=$?
+        echo "::$token::"
+        exit "$code"
