@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0
+
+- macOS is supported and tested on macOS 15 and 26.
+- The Linux download now runs on glibc 2.17 and newer. It used to need 2.38.
+- Fixed: on Alpine and other musl systems, Python, PHP, C and C++ were reported as `passed` although musl has no other languages. If you built rsElsewhere there, run it again.
+- Fixed: the same false `passed` for a Node or .NET that has only English data.
+- Fixed: one territory in the `world` tier ran in UTC instead of its own time zone.
+- Fixed: tests that were skipped only in another country went unnoticed. The country is now `INCOMPLETE`.
+- Fixed: two test names that agree in their first 200 bytes were treated as one test.
+- Fixed: while rsElsewhere used a locale it had built, tests that ask for another installed locale by name failed for no reason of their own.
+- C and C++ tests without the helper now say `time zone passed`, not `passed`. If they call `setlocale(LC_ALL, "")` themselves, add `--sets-locale`.
+- Fixed: commands like `python3.12` were not recognised as Python.
+- Added `--json FILE`.
+- Changed exit codes: 4 when the tests already fail at home (it was 2), 5 for an internal error.
+- `--countries`, `--tier` and `--only` can no longer be combined, and two runs in one folder are refused.
+- When a Linux system lacks the files to build a locale, the report names the package to install.
+
 ## 0.2.0
 
 - Added C#, Kotlin, Go, Rust, PHP and Ruby.

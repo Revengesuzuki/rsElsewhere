@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 0.2.0 LANGUAGES CXX)
+project(rselsewhere VERSION 0.3.0 LANGUAGES CXX)
 
 if(WIN32)
   message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. Windows support is on the roadmap.")
@@ -12,7 +12,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(rse STATIC src/check.cpp src/countries.cpp src/process.cpp src/results.cpp src/settings.cpp)
+add_library(rse STATIC src/check.cpp src/countries.cpp src/json.cpp src/process.cpp src/results.cpp src/settings.cpp)
 target_include_directories(rse PUBLIC src)
 target_compile_options(rse PRIVATE -Wall -Wextra -Wpedantic)
 

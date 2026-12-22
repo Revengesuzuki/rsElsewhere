@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <stdexcept>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
@@ -150,6 +151,15 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
     result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     result.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - begin);
     return result;
+}
+
+FolderLock::FolderLock(const std::filesystem::path& dir) : fd_(open(dir.c_str(), O_RDONLY | O_CLOEXEC)) {
+    // Some network drives cannot lock. That is no reason to refuse to run.
+    if (fd_ >= 0 && flock(fd_, LOCK_EX | LOCK_NB) != 0) taken_ = errno == EWOULDBLOCK;
+}
+
+FolderLock::~FolderLock() {
+    if (fd_ >= 0) close(fd_);
 }
 
 TempDir::TempDir() {

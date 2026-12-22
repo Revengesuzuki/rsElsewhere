@@ -243,7 +243,7 @@
 {"VU", "Vanuatu", "bi", "Pacific/Efate", Tier::world},
 {"WF", "Wallis & Futuna", "fr", "Pacific/Wallis", Tier::world},
 {"WS", "Samoa", "sm", "Pacific/Apia", Tier::world},
-{"XK", "Kosovo", "sq", "UTC", Tier::world},
+{"XK", "Kosovo", "sq", "Europe/Belgrade", Tier::world},
 {"YE", "Yemen", "ar", "Asia/Aden", Tier::world},
 {"YT", "Mayotte", "fr", "Indian/Mayotte", Tier::world},
 {"ZA", "South Africa", "en", "Africa/Johannesburg", Tier::standard},

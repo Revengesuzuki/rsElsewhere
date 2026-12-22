@@ -2,6 +2,7 @@
 #include <charconv>
 #include <climits>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <unistd.h>
@@ -10,6 +11,7 @@
 #endif
 
 #include "check.hpp"
+#include "json.hpp"
 
 #ifndef RSE_VERSION
 #define RSE_VERSION "dev"
@@ -20,7 +22,7 @@ using namespace rse;
 
 namespace {
 
-constexpr int kSame = 0, kDiffers = 1, kUsage = 2, kIncomplete = 3;
+constexpr int kSame = 0, kDiffers = 1, kUsage = 2, kIncomplete = 3, kNoBaseline = 4, kInternal = 5, kStopped = 130;
 
 constexpr const char* kHelp = R"(Usage: rselsewhere [options] -- <test command>
 
@@ -39,14 +41,17 @@ Options:
                      or other; detected by default
   --junit PATH       also read JUnit XML or TRX from this file or folder
   --logs DIR         keep the full output of every run
+  --json FILE        write the results as JSON; "-" prints them instead of the report
+  --sets-locale      C and C++: the tests call setlocale(LC_ALL, "") themselves
   --timeout SECONDS  per run; default is ten times the normal run
   --no-cause         skip the two extra runs that name the cause
   --list             print the countries and exit
   --doctor           show what this computer supports and exit
   --version, --help
 
-Exit codes: 0 no difference, 1 differences found, 2 usage error or the tests
-already fail, 3 some countries could not be checked.
+Exit codes: 0 no difference, 1 differences found, 2 wrong usage, 3 some countries
+could not be checked fully, 4 the tests already fail at home, 5 internal error,
+130 stopped. With both 1 and 3 it is 1.
 )";
 
 struct UsageError : std::runtime_error {
@@ -78,6 +83,11 @@ struct Arguments {
 Arguments parse(int argc, char** argv) {
     Arguments a;
     Tier tier = Tier::quick;
+    std::string chosen;  // the option that picked the countries
+    auto choose = [&](const std::string& option) {
+        if (!chosen.empty() && chosen != option) throw UsageError(chosen + " and " + option + " cannot be combined");
+        chosen = option;
+    };
     int i = 1;
     auto value = [&](const std::string& name) -> std::string {
         if (i + 1 >= argc) throw UsageError(name + " needs a value");
@@ -90,16 +100,19 @@ Arguments parse(int argc, char** argv) {
             break;
         }
         if (arg == "--countries") {
+            choose(arg);
             std::string all = value(arg) + ",";
             for (size_t p = 0, c; (c = all.find(',', p)) != std::string::npos; p = c + 1)
                 if (c > p) a.options.countries.push_back(parse_country(all.substr(p, c - p)));
         } else if (arg == "--tier") {
+            choose(arg);
             std::string t = value(arg);
             if (t == "quick") tier = Tier::quick;
             else if (t == "standard") tier = Tier::standard;
             else if (t == "world") tier = Tier::world;
             else throw UsageError("--tier takes quick, standard or world");
         } else if (arg == "--only") {
+            choose(arg);
             std::string spec = value(arg);
             size_t colon = spec.rfind(':');
             std::string part = colon == std::string::npos ? "" : spec.substr(colon + 1);
@@ -114,6 +127,11 @@ Arguments parse(int argc, char** argv) {
             a.options.junit.push_back(fs::absolute(value(arg)));
         } else if (arg == "--logs") {
             a.options.logs = fs::absolute(value(arg));
+        } else if (arg == "--json") {
+            const std::string file = value(arg);
+            a.options.json = file == "-" ? file : fs::absolute(file).string();
+        } else if (arg == "--sets-locale") {
+            a.options.sets_locale = true;
         } else if (arg == "--timeout") {
             std::string s = value(arg);
             int seconds = 0;
@@ -180,7 +198,7 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
     for (const auto& [cause, tests] : by_cause) {
         if (!cause.empty()) std::cout << "  cause: " << cause << "\n";
         for (size_t i = 0; i < std::min(tests.size(), kShown); ++i) {
-            std::cout << "    " << tests[i]->test << "\n";
+            std::cout << "    " << one_line(tests[i]->test) << "\n";
             if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(tests[i]->detail) << "\n";
         }
         if (tests.size() > kShown) std::cout << "    and " << tests.size() - kShown << " more\n";
@@ -202,8 +220,8 @@ int doctor() {
         std::vector<std::string> failed;
         std::string reason;
         for (const auto& c : countries) {
-            if (interrupted()) return 130;
-            std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), scratch.path());
+            if (interrupted()) return kStopped;
+            std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), locales);
             if (!why.empty()) failed.push_back(c.code), reason = why;
             if (why.rfind("could not run", 0) == 0) break;  // not installed
         }
@@ -225,18 +243,38 @@ int doctor() {
     return kSame;
 }
 
+// With "-" the report has moved to stderr, see main().
+void write_json(const std::string& file, const std::string& text) {
+    if (file == "-") {
+        std::fwrite(text.data(), 1, text.size(), stdout);
+        return;
+    }
+    std::ofstream out(file, std::ios::binary);
+    if (!(out << text) || !out.flush()) throw std::runtime_error("cannot write " + file);
+}
+
 int check(const Options& options) {
     const Style style;
     if (std::string problem = caching_problem(options.command); !problem.empty()) throw UsageError(problem);
     if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
+    const FolderLock lock(fs::current_path());
+    if (lock.taken())
+        throw UsageError("another rselsewhere is running in this folder. Their test reports would get mixed up");
     Checker checker(options);
     std::cout << pad("Your settings", 26) << std::flush;
     const Baseline base = checker.baseline();
-    if (interrupted()) return std::cout << "stopped\n", 130;
+    if (interrupted()) return std::cout << "stopped\n", kStopped;
+    std::vector<CountryReport> reports;
+    auto finish = [&](int code) {
+        if (!options.json.empty())
+            write_json(options.json, json_report(options, checker.language(), checker.checked(), base, reports,
+                                                 checker.hidden_locales(), code, RSE_VERSION));
+        return code;
+    };
     if (!base.usable) {
         std::cout << "cannot start: " << base.problem << "\n";
-        return kUsage;
+        return finish(kNoBaseline);
     }
     if (base.failures.empty()) std::cout << "passed";
     else std::cout << base.failures.size() << " already failing, ignored below";
@@ -244,28 +282,36 @@ int check(const Options& options) {
     std::cout << " (" << language_name(checker.language()) << ")\n";
     if (!base.named) std::cout << style.dim("  No test names found in the output, so only exit codes are compared.") << "\n";
 
-    if (options.parts.language && checker.cpp_helper_missing())
-        std::cout << style.dim("  These tests did not load rselsewhere.hpp. Unless they call setlocale() themselves,\n"
-                               "  only the time zone changes. See \"C and C++\" in the README.") << "\n";
+    if (options.parts.language && checker.cpp_helper_missing() && !options.sets_locale)
+        std::cout << style.dim("  These tests did not load rselsewhere.hpp, so only the time zone counts as checked.\n"
+                               "  If they call setlocale(LC_ALL, \"\") themselves, add --sets-locale.") << "\n";
+    if (checker.language() == Language::other)
+        std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
 
     const Follows follows = checker.follows();
     const bool everything = options.parts.language && options.parts.zone;
     if (everything && !follows.language && !follows.zone) {
         std::cout << "NOT APPLIED to any country: " << follows.note << "\n";
-        return kIncomplete;
+        return finish(kIncomplete);
     }
     if (everything && !follows.note.empty())
         std::cout << style.dim("  Only the " + std::string(follows.zone ? "time zone" : "language") + " is checked: " +
                                follows.note + ".") << "\n";
 
-    int differs = 0, skipped = 0;
+    int differs = 0, skipped = 0, incomplete = 0;
     for (const auto& country : options.countries) {
         std::cout << pad(label(country), 26) << std::flush;
         const CountryReport r = checker.check(country, base);
-        if (interrupted()) return std::cout << "stopped\n", 130;
+        if (interrupted()) return std::cout << "stopped\n", kStopped;
+        reports.push_back(r);
         switch (r.outcome) {
             case Outcome::same:
-                std::cout << (r.only.empty() ? "" : r.only + " ") << "passed\n";
+                if (checker.language() == Language::other) std::cout << "no difference seen\n";
+                else std::cout << (r.only.empty() ? "" : r.only + " ") << "passed\n";
+                break;
+            case Outcome::incomplete:
+                ++incomplete;
+                std::cout << "INCOMPLETE  " << style.dim(r.missing) << "\n";
                 break;
             case Outcome::not_applied:
                 ++skipped;
@@ -273,16 +319,21 @@ int check(const Options& options) {
                 break;
             case Outcome::differs:
                 ++differs;
-                std::cout << style.red(std::to_string(r.differences.size()) + " failed only here") << "\n";
+                std::cout << style.red(std::to_string(r.differences.size()) + " failed only here")
+                          << style.dim(r.missing.empty() ? "" : ", " + r.missing) << "\n";
                 print_differences(r, options, style);
                 break;
         }
         std::cout << std::flush;
     }
     std::cout << "\n" << options.countries.size() - skipped << " checked, " << differs << " with differences";
+    if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";
-    return differs ? kDiffers : skipped ? kIncomplete : kSame;
+    if (const auto& hidden = checker.hidden_locales(); !hidden.empty())
+        std::cout << style.dim("The tests could not see " + std::to_string(hidden.size()) + " installed locales, " + hidden[0] +
+                               " among them. A test that asks for one of those by name fails because of that.") << "\n";
+    return finish(differs ? kDiffers : skipped || incomplete ? kIncomplete : kSame);
 }
 
 }  // namespace
@@ -306,11 +357,13 @@ int main(int argc, char** argv) {
         }
         if (a.doctor) return doctor();
         if (a.options.command.empty()) throw UsageError("no test command given, for example: rselsewhere -- npm test");
+        if (a.options.json == "-") std::cout.rdbuf(std::cerr.rdbuf());
         return check(a.options);
     } catch (const UsageError& e) {
         std::cerr << "rselsewhere: " << e.what() << "\n";
+        return kUsage;
     } catch (const std::exception& e) {
         std::cerr << "rselsewhere: " << e.what() << "\n";
     }
-    return kUsage;
+    return kInternal;
 }

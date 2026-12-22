@@ -3,6 +3,7 @@
 #include <set>
 
 #include "check.hpp"
+#include "json.hpp"
 
 using namespace rse;
 
@@ -74,6 +75,7 @@ static void consoles() {
 
     CHECK(!console("hello\nall good\n").named);
     CHECK(console("Ran 2 tests in 0.001s\nOK\n").named);
+    CHECK(console("100% tests passed out of 3\n").named);  // CMake 4
 }
 
 static void reports() {
@@ -94,6 +96,58 @@ Actual: 15</Message></ErrorInfo></Output></UnitTestResult>
         TestResults b;
         parse_trx(broken, b);
     }
+}
+
+// A skipped test must not look like one that passed.
+static void counts() {
+    auto ran = [](const char* text) { return console(text).ran; };
+    CHECK(ran("Ran 12 tests in 0.1s\n\nOK (skipped=2)\n") == 10);
+    CHECK(ran("Ran 12 tests in 0.1s\n\nFAILED (failures=1, skipped=2)\n") == 10);
+    CHECK(ran("Test Suites: 1 passed, 1 total\nTests:       1 failed, 2 skipped, 3 passed, 6 total\n") == 4);
+    CHECK(ran(" Test Files  1 passed (1)\n      Tests  3 passed | 1 skipped (4)\n") == 3);
+    CHECK(ran("ℹ tests 5\nℹ pass 3\nℹ skipped 2\n") == 3);
+    CHECK(ran("TAP version 13\nok 1 - a\nok 2 - b # SKIP no\nnot ok 3 - c\n1..3\n") == 2);
+    CHECK(ran("1/3 Test  #1: a ....   Passed    0.00 sec\n2/3 Test  #2: b ....***Skipped   0.00 sec\n"
+              "3/3 Test #3: c ....***Failed    0.00 sec\n50% tests passed, 1 tests failed out of 2\n") == 2);
+    CHECK(ran("[==========] 7 tests from 2 test suites ran. (1 ms total)\n[  PASSED  ] 5 tests.\n[  SKIPPED ] 2 tests, listed below:\n[  SKIPPED ] A.b\n") == 5);
+    CHECK(ran("test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured\ntest result: ok. 2 passed; 0 failed\n") == 6);
+    CHECK(ran("OK (6 tests, 9 assertions)\n") == 6);
+    CHECK(ran("OK, but some tests were skipped!\nTests: 6, Assertions: 9, Skipped: 2.\n") == 4);
+    CHECK(ran("5 runs, 5 assertions, 0 failures, 0 errors, 1 skips\n") == 4);
+    CHECK(ran("5 examples, 0 failures, 2 pending\n") == 3);
+    CHECK(ran("=== RUN   TestA\n--- PASS: TestA (0.00s)\n=== RUN   TestB\n--- SKIP: TestB (0.00s)\nPASS\nok  \tex/a\t0.1s\n") == 1);
+    CHECK(ran("ok  \tex/a\t0.1s\n") == -1);
+
+    TestResults junit;
+    CHECK(parse_junit("<testsuites><testsuite><testcase name='a'/><testcase name='b'><skipped/></testcase>"
+                      "<testcase name='c'><failure/></testcase></testsuite></testsuites>", junit) && junit.ran == 2);
+
+    Baseline base;
+    base.named = true;
+    base.ran = 5;
+    TestResults run;
+    CHECK(!missing_tests(base, run).empty());
+    run.named = true;
+    CHECK(missing_tests(base, run).empty());
+    run.ran = 5;
+    CHECK(missing_tests(base, run).empty());
+    run.ran = 3;
+    CHECK(missing_tests(base, run) == "2 of 5 tests did not run here");
+}
+
+static void long_names() {
+    const std::string start(300, 'x');
+    const auto r = console(("FAIL: " + start + "1 (m.C)\nFAIL: " + start + "2 (m.C)\nRan 2 tests in 0.1s\n").c_str());
+    CHECK(r.failures.size() == 2);
+}
+
+static void json() {
+    CHECK(json_string("a\"b\\\n\x01") == "\"a\\\"b\\\\\\u000a\\u0001\"");
+    CHECK(json_string("ı١😀") == "\"ı١😀\"");
+    // Broken bytes, an overlong slash, half a surrogate pair and a cut sequence.
+    CHECK(json_string("\xff") == "\"\xEF\xBF\xBD\"");
+    for (const char* bad : {"\xC0\xAF", "\xED\xA0\x80", "\xE2\x82", "\xF5\x80\x80\x80"})
+        CHECK(json_string(bad).find("\xEF\xBF\xBD") == 1);
 }
 
 // Output captured from the real tools.
@@ -161,6 +215,7 @@ static void comparing() {
 
 static void languages() {
     auto detect = [](std::vector<std::string> c) { return detect_language(c, "/nonexistent"); };
+    CHECK(detect({"/usr/bin/python3.12", "t.py"}) == Language::python && detect({"php8.3", "t.php"}) == Language::php);
     CHECK(detect({"./mvnw", "test"}) == Language::java);
     CHECK(detect({"sh", "-c", "cd app && npm test"}) == Language::javascript);
     CHECK(detect({".venv/bin/python", "-m", "pytest"}) == Language::python);
@@ -214,6 +269,9 @@ int main() {
     consoles();
     reports();
     more_consoles();
+    counts();
+    long_names();
+    json();
     text();
     comparing();
     languages();
