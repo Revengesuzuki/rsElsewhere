@@ -1,0 +1,296 @@
+#include <algorithm>
+#include <charconv>
+#include <climits>
+#include <cstdio>
+#include <iostream>
+#include <map>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+
+#include "check.hpp"
+
+#ifndef RSE_VERSION
+#define RSE_VERSION "dev"
+#endif
+
+namespace fs = std::filesystem;
+using namespace rse;
+
+namespace {
+
+constexpr int kSame = 0, kDiffers = 1, kUsage = 2, kIncomplete = 3;
+
+constexpr const char* kHelp = R"(Usage: rselsewhere [options] -- <test command>
+
+Runs your tests with other countries' language, number, date and time zone
+settings and lists the tests that only fail there.
+
+  rselsewhere -- npm test
+  rselsewhere --countries TR,EG,CH:fr -- mvn test
+  rselsewhere --only EG:language -- pytest
+
+Options:
+  --countries A,B    country codes, with an optional language (CH:fr)
+  --tier NAME        quick (12, default), standard (35) or world (250)
+  --only CODE:PART   one country, only its "language" or its "zone"
+  --lang NAME        java, js, python, cpp or other; detected by default
+  --junit PATH       also read JUnit XML from this file or folder
+  --logs DIR         keep the full output of every run
+  --timeout SECONDS  per run; default is ten times the normal run
+  --no-cause         skip the two extra runs that name the cause
+  --list             print the countries and exit
+  --doctor           show what this computer supports and exit
+  --version, --help
+
+Exit codes: 0 no difference, 1 differences found, 2 usage error or the tests
+already fail, 3 some countries could not be checked.
+)";
+
+struct UsageError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+std::string self_path(const char* argv0) {
+#ifdef __APPLE__
+    char buf[PATH_MAX];
+    uint32_t size = sizeof buf;
+    if (_NSGetExecutablePath(buf, &size) == 0) return buf;
+#else
+    std::error_code ec;
+    if (auto p = fs::read_symlink("/proc/self/exe", ec); !ec) return p.string();
+#endif
+    return argv0;
+}
+
+Country parse_country(const std::string& spec) {
+    if (auto c = find_country(spec)) return *c;
+    throw UsageError("unknown country \"" + spec + "\", see --list");
+}
+
+struct Arguments {
+    Options options;
+    bool list = false, doctor = false;
+};
+
+Arguments parse(int argc, char** argv) {
+    Arguments a;
+    Tier tier = Tier::quick;
+    int i = 1;
+    auto value = [&](const std::string& name) -> std::string {
+        if (i + 1 >= argc) throw UsageError(name + " needs a value");
+        return argv[++i];
+    };
+    for (; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--") {
+            a.options.command.assign(argv + i + 1, argv + argc);
+            break;
+        }
+        if (arg == "--countries") {
+            std::string all = value(arg) + ",";
+            for (size_t p = 0, c; (c = all.find(',', p)) != std::string::npos; p = c + 1)
+                if (c > p) a.options.countries.push_back(parse_country(all.substr(p, c - p)));
+        } else if (arg == "--tier") {
+            std::string t = value(arg);
+            if (t == "quick") tier = Tier::quick;
+            else if (t == "standard") tier = Tier::standard;
+            else if (t == "world") tier = Tier::world;
+            else throw UsageError("--tier takes quick, standard or world");
+        } else if (arg == "--only") {
+            std::string spec = value(arg);
+            size_t colon = spec.rfind(':');
+            std::string part = colon == std::string::npos ? "" : spec.substr(colon + 1);
+            if (part != "language" && part != "zone") throw UsageError("--only looks like EG:language or NP:zone");
+            a.options.countries = {parse_country(spec.substr(0, colon))};
+            a.options.parts = {part == "language", part == "zone"};
+        } else if (arg == "--lang") {
+            std::string name = value(arg);
+            a.options.language = parse_language(name);
+            if (!a.options.language) throw UsageError("--lang takes java, js, python, cpp or other");
+        } else if (arg == "--junit") {
+            a.options.junit.push_back(fs::absolute(value(arg)));
+        } else if (arg == "--logs") {
+            a.options.logs = fs::absolute(value(arg));
+        } else if (arg == "--timeout") {
+            std::string s = value(arg);
+            int seconds = 0;
+            auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), seconds);
+            if (ec != std::errc() || end != s.data() + s.size() || seconds <= 0)
+                throw UsageError("--timeout takes a whole number of seconds");
+            a.options.timeout = std::chrono::seconds(seconds);
+        } else if (arg == "--no-cause") {
+            a.options.find_cause = false;
+        } else if (arg == "--list") {
+            a.list = true;
+        } else if (arg == "--doctor") {
+            a.doctor = true;
+        } else {
+            throw UsageError("unknown option " + arg + " (the test command goes after --)");
+        }
+    }
+    if (a.options.countries.empty()) a.options.countries = countries_in(tier);
+    return a;
+}
+
+struct Style {
+    bool on = isatty(STDOUT_FILENO) && env_or_empty("NO_COLOR").empty();
+    std::string red(const std::string& s) const { return on ? "\033[31m" + s + "\033[0m" : s; }
+    std::string dim(const std::string& s) const { return on ? "\033[2m" + s + "\033[0m" : s; }
+};
+
+size_t width(const std::string& s) {
+    return static_cast<size_t>(std::count_if(s.begin(), s.end(), [](char c) { return (c & 0xC0) != 0x80; }));
+}
+
+std::string pad(const std::string& s, size_t to) { return s + std::string(to > width(s) ? to - width(s) : 1, ' '); }
+
+std::string quoted(const std::vector<std::string>& command) {
+    std::string out;
+    for (const auto& arg : command) {
+        if (!out.empty()) out += ' ';
+        bool plain = !arg.empty() && arg.find_first_of(" \t\n\"'\\$`&|;<>()*?[]#~!{}") == std::string::npos;
+        if (plain) {
+            out += arg;
+            continue;
+        }
+        out += '\'';
+        for (char c : arg) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
+        out += '\'';
+    }
+    return out;
+}
+
+std::string label(const Country& c) {
+    auto standard = find_country(c.code);
+    return standard && standard->language != c.language ? c.name + " (" + c.language + ")" : c.name;
+}
+
+std::string spec(const Country& c) {
+    auto standard = find_country(c.code);
+    return standard && standard->language != c.language ? c.code + ":" + c.language : c.code;
+}
+
+void print_differences(const CountryReport& r, const Options& options, const Style& style) {
+    constexpr size_t kShown = 10;
+    std::map<std::string, std::vector<const Difference*>> by_cause;
+    for (const auto& d : r.differences) by_cause[d.cause].push_back(&d);
+    for (const auto& [cause, tests] : by_cause) {
+        if (!cause.empty()) std::cout << "  cause: " << cause << "\n";
+        for (size_t i = 0; i < std::min(tests.size(), kShown); ++i) {
+            std::cout << "    " << tests[i]->test << "\n";
+            if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(tests[i]->detail) << "\n";
+        }
+        if (tests.size() > kShown) std::cout << "    and " << tests.size() - kShown << " more\n";
+
+        std::string which = "--countries " + spec(r.country);
+        if (cause == "language") which = "--only " + spec(r.country) + ":language";
+        if (cause == "time zone") which = "--only " + spec(r.country) + ":zone";
+        std::cout << "    reproduce: rselsewhere " << which << " -- " << quoted(options.command) << "\n";
+    }
+}
+
+int doctor() {
+    TempDir scratch;
+    LocaleStore locales(scratch.path());
+    std::cout << "rselsewhere " << RSE_VERSION << "\n\n";
+    const auto countries = countries_in(Tier::quick);
+    for (Language lang : {Language::java, Language::javascript, Language::python, Language::cpp}) {
+        std::vector<std::string> failed;
+        std::string reason;
+        for (const auto& c : countries) {
+            if (interrupted()) return 130;
+            std::string why = probe(lang, {}, c, {}, settings_env(lang, c, {}, locales), scratch.path());
+            if (!why.empty()) failed.push_back(c.code), reason = why;
+        }
+        std::cout << pad(std::string(language_name(lang)), 12) << countries.size() - failed.size() << " of "
+                  << countries.size() << " quick countries";
+        if (!failed.empty()) {
+            std::cout << ", not:";
+            for (const auto& f : failed) std::cout << " " << f;
+            std::cout << "\n            " << reason;
+        }
+        std::cout << std::endl;
+    }
+    return kSame;
+}
+
+int check(const Options& options) {
+    const Style style;
+    if (std::string problem = caching_problem(options.command); !problem.empty()) throw UsageError(problem);
+
+    Checker checker(options);
+    std::cout << pad("Your settings", 26) << std::flush;
+    const Baseline base = checker.baseline();
+    if (interrupted()) return std::cout << "stopped\n", 130;
+    if (!base.usable) {
+        std::cout << "cannot start: " << base.problem << "\n";
+        return kUsage;
+    }
+    if (base.failures.empty()) std::cout << "passed";
+    else std::cout << base.failures.size() << " already failing, ignored below";
+    if (!base.flaky.empty()) std::cout << ", " << base.flaky.size() << " flaky and ignored";
+    std::cout << " (" << language_name(checker.language()) << ")\n";
+    if (!base.named) std::cout << style.dim("  No test names found in the output, so only exit codes are compared.") << "\n";
+
+    if (options.parts.language && checker.cpp_helper_missing())
+        std::cout << style.dim("  These tests did not load rselsewhere.hpp. Unless they call setlocale() themselves,\n"
+                               "  only the time zone changes. See \"C and C++\" in the README.") << "\n";
+
+    int differs = 0, skipped = 0;
+    for (const auto& country : options.countries) {
+        std::cout << pad(label(country), 26) << std::flush;
+        const CountryReport r = checker.check(country, base);
+        if (interrupted()) return std::cout << "stopped\n", 130;
+        switch (r.outcome) {
+            case Outcome::same:
+                std::cout << "passed\n";
+                break;
+            case Outcome::not_applied:
+                ++skipped;
+                std::cout << "NOT APPLIED  " << style.dim(r.reason) << "\n";
+                break;
+            case Outcome::differs:
+                ++differs;
+                std::cout << style.red(std::to_string(r.differences.size()) + " failed only here") << "\n";
+                print_differences(r, options, style);
+                break;
+        }
+        std::cout << std::flush;
+    }
+    std::cout << "\n" << options.countries.size() - skipped << " checked, " << differs << " with differences";
+    if (skipped) std::cout << ", " << skipped << " not applied";
+    std::cout << "\n";
+    return differs ? kDiffers : skipped ? kIncomplete : kSame;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    try {
+        for (int i = 1; i < argc && std::string_view(argv[i]) != "--"; ++i) {
+            const std::string_view arg = argv[i];
+            if (arg == "--self-probe") return self_probe();
+            if (arg == "--help" || arg == "-h") return std::cout << kHelp, 0;
+            if (arg == "--version") return std::cout << "rselsewhere " << RSE_VERSION << "\n", 0;
+        }
+        set_self_path(self_path(argv[0]));
+        install_signal_handlers();
+
+        const Arguments a = parse(argc, argv);
+        if (a.list) {
+            for (const auto& c : a.options.countries)
+                std::cout << c.code << "  " << pad(c.name, 34) << pad(c.posix_locale(), 10) << c.zone << "\n";
+            return 0;
+        }
+        if (a.doctor) return doctor();
+        if (a.options.command.empty()) throw UsageError("no test command given, for example: rselsewhere -- npm test");
+        return check(a.options);
+    } catch (const UsageError& e) {
+        std::cerr << "rselsewhere: " << e.what() << "\n";
+    } catch (const std::exception& e) {
+        std::cerr << "rselsewhere: " << e.what() << "\n";
+    }
+    return kUsage;
+}
