@@ -1,10 +1,10 @@
 # rsElsewhere
 
-![Your tests pass. Do they pass in Turkey? A round-pin plug in front of a wall socket with three flat slots.](docs/images/banner.webp)
+![Your tests pass. Do they pass elsewhere? A round-pin plug in front of a wall socket with three flat slots.](docs/images/banner.webp)
 
-I live in Turkey, where setting a computer to the local language can break a program that works fine in English. Test suites rarely notice, because CI machines speak English and live in UTC.
+A program can work on your computer and break on the same computer set to another language or time zone. Test suites rarely notice, because CI machines speak English and live in UTC.
 
-rsElsewhere runs the test command you already have with another country's settings and shows which tests fail only there.
+rsElsewhere runs the test command you already have with another country's settings and shows which tests fail only there. It knows 250 countries and territories.
 
 <table>
 <tr>
@@ -14,37 +14,29 @@ rsElsewhere runs the test command you already have with another country's settin
 <td align="center" width="25%"><img src="docs/images/clock.webp" width="120" alt="A clock at a quarter to six"></td>
 </tr>
 <tr>
-<td valign="top">In Turkey, Java's <code>"TITLE".toLowerCase()</code> is <code>tıtle</code>, without the dot.</td>
-<td valign="top">In Turkey, C#'s <code>double.Parse("1.5")</code> returns 15. There is no error.</td>
-<td valign="top">In Iran, C# prints 4 March 2027 as <code>1405/12/13</code>.</td>
-<td valign="top">Nepal is 5 hours and 45 minutes ahead of UTC.</td>
+<td valign="top">Java's <code>"TITLE".toLowerCase()</code> can give you <code>tıtle</code>, without the dot.</td>
+<td valign="top">C#'s <code>double.Parse("1.5")</code> can return 15, with no error.</td>
+<td valign="top">C# can print 4 March 2027 as <code>1405/12/13</code>.</td>
+<td valign="top">Local time can be 5 hours and 45 minutes ahead of UTC.</td>
 </tr>
 </table>
 
+The report looks like this, with the name of a real country in place of `<country>` and its code in place of `XX`:
+
 ```console
-$ rselsewhere --countries TR,EG,NP -- gradle test --rerun-tasks
+$ rselsewhere --countries XX -- gradle test --rerun-tasks
 Your settings             passed (Java)
-Türkiye                   1 failed only here
-  cause: language
-    ATest.lower
-      org.junit.ComparisonFailure: expected:<t[i]tle> but was:<t[ı]tle>
-    reproduce: rselsewhere --only TR:language -- gradle test --rerun-tasks
-Egypt                     1 failed only here
-  cause: language
-    ATest.digits
-      org.junit.ComparisonFailure: expected:<[2]> but was:<[٢]>
-    reproduce: rselsewhere --only EG:language -- gradle test --rerun-tasks
-Nepal                     2 failed only here
+<country>                 2 failed only here
   cause: language
     ATest.digits
       org.junit.ComparisonFailure: expected:<[2]> but was:<[२]>
-    reproduce: rselsewhere --only NP:language -- gradle test --rerun-tasks
+    reproduce: rselsewhere --only XX:language -- gradle test --rerun-tasks
   cause: time zone
     ATest.zone
       java.lang.AssertionError: expected:<0> but was:<1800000>
-    reproduce: rselsewhere --only NP:zone -- gradle test --rerun-tasks
+    reproduce: rselsewhere --only XX:zone -- gradle test --rerun-tasks
 
-3 checked, 3 with differences
+1 checked, 1 with differences
 ```
 
 ## Languages
@@ -68,7 +60,17 @@ It runs on Linux.
 
 ## Install
 
-You need CMake 3.20 and a C++20 compiler.
+<img align="right" width="130" src="docs/images/download.webp" alt="A parcel with a cable and a plug in it">
+
+On Ubuntu 24.04, or another x86_64 Linux with glibc 2.38 or newer, take the archive and `SHA256SUMS.txt` from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
+
+```sh
+sha256sum -c SHA256SUMS.txt
+tar xzf rselsewhere-0.2.0-linux-x86_64.tar.gz
+sudo install rselsewhere-0.2.0-linux-x86_64/rselsewhere /usr/local/bin/
+```
+
+Everywhere else, build it. You need CMake 3.20 and a C++20 compiler.
 
 ```sh
 git clone https://github.com/Revengesuzuki/rsElsewhere
@@ -82,6 +84,8 @@ Without the last line, run it as `build/rselsewhere`.
 
 ## Use
 
+<img align="right" width="130" src="docs/images/adapter.webp" alt="A travel plug adapter">
+
 Put your own test command after `--`:
 
 ```sh
@@ -89,9 +93,10 @@ rselsewhere -- npm test
 rselsewhere -- mvn test
 rselsewhere -- dotnet test
 rselsewhere -- cargo test --no-fail-fast
-rselsewhere --countries TR,EG,CH:fr -- ctest --test-dir build
-rselsewhere --only NP:zone -- npm test
+rselsewhere --tier standard -- ctest --test-dir build
 ```
+
+To choose the countries yourself, give their two-letter codes, as in `--countries XX,YY`. For a country with several languages, `XX:fr` picks one.
 
 `rselsewhere --doctor` tells you which languages it can check on your machine. `--help` has the remaining options, and `--logs DIR` keeps the output of every run.
 
@@ -99,13 +104,17 @@ The exit code is 0 when nothing differs, 1 when something does, 2 when your test
 
 ## Which countries
 
-The default is 12: United States, Türkiye, Egypt, Iran, Bangladesh, Nepal, Myanmar, Bhutan, Thailand, France, Switzerland and Kyrgyzstan.
+<img align="right" width="130" src="docs/images/countries.webp" alt="A suitcase with blank travel stickers">
+
+The default is 12 countries, and `rselsewhere --list` prints them.
 
 I compared 250 countries and territories by decimal mark, digits, thousands separator, calendar, date order, clock, letter case and text direction, using the most likely language of each. Those 12 contain every value that appears anywhere in the list. `--tier standard` runs 35 countries, one for each distinct combination. `--tier world` runs all 250 and is best left for the night.
 
 The full table is in [data/countries.csv](data/countries.csv).
 
 ## What a result means
+
+<img align="right" width="130" src="docs/images/not-applied.webp" alt="A desk lamp that is not plugged in">
 
 A listed test behaves differently in that country. The fault may be in your code or in the test, and you have to look to know which.
 
@@ -148,7 +157,7 @@ rsElsewhere makes no network requests. Your tests still do whatever they normall
 
 ## Limits
 
-- Expect at least 14 test runs with the default countries. Start with `--countries TR,EG,NP` if your suite is slow.
+- Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
 - It reads JUnit XML, TRX, TAP and the output of the test tools in the table, and also of Vitest and GoogleTest. With anything else it compares exit codes and says so.
