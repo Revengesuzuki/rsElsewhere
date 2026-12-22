@@ -572,7 +572,10 @@ void parse_console(std::string_view raw, TestResults& into) {
     static const std::regex ctest_failed(R"(^\s*\d+ - (.+) \((Failed|Timeout|SEGFAULT|Child aborted|Subprocess aborted|Not Run|ILLEGAL|Numerical|OTHER_FAULT|Subprocess killed)\).*$)");
     static const std::regex unittest(R"(^(?:FAIL|ERROR): (\S+ \(.+\))$)");
     static const std::regex unittest_ran(R"(^Ran \d+ tests? in .*$)");
-    bool ctest_list = false;
+    // "FAIL test/a.test.ts (5.1 s)", with the name of the project first if there are several.
+    static const std::regex jest_file(R"(^(PASS|FAIL) (?:\S+ )?(\S+\.\S+)(?: \(.*\))?$)");
+    bool ctest_list = false, jest_named = false, jest_repeats = false;
+    std::string jest_failing;
     std::smatch m;
     for (size_t i = 0; i < lines.size(); ++i) {
         std::string line(lines[i]);
@@ -597,8 +600,14 @@ void parse_console(std::string_view raw, TestResults& into) {
                 fail(name.substr(0, name.find(", where ")));
         } else if (starts(t, "[==========]") || starts(t, "Test Suites: ") || starts(t, "Test Files  ")) {
             into.named = true;
-        } else if (starts(t, "● ") && t.find(" › ") != std::string_view::npos) {
-            fail(t.substr(std::string_view("● ").size()), expected_received(lines, i + 1));
+        } else if (std::regex_match(line, m, jest_file)) {
+            jest_failing = m[1] == "FAIL" ? m[2].str() + " › " : "";
+        } else if (t == "Summary of all failing tests" && jest_named) {
+            jest_repeats = true;  // with paths that can start at another folder
+        } else if (starts(t, "● ") && t != "● Console" && !jest_repeats && (!jest_failing.empty() || t.find(" › ") != std::string_view::npos)) {
+            // Different files often have tests of the same name.
+            jest_named = true;
+            fail(jest_failing + std::string(t.substr(std::string_view("● ").size())), expected_received(lines, i + 1));
         } else if (starts(t, "FAIL  ") && t.find(" > ") != std::string_view::npos) {
             fail(t.substr(6), expected_received(lines, i + 1));
         } else if (std::regex_match(line, m, tap)) {

@@ -386,8 +386,9 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
         env["LANGUAGE"] = std::nullopt;
         const auto& entry = locales.get(name);
         if (!entry.locpath.empty()) env["LOCPATH"] = entry.locpath;
-        if (lang == Language::java || lang == Language::kotlin) {
-            // Works even where the system lacks the locale. Keep what the user already set.
+        if ((lang == Language::java || lang == Language::kotlin) && !entry.available) {
+            // Java follows LC_ALL if the system knows the locale. Otherwise it needs this, but then
+            // it prints the variable every time, and a test of that output can fail over it.
             std::string options = env_or_empty("JAVA_TOOL_OPTIONS");
             if (!options.empty()) options += ' ';
             env["JAVA_TOOL_OPTIONS"] = options + "-Duser.language=" + c.language + " -Duser.country=" + c.code;
