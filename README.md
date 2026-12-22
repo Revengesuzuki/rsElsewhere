@@ -164,7 +164,9 @@ rsElsewhere makes no network requests. Your tests still do whatever they normall
 
 A plain copy is not enough. CMake and Python's virtual environments write down their own path, so a copy of them runs the original. On Linux, each test command therefore sees its copy at the original path, through a mount that no other program sees. Where the system does not allow that, and on macOS, rsElsewhere looks for the path in your files. If it finds it, it says so and goes on with one country at a time.
 
-Copies do not separate ports, databases or anything else outside the project. Tests that share those fail together, run again alone and cost you time. Start with 2 or 3.
+Copies do not separate ports, databases or anything else outside the project. Tests that share those fail together, run again alone and cost you time.
+
+This helps only if one test run leaves processor cores idle and few countries fail. On a machine with two cores it saved no time in the three projects I timed. Start with 2 or 3 and compare.
 
 </details>
 
