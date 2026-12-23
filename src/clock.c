@@ -51,7 +51,7 @@ static int is_build_tool(const char* name) {
 // their own and do get the date. "java -version" is left out so that it does not count as one.
 static const char* const kJavaBuildTools[] = {
     "-Dorg.gradle.appname=", "org.gradle.launcher.", "org.gradle.wrapper.", "org.codehaus.plexus.classworlds.launcher.Launcher",
-    "org.jetbrains.kotlin.daemon.", "-version", "--version"};
+    "org.jetbrains.kotlin.daemon."};
 
 static int is_java_build_tool(void) {
     static char line[131072];
@@ -60,6 +60,8 @@ static int is_java_build_tool(void) {
     size_t n = 0;
     for (ssize_t r; n < sizeof line - 1 && (r = read(fd, line + n, sizeof line - 1 - n)) > 0;) n += (size_t)r;
     close(fd);
+    const char* first = line + strlen(line) + 1;
+    if (first < line + n && (!strcmp(first, "-version") || !strcmp(first, "--version"))) return 1;
     for (const char* a = line; a < line + n; a += strlen(a) + 1) {
         for (size_t i = 0; i < sizeof kJavaBuildTools / sizeof *kJavaBuildTools; ++i)
             if (!strncmp(a, kJavaBuildTools[i], strlen(kJavaBuildTools[i]))) return 1;

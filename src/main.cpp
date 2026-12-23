@@ -300,7 +300,9 @@ int check(const Options& options) {
     if (lock.taken())
         throw UsageError("another rselsewhere is running in this folder. Their test reports would get mixed up");
     Checker checker(options);
-    std::cout << pad("Your settings", 26) << std::flush;
+    size_t column = 26;
+    for (const Day& day : options.days) column = std::max(column, day.label().size() + 2);
+    std::cout << pad("Your settings", column) << std::flush;
     const Baseline base = checker.baseline();
     if (interrupted()) return std::cout << "stopped\n", kStopped;
     std::vector<CountryReport> reports;
@@ -366,7 +368,7 @@ int check(const Options& options) {
     if (unreachable) skipped = static_cast<int>(options.countries.size());
     for (size_t i = 0; i < countries + options.days.size(); ++i) {
         const Day* day = i < countries ? nullptr : &options.days[i - countries];
-        std::cout << pad(day ? day->label() : label(options.countries[i]), 26) << std::flush;
+        std::cout << pad(day ? day->label() : label(options.countries[i]), column) << std::flush;
         // What went wrong in a copy may be the crowd's fault, so it is tried again alone.
         const bool tried = !day && early[i];
         const CountryReport r = day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);

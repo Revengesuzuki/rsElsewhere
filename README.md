@@ -157,6 +157,8 @@ Before 1.0 I ran it on 30 open-source projects in the languages it knew then (al
 
 Every cause was reproduced without rsElsewhere, with repeated runs at home and abroad. I picked projects whose code deals with dates, numbers or text, so this says nothing about software in general. Their names stay out until their maintainers have answered.
 
+For 2.0 I ran `--dates all` on 38 projects that deal with dates, tokens, caches or schedules. In 7 of them some tests failed only there. Three of the programs gave a wrong result on such a day: a week number that was not accepted, a leap day that got lost, a day that did not start at midnight. The other tests took their own time zone, or a year, for granted. In one more project two tests were reported by mistake, because their names had a random number in them. That is fixed.
+
 ## Which countries
 
 <img align="right" width="130" src="docs/images/countries.webp" alt="A suitcase with blank travel stickers">
@@ -256,6 +258,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - A statically linked test program does not see another date. The report then says `NOT APPLIED`.
 - In C, `nftw()` and `fts_read()` still report the real time of a file on another date.
 - Databases and other servers that were already running keep the real date.
+- The first `--dates` run of Go tests builds Go's standard library once more. That took 12 to 26 seconds here, and Go's build cache grew by about 90 MB.
 - Build tools keep the real date too. In a later year some of them would throw away downloads that look old. Tests that run inside Maven (`forkCount=0`) therefore do not see another date, and the report says `NOT APPLIED`.
 - On another date, tests that download something can fail because certificates have run out by then. Install what they need first.
 
