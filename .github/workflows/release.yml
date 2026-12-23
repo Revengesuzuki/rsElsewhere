@@ -26,6 +26,9 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*.tar.gz
+      - run: gh attestation verify dist/*.tar.gz --repo "$GITHUB_REPOSITORY"  # as the README tells users to
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}
