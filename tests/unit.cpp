@@ -364,7 +364,62 @@ static void consoles_1_2() {
     CHECK(r.failures.size() == 1 && r.failures["t/b.t: first line second line"] == "got: 'é'");
     r = console("t/b.t (Wstat: 0 Tests: 4 Failed: 1)\n  Failed test:  4\n  Parse errors: Bad plan.\n"
                 "t/c.t (Wstat: 0 Tests: 2 Failed: 0)\n  Parse errors: Bad plan.\nFiles=2, Tests=6,  0 wallclock secs\n");
-    CHECK(r.failures.size() == 2 && r.failures.count("t/b.t: test 4") && r.failures["t/c.t"] == "bad plan" && r.failed == 2);
+    CHECK(r.failures.size() == 3 && r.failures.count("t/b.t: test 4") && r.failures["t/b.t"] == "bad plan" &&
+          r.failures["t/c.t"] == "bad plan" && r.failed == 3);
+}
+
+// From the third field test.
+static void consoles_2_1() {
+    const std::string known = "#   Failed test 'known'\n#   at t/a.t line 2.\n", end = "Files=1, Tests=2,  0 wallclock secs\n";
+    const auto home = console((known + "t/a.t (Wstat: 256 (exited 1) Tests: 2 Failed: 1)\n  Failed test:  1\n  Non-zero exit status: 1\n" + end).c_str());
+    CHECK(home.failures.size() == 1 && home.failed == 1);
+    // The same failure, and then the file dies.
+    auto r = console((known + "t/a.t (Wstat: 65280 (exited 255) Tests: 2 Failed: 1)\n  Failed test:  1\n  Non-zero exit status: 255\n"
+                      "  Parse errors: No plan found in TAP output\n" + end).c_str());
+    CHECK(r.failures.size() == 2 && r.failures["t/a.t"] == "died with wait status 65280" && r.failed == 2);
+    r = console((known + "t/a.t (Wstat: 65280 (exited 255) Tests: 2 Failed: 1)\n  Failed test:  1\n  Non-zero exit status: 255\n" + end).c_str());
+    CHECK(r.failures.count("t/a.t") && r.failed == 2);
+
+    // A TODO test that passes is no failure, but prove lists its file.
+    r = console(("All tests successful.\nt/a.t (Wstat: 0 Tests: 2 Failed: 0)\n  TODO passed:   1\n" + end + "Result: PASS\n").c_str());
+    CHECK(r.named && r.failures.empty() && r.failed == 0);
+    r = console(("t/a.t (Wstat: 65280 (exited 255) Tests: 2 Failed: 0)\n  TODO passed:   1\n  Non-zero exit status: 255\n"
+                 "  Parse errors: No plan found in TAP output\n" + end).c_str());
+    CHECK(r.failures.size() == 1 && r.failures.count("t/a.t") && r.failed == 1);
+
+    r = console(("t/b c.t (Wstat: 65280 (exited 255) Tests: 1 Failed: 0)\n  Non-zero exit status: 255\n" + end).c_str());
+    CHECK(r.failures.size() == 1 && r.failures.count("t/b c.t") && r.failed == 1);
+
+    // Two tests of one name. The first fails here and the second at home.
+    const auto twice = [&](const std::string& number) {
+        return console(("#   Failed test 'value is right'\n#   at t/a.t line 3.\nt/a.t (Wstat: 256 (exited 1) Tests: 2 Failed: 1)\n"
+                        "  Failed test:  " + number + "\n  Non-zero exit status: 1\n" + end).c_str());
+    };
+    Baseline base;
+    base.failures = twice("2").failures;
+    base.failed = 1;
+    base.numbers = twice("2").numbers;
+    CHECK(new_failures(base, twice("2"), 1).empty());
+    const auto other = new_failures(base, twice("1"), 1);
+    CHECK(other.size() == 1 && other.count("t/a.t: test 1"));
+
+    // sbt without its XML: a skipped test did not run, and a suite with an error has a total too.
+    r = console("[info] Passed: Total 2, Failed 0, Errors 0, Passed 1, Skipped 1\n");
+    CHECK(r.named && r.ran == 1 && r.failed == 0);
+    r = console("[error] Error: Total 8, Failed 4, Errors 2, Passed 2, Ignored 4\n");
+    CHECK(r.named && r.ran == 8 && r.failed == 6);
+    TestResults crashed;  // uTest leaves the name of a suite that could not start empty
+    CHECK(parse_junit("<testsuite><testcase classname='p.Crash' name=''><error message='no'/></testcase>"
+                      "<testcase classname='p.A' name='a'/></testsuite>", crashed));
+    CHECK(crashed.failures.size() == 1 && crashed.failures.count("p.Crash.(the suite itself)") && crashed.ran == 1);
+
+    r = console("----- FAILED[data]: test_a.R<2--2>\n call| f()\n diff| got 'x'\n----- FAILED[data]: test_a.R<3--3>\n call| g()\n diff| got '30'\n"
+                "Erreur : 2 out of 3 tests failed\nExécution arrêtée\n");
+    CHECK(r.failures["test_a.R line 2"] == "call| f() diff| got 'x'" && r.failures["test_a.R line 3"] == "call| g() diff| got '30'" && r.failed == 2);
+    // What R CMD check names is the file with that test in it.
+    r = console("* checking tests ...\n ERROR\nRunning the tests in ‘tests/tinytest.R’ failed.\n----- FAILED[data]: test_a.R<2--2>\n call| f()\n"
+                "Running the tests in ‘tests/one.R’ failed.\nstop\n* DONE\n");
+    CHECK(r.failures.size() == 2 && r.failures.count("test_a.R line 2") && r.failures.count("R CMD check: tests/one.R"));
 }
 
 static void text() {
@@ -404,6 +459,7 @@ static void languages() {
     CHECK(detect({"mix", "test"}) == Language::elixir && detect({"lua5.4", "t.lua"}) == Language::lua);
     CHECK(detect({"prove", "-l"}) == Language::perl && detect({"pytest", "tests/perl"}) == Language::python);
     CHECK(detect({"make", "check"}) == Language::other);
+    CHECK(detect({"./mill", "foo.test"}) == Language::scala && !caching_problem({"./mill", "foo.testCached"}).empty());
     CHECK(!follows(Language::swift, "/nonexistent").language && !follows(Language::elixir, "/nonexistent").language);
     CHECK(!container_problem({"xcodebuild", "test"}).empty() && !caching_problem({"mix", "test", "--stale"}).empty());
     CHECK(sbt_problem({"sbt", "test"}, "/nonexistent").empty() && !sbt_problem({"sbtn", "test"}, "/nonexistent").empty());
@@ -527,6 +583,7 @@ int main() {
     more_consoles();
     consoles_1_1();
     consoles_1_2();
+    consoles_2_1();
     totals();
     counts();
     long_names();

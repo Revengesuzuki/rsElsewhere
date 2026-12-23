@@ -414,6 +414,7 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     const Language jvm = mentions_kotlin(dir) ? Language::kotlin : mentions_scala(dir) ? Language::scala : Language::java;
     if (has_token(cmd, {"sbt", "sbtn"})) return Language::scala;
     if (has_token(cmd, {"mvn", "mvnw", "mvnd", "gradle", "gradlew", "java", "ant"})) return jvm;
+    if (has_token(cmd, {"mill"})) return jvm == Language::java ? Language::scala : jvm;
     if (has_token(cmd, {"kotlin", "kotlinc"})) return Language::kotlin;
     if (has_token(cmd, {"dotnet"})) return Language::csharp;
     if (has_token(cmd, {"go", "gotestsum", "ginkgo"})) return Language::go;
@@ -445,7 +446,7 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has("CMakeLists.txt") || has("meson.build") || has("CTestTestfile.cmake")) return Language::cpp;
     if (has("Package.swift")) return Language::swift;
     if (has("pubspec.yaml")) return Language::dart;
-    if (has("build.sbt")) return Language::scala;
+    if (has("build.sbt") || has("build.mill") || has("build.mill.scala") || has("build.sc")) return Language::scala;
     if (has("mix.exs")) return Language::elixir;
     if (has("DESCRIPTION") && has("NAMESPACE")) return Language::r;
     if (has(".busted") || has_file_ending(dir, {".rockspec"})) return Language::lua;
@@ -493,9 +494,10 @@ Follows follows(Language lang, const fs::path& dir, const std::vector<std::strin
 void LocaleStore::build(const std::string& source, const std::string& charmap, const fs::path& target) {
     // Written under another name first, so a build that was cut short is not taken for a locale.
     const fs::path unfinished = target.string() + ".part";
-    run_process({"nice", "localedef", "-i", source, "-f", charmap, unfinished.string()}, {}, std::chrono::seconds(60));
+    const auto r = run_process({"nice", "localedef", "-i", source, "-f", charmap, unfinished.string()}, {}, std::chrono::minutes(5));
     std::error_code ec;
-    if (fs::exists(unfinished / "LC_CTYPE")) fs::rename(unfinished, target, ec);
+    if (!r.timed_out && !r.interrupted && fs::exists(unfinished / "LC_CTYPE") && fs::exists(unfinished / "LC_IDENTIFICATION"))
+        fs::rename(unfinished, target, ec);
 }
 
 void LocaleStore::prepare(const std::vector<std::string>& names, const std::atomic<bool>& stop) {
@@ -761,6 +763,7 @@ std::string caching_problem(const std::vector<std::string>& cmd) {
     auto has = [&](const char* s) { return all.find(s) != std::string::npos; };
     if (has_token(cmd, {"gradle", "gradlew"}) && !has("--rerun") && !has("cleanTest"))
         return "Gradle skips tests it already ran. Add --rerun-tasks to your command.";
+    if (has_token(cmd, {"mill"}) && has("testCached")) return "testCached leaves out tests that passed before. Use testForked.";
     if (has_token(cmd, {"go"}) && !has("-count"))
         return "Go reuses cached test results. Add -count=1 to your command.";
     if (has_token(cmd, {"mix"}) && (has("--stale") || has("--failed")))
@@ -831,7 +834,8 @@ Pinned pinned_by_build(const fs::path& dir) {
         const std::string type = it->path().extension().string();
         const std::string folder = it->path().parent_path().filename().string();
         if (name == "pom.xml" || type == ".sbt" || type == ".gradle" || name == "build.gradle.kts" || name == "gradle.properties" ||
-            name == ".jvmopts" || name == ".sbtopts" || folder == ".mvn" || (folder == "project" && type == ".scala"))
+            name == ".jvmopts" || name == ".sbtopts" || folder == ".mvn" || (folder == "project" && type == ".scala") ||
+            type == ".mill" || name == "build.mill.scala" || name == "build.sc")
             look(read_text(it->path()), fs::relative(it->path(), dir, entry_error).string());
     }
     return found;

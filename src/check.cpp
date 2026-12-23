@@ -6,6 +6,8 @@
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <regex>
+#include <sstream>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -17,6 +19,15 @@ namespace {
 std::string read_file(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
+}
+
+// Maven and sbt name the cause and then go on with advice.
+std::string build_error(const std::string& output) {
+    static const std::regex cause(R"(^\[ERROR\] Failed to execute goal .*$|^\[error\] \(.* / .*\) .*$)");
+    std::istringstream lines(last_lines(output, 60));
+    for (std::string line; std::getline(lines, line);)
+        if (line.size() < 2000 && std::regex_match(line, cause)) return line;
+    return last_lines(output, 3);
 }
 
 template <class Cause>
@@ -57,6 +68,15 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
     const long known = base.failed + static_cast<long>(base.flaky.size());
     if (out.empty() && base.failed >= 0 && run.failed > known)
         out.emplace("(more failed tests than at home)", std::to_string(run.failed) + " here, " + std::to_string(base.failed) + " at home");
+    // The same names and as many failures, but other tests: two can share a name.
+    if (out.empty() && base.flaky.empty())
+        for (const auto& [file, failed] : run.numbers) {
+            const auto home = base.numbers.find(file);
+            if (home == base.numbers.end()) continue;
+            for (const auto& which : failed)
+                if (!home->second.count(which))
+                    out.emplace(file.substr(0, file.rfind(' ')) + ": test " + which, "at home test " + *home->second.begin());
+        }
     return out;
 }
 
@@ -230,6 +250,9 @@ Baseline Checker::home_runs() {
     base.ran = std::min(a.tests.ran, b.tests.ran);
     base.skipped = std::max(a.tests.skipped, b.tests.skipped);
     base.failed = std::max(a.tests.failed, b.tests.failed);
+    for (const auto& [file, failed] : a.tests.numbers)
+        if (const auto same = b.tests.numbers.find(file); same != b.tests.numbers.end() && same->second == failed)
+            base.numbers.emplace(file, failed);
     base.exit_codes[0] = a.process.exit_code;
     base.exit_codes[1] = b.process.exit_code;
     std::set<std::string> only_first;
@@ -344,14 +367,15 @@ std::map<std::string, std::string> Checker::failures(const Run& r, const Baselin
     const int code = r.process.exit_code;
     if (first) {
         first->ran = r.tests.ran;
-        if (code == 0 || r.tests.named) first->missing = missing_tests(base, r.tests);
+        first->missing = missing_tests(base, r.tests);
         if (base.named && base.ran == 0 && r.tests.ran <= 0) first->missing = "no tests ran, here or at home";
         if (first->missing.empty() && code != 0 && base.exit_codes[0] != 0 && code != base.exit_codes[0] &&
             code != base.exit_codes[1] && r.tests.failures.size() >= base.failures.size())
             first->missing = "exit code " + std::to_string(code) + ", at home " + std::to_string(base.exit_codes[0]);
     }
     auto found = new_failures(base, r.tests, code);
-    if (auto it = found.find(kCommandItself); it != found.end()) it->second += ": " + one_line(last_lines(r.process.output, 3));
+    std::erase_if(found, [&](const auto& f) { return chance_.count(f.first) > 0; });
+    if (auto it = found.find(kCommandItself); it != found.end()) it->second += ": " + one_line(build_error(r.process.output));
     if (r.process.timed_out) found[kCommandItself] = "timed out";
     return found;
 }
@@ -525,10 +549,16 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
         if (interrupted()) {
         } else if (follows().language) {
             with_language = fails_with({true, false}, "-language");
-        } else if (!std::all_of(found.begin(), found.end(), [&](const auto& f) { return with_zone.count(f.first) > 0; })) {
-            // The runtime ignores the language, so what the zone does not explain is probably chance.
-            for (const auto& [test, detail] : fails_with({false, false}, "-home"))
-                if (!with_zone.count(test)) found.erase(test);
+        } else if (!std::all_of(found.begin(), found.end(), [&](const auto& f) { return with_zone.count(f.first) && steady_.count(f.first); })) {
+            // The runtime ignores the language, so the zone run repeated the first one. A test can fail
+            // twice by chance. One that now fails at home as well has nothing to do with the country.
+            const auto at_home = fails_with({false, false}, "-home");
+            for (const auto& [test, detail] : at_home) {
+                found.erase(test);
+                if (test[0] != '(') chance_.insert(test);
+            }
+            if (!interrupted())
+                for (const auto& [test, detail] : found) steady_.insert(test);
             if (found.empty()) {
                 report.outcome = Outcome::same;
                 judge_clean(report, reused);

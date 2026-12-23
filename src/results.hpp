@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -15,6 +16,8 @@ struct TestResults {
 
     long skipped = -1;                            // for tools that count checks instead of tests
     long failed = -1;                             // the tool's own total, which also counts what we cannot name
+    // For prove: a file and how many tests it ran -> the numbers of those that failed.
+    std::map<std::string, std::set<std::string>> numbers;
 
     void add_failed(long n) { failed = (failed < 0 ? 0 : failed) + (n > 0 ? n : 0); }
     void add_ran(long n) { ran = (ran < 0 ? 0 : ran) + (n > 0 ? n : 0); }

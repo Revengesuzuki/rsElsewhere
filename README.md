@@ -90,7 +90,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.2.0
+- uses: Revengesuzuki/rsElsewhere@v2.2.1
   with:
     command: npm test
 ```
@@ -105,16 +105,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.2.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.2.1-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.2.0-linux-x86_64.tar.gz
-sudo install rselsewhere-2.2.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.2.1-linux-x86_64.tar.gz
+sudo install rselsewhere-2.2.1-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.2.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.2.1-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -145,7 +145,7 @@ Without the last line, run it as `build/rselsewhere`.
 <summary>Test tools it was tried with</summary>
 <br>
 
-JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest, xUnit, NUnit, MSTest, PHPUnit, Pest, `cargo test`, `go test`, minitest, test-unit, RSpec, ScalaTest and MUnit through sbt, XCTest, Swift Testing, `dart test`, `flutter test`, testthat, `R CMD check`, ExUnit, busted, LuaUnit, Test::More and `prove`. It also reads JUnit XML, TRX, TAP, Vitest and GoogleTest output. With anything else it compares exit codes and says so.
+JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest, xUnit, NUnit, MSTest, PHPUnit, Pest, `cargo test`, `go test`, minitest, test-unit, RSpec, ScalaTest, MUnit, specs2, ZIO Test, uTest and weaver through sbt, uTest through Mill, XCTest, Swift Testing, `dart test`, `flutter test`, testthat, `R CMD check`, ExUnit, busted, LuaUnit, Test::More and `prove`. It also reads JUnit XML, TRX, TAP, Vitest and GoogleTest output. With anything else it compares exit codes and says so.
 
 </details>
 
@@ -242,11 +242,11 @@ In C#, test names come from the TRX report, which `dotnet test` is asked for thr
 
 PHP ignores the `TZ` variable. rsElsewhere sets `date.timezone` through an extra ini folder that exists only during the run. A framework that sets its own time zone at start-up still wins.
 
-Lua starts like C++ and ignores the system language until something calls `os.setlocale("")`. To test your library the way a desktop program would run it, put that line into a file and use `rselsewhere --sets-locale -- busted --helper=FILE`, or `lua -e 'os.setlocale("")' test.lua`.
+Lua starts like C++ and ignores the system language until something calls `os.setlocale("")`. To test your library the way a desktop program would run it, let Lua run that line first: `LUA_INIT='os.setlocale("")' rselsewhere --sets-locale -- busted`. This also reaches Lua programs that your tests start.
 
 R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report then says `NOT APPLIED`. testthat counts expectations and not tests, so for R only skipped tests are compared. It also sorts in the C locale and keeps messages in English, so wrong sort orders and translations stay hidden.
 
-sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough.
+sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough. Mill needs nothing special, except that `testCached` is refused.
 
 tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through.
 

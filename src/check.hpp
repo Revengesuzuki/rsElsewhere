@@ -66,6 +66,7 @@ struct Baseline {
     long ran = -1;
     long skipped = -1;
     long failed = -1;              // as the test tool counts them
+    std::map<std::string, std::set<std::string>> numbers;
     int exit_codes[2] = {0, 0};
 };
 
@@ -149,6 +150,8 @@ private:
     LocaleStore locales_;
     std::optional<Copies> copies_;  // inside scratch_
     std::atomic<int> runs_ = 0;
+    // What a run at home between the countries showed: tests that failed there too, and tests that did not.
+    std::set<std::string> chance_, steady_;
 };
 
 }  // namespace rse
