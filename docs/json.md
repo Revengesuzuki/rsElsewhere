@@ -47,8 +47,9 @@ Each entry of `dates`:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `name` | string or null | `leap-day`, `year-end`, `new-year`, `month-end` or `no-midnight`. Null for a date you gave yourself |
+| `name` | string or null | `leap-day`, `year-end`, `new-year`, `month-end`, `no-midnight` or `clock-back`. Null for a date you gave yourself |
 | `date` | string | The day the tests saw, like `2028-02-29` |
+| `hour` | number | The hour they started in, 12 unless the day or you say otherwise |
 | `time_zone` | string or null | The time zone that was set, or null for that of the computer |
 | `result`, `reason`, `tests_run`, `differences` | | As for a country |
 
