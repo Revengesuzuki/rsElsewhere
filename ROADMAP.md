@@ -7,7 +7,7 @@
 | 0.3 | macOS tried on real machines. A Linux download that also runs on older systems. JSON output. Done. |
 | 0.4 | GitHub Action. Parallel runs, each in its own copy of the project. Done. |
 | 1.0 | A field test on 30 known projects, with every finding checked by hand. Done. |
-| 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, once we have measured how they react. |
+| 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, each measured first and with a planted bug and a clean test. Done. |
 | 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. |
 
 Windows has no version yet because most runtimes there read the language from system settings instead of the environment. Changing those would affect your whole computer, which rsElsewhere will not do.
