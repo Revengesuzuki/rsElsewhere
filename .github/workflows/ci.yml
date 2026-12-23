@@ -56,7 +56,7 @@ jobs:
           try() {
             echo "::group::$1"
             docker run --rm -v "$PWD:/src:ro" "$1" sh -euc "$2"'
-              for t in usage stable jobs python perl; do
+              for t in usage stable jobs python perl dates dates-python dates-perl; do
                 python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t
               done'
             echo "::endgroup::"
@@ -98,6 +98,12 @@ jobs:
             node --test --test-name-pattern=clean
           countries: US,TR
           working-directory: tests/fixtures/javascript
+      - uses: ./
+        if: runner.os == 'Linux'
+        with:
+          command: node --test --test-name-pattern=clean
+          dates: all
+          working-directory: tests/fixtures/dates/javascript
       - run: |
           test "$OUTCOME" = failure
           grep -c '"result": "differs"' "$RUNNER_TEMP/bugs.json"
@@ -117,7 +123,9 @@ jobs:
             cmake -S /src -B /tmp/build
             cmake --build /tmp/build -j4
             /tmp/build/tests/unit
-            python3 /src/tests/end_to_end.py /tmp/build/rselsewhere musl'
+            for t in musl dates dates-python dates-javascript dates-perl dates-lua dates-cpp; do
+              python3 /src/tests/end_to_end.py /tmp/build/rselsewhere $t
+            done'
 
   macos:
     strategy:
