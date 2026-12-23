@@ -218,6 +218,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
 - macOS has fewer locales than Linux and no files to build more. Python, PHP, R, Perl, Lua, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, Scala, JavaScript, TypeScript and C# can check all 12. For Rust and Dart, only the time zone changes.
+- On Macs with an Intel processor, Scala, R, Dart and Elixir are untested.
 - On macOS, Java prints `Picked up JAVA_TOOL_OPTIONS` in every other country. A test that expects an empty error output fails over it.
 - Alpine's C library has no other languages. Python, PHP, R, Perl, Lua, C and C++ tests can only check time zones there, with `--only XX:zone`.
 - Tests are recognised by name. If a name contains a date or a number that is printed differently abroad, the `cause` can be wrong, and a test that already fails at home shows up again.
