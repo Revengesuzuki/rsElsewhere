@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.0
+
+- Added `clock-back` to `--dates`: the night on which the clocks go from 2:00 back to 1:00, so that an hour comes twice. It is part of `--dates all`, which can therefore show failures that 2.2 did not.
+- A date can have an hour: `--dates 2028-12-31T23`.
+- The JSON report says in `hour` when the tests started.
+
 ## 2.2.2
 
 - Fixed: without sbt's JUnit reports, tests that ScalaTest cancels only elsewhere were not mentioned. The totals of ScalaTest, ZIO Test and uTest are now read from the console.

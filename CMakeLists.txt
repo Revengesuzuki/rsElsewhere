@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 2.2.2 LANGUAGES C CXX)
+project(rselsewhere VERSION 2.3.0 LANGUAGES C CXX)
 set(PRERELEASE "")  # empty for a release
 
 if(WIN32)
