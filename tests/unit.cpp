@@ -408,6 +408,18 @@ static void consoles_2_1() {
     CHECK(r.named && r.ran == 1 && r.failed == 0);
     r = console("[error] Error: Total 8, Failed 4, Errors 2, Passed 2, Ignored 4\n");
     CHECK(r.named && r.ran == 8 && r.failed == 6);
+    // Some frameworks bring a total of their own, and sbt then only lists the suites.
+    r = console("[info] Tests: 9, Passed: 3, Failed: 6\n[error] Failed tests:\n[error] \tp.BTests\n[error] Error during tests:\n[error] \tp.ATests\n"
+                "[error] (Test / test) sbt.TestsFailedException: Tests unsuccessful\n");
+    CHECK(r.named && r.ran == 9 && r.failed == 6 && r.failures.size() == 2 && r.failures.count("p.BTests") && r.failures.count("p.ATests"));
+    r = console("2 tests passed. 5 tests failed. 2 tests ignored.\n[error] Failed tests:\n[error] \tp.ASpec\n");
+    CHECK(r.named && r.ran == 7 && r.failed == 5 && r.failures.count("p.ASpec"));
+    r = console("[info] Tests: succeeded 1, failed 0, canceled 1, ignored 0, pending 0\n[info] All tests passed.\n");
+    CHECK(r.named && r.ran == 1 && r.failed == 0 && r.failures.empty());
+    TestResults wrapped;
+    CHECK(parse_junit("<testsuite><testcase classname='A' name='a'><error message='sbt.internal.worker1.PersistedException: "
+                      "java.lang.Exception: no'/></testcase></testsuite>", wrapped));
+    CHECK(wrapped.failures["A.a"] == "java.lang.Exception: no");
     TestResults crashed;  // uTest leaves the name of a suite that could not start empty
     CHECK(parse_junit("<testsuite><testcase classname='p.Crash' name=''><error message='no'/></testcase>"
                       "<testcase classname='p.A' name='a'/></testsuite>", crashed));

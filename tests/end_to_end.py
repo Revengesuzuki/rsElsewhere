@@ -685,8 +685,9 @@ elif which == "usage":
     p.terminate()
     assert "waiting for the network" in p.communicate()[0] and p.returncode == 130
     # Of a long build log, the line that names the cause.
-    log = "echo '[ERROR] Failed to execute goal resources: no such letter'; echo '[ERROR] a'; echo '[ERROR] b'; echo '[ERROR] c'; exit 1"
-    assert "exit code 1: [ERROR] Failed to execute goal" in run(fixtures, "--only", "NP:zone", "--", "sh", "-c", f"[ $(date +%z) != +0545 ] || {{ {log}; }}", code=1)
+    log = ("echo '[ERROR] Failed to execute goal org.example:resources (default) on project core: filtering " + "folder/" * 40 +
+           " failed: no such letter -> [Help 1]'; echo '[ERROR] a'; echo '[ERROR] b'; echo '[ERROR] c'; exit 1")
+    assert re.search(r"exit code 1: core: .*folder/ failed: no such letter$", run(fixtures, "--only", "NP:zone", "--", "sh", "-c", f"[ $(date +%z) != +0545 ] || {{ {log}; }}", code=1), re.M)
     if sys.platform == "linux" and shutil.which("localedef"):
         # A locale that is only half built is none.
         with tempfile.TemporaryDirectory() as tmp:
