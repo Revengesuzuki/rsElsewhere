@@ -197,6 +197,7 @@ Baseline Checker::home_runs() {
         return base;
     }
     base.elapsed = a.process.elapsed;
+    if (interrupted() || a.process.timed_out) base.output = last_lines(a.process.output, 15);  // may say what it waits for
     if (interrupted()) return base;
     if (a.process.timed_out) {
         base.problem = "the command timed out before any setting was changed";
@@ -204,7 +205,13 @@ Baseline Checker::home_runs() {
     }
 
     Run b = run({}, limit(base), "baseline-2");
+    if (interrupted() || b.process.timed_out) base.output = last_lines(b.process.output, 15);
     if (interrupted()) return base;
+    if (b.process.timed_out) {
+        base.problem = "the second run took more than " + std::to_string(limit(base).count() / 1000) + " seconds, the first only " +
+                       std::to_string(base.elapsed.count() / 1000);
+        return base;
+    }
 
     if (reused_results(b.process.output)) {
         base.problem = "the second run reused old test results. " +

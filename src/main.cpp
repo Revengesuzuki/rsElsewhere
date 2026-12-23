@@ -372,7 +372,14 @@ int check(const Options& options) {
     if (style.on) std::cout << style.dim("running the tests twice") << std::flush;
     const Baseline base = checker.baseline();
     if (style.on) std::cout << "\r\033[K" << pad("Your settings", column) << std::flush;
-    if (interrupted()) return std::cout << "stopped\n", kStopped;
+    auto show_output = [&] {
+        if (!base.output.empty()) std::cout << "\nThe end of its output:\n\n" << style.dim(base.output) << "\n";
+    };
+    if (interrupted()) {
+        std::cout << "stopped\n";
+        show_output();
+        return kStopped;
+    }
     std::vector<CountryReport> reports;
     auto finish = [&](int code) {
         if (!options.json.empty())
@@ -387,7 +394,7 @@ int check(const Options& options) {
     };
     if (!base.usable) {
         std::cout << "cannot start: " << base.problem << "\n";
-        if (!base.output.empty()) std::cout << "\nThe end of its output:\n\n" << style.dim(base.output) << "\n";
+        show_output();
         return finish(kNoBaseline);
     }
     if (base.failures.empty()) std::cout << "passed";

@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,10 +20,18 @@ env.update(LANG="C.UTF-8", TZ="UTC")
 
 
 def run(cwd, *args, code):
-    p = subprocess.run([exe, *args], cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8")
-    print(p.stdout + p.stderr)
+    p = subprocess.Popen([exe, *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        out, err = p.communicate(timeout=280)
+    except subprocess.TimeoutExpired:
+        # Asked to stop, it stops the tests as well. Killed, it would leave them running next to the following ones.
+        p.terminate()
+        out, err = p.communicate()
+        print(out + err)
+        sys.exit("no end after 280 seconds")
+    print(out + err, flush=True)
     assert p.returncode == code, f"exit code {p.returncode}, wanted {code}"
-    return p.stdout
+    return out
 
 
 # macOS has no Nepali locale for programs that use the C library.
@@ -85,7 +94,36 @@ def dates(cwd, *cmd, clean=None, names=("next.?year", "tomorrow", "start.?of.?to
         run(cwd, "--dates", "all", *lang, "--", *clean, code=0)
 
 
-if which == "python":
+def fetch_scala():
+    """Everything sbt needs, before anything is measured.
+
+    A package server that is busy makes sbt wait for minutes without a word. So the download has its own
+    time limit and more than one try, and the tests themselves run without the network.
+    """
+    keep, cwd = copied("scala")
+    offline = {**env, "COURSIER_MODE": "offline"}
+    for attempt, settings in enumerate([offline, env, env, env, env]):
+        p = subprocess.Popen(["sbt", "test"], cwd=cwd, env=settings, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, encoding="utf-8", start_new_session=True)
+        try:
+            out = p.communicate(timeout=180)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(p.pid, signal.SIGKILL)  # its lock on the cache goes with it
+            out = p.communicate()[0] + "\nno end after 180 seconds"
+        if p.returncode == 0:
+            print("downloaded" if attempt else "nothing to download")
+            return
+        print(f"try {attempt}:", "\n".join(out.splitlines()[-15:]), flush=True)
+        time.sleep(20 * attempt)
+    sys.exit("sbt cannot get what it needs")
+
+
+if which == "fetch-scala":
+    if not shutil.which("sbt"):
+        print("sbt is missing")
+    else:
+        fetch_scala()
+elif which == "python":
     out = run(fixtures / "python", "--countries", "US,TR,NP", "--", sys.executable, "test_report.py", code=1)
     assert "test_price" in block(out, "Türkiye") and "cause: language" in block(out, "Türkiye")
     assert "test_epoch_day" in block(out, "United States") and "cause: time zone" in block(out, "United States")
@@ -254,6 +292,7 @@ elif which == "dart":
     run(cwd, "--", "dart", "test", "-n", "clean", code=0)
 elif which == "scala":
     need("sbt")
+    env["COURSIER_MODE"] = "offline"  # see fetch_scala()
     keep, cwd = copied("scala")
     out = run(cwd, "--countries", "TR,NP", "--", "sbt", "test", code=1)
     assert "Report.price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
@@ -397,6 +436,7 @@ elif which == "dates-kotlin":
     dates(cwd, *cmd, clean=[*cmd, "clean"], lang=["--lang", "kotlin"])
 elif which == "dates-scala":
     need("sbt")
+    env["COURSIER_MODE"] = "offline"  # see fetch_scala()
     keep, cwd = copied("dates/scala")
     dates(cwd, "sbt", "test")
 elif which == "dates-csharp":
@@ -546,6 +586,13 @@ elif which == "usage":
     assert "takes no value" in error("--list=1") and "whole number" in error("--jobs=x", "--", "true")
     assert "Leave out the quotes" in error("--", "npm test", code=4)
     assert "the reason" in error("--", "sh", "-c", "echo the reason; exit 3", code=4)
+    # A command that hangs says why, if anybody shows it.
+    assert "waiting for the network" in error("--timeout", "1", "--", "sh", "-c", "echo waiting for the network; sleep 30", code=4)
+    p = subprocess.Popen([exe, "--", "sh", "-c", "echo waiting for the network; sleep 30"], cwd=fixtures, env=env,
+                         stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    time.sleep(1)
+    p.terminate()
+    assert "waiting for the network" in p.communicate()[0] and p.returncode == 130
     out = run(fixtures, "--only=zone", "--countries=NP,US", "--lang=python", "--", "true", code=0)
     assert "Nepal" in out and "NOT APPLIED" not in out
     run(fixtures, "--countries", "TR", "--tier", "quick", "--", "true", code=2)
