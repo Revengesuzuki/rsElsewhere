@@ -14,7 +14,9 @@ struct TestResults {
     long ran = -1;                                // tests that really ran, -1 when the report does not say
 
     long skipped = -1;                            // for tools that count checks instead of tests
+    long failed = -1;                             // the tool's own total, which also counts what we cannot name
 
+    void add_failed(long n) { failed = (failed < 0 ? 0 : failed) + (n > 0 ? n : 0); }
     void add_ran(long n) { ran = (ran < 0 ? 0 : ran) + (n > 0 ? n : 0); }
 };
 

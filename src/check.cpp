@@ -1,6 +1,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <ctime>
 #include <fstream>
 #include <iterator>
@@ -33,6 +34,8 @@ std::string cause_of(bool with_language, bool with_zone) {
     return "only with language and time zone together, or flaky";
 }
 
+const std::string kCommandItself = "(the command itself)";
+
 std::string without_numbers(const std::string& name) {
     std::string out;
     for (char c : name) {
@@ -49,8 +52,11 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
         if (!base.failures.count(name) && !base.flaky.count(name) && !base.renamed.count(without_numbers(name))) out.emplace(name, detail);
 
     // The command broke without naming a test, for example at build time.
-    if (exit_code != 0 && run.failures.empty())
-        out.emplace("(the command itself)", "exit code " + std::to_string(exit_code));
+    if (exit_code != 0 && run.failures.empty()) out.emplace(kCommandItself, "exit code " + std::to_string(exit_code));
+    // Two tests can share a name, and some failures have none. The tool still counts them.
+    const long known = base.failed + static_cast<long>(base.flaky.size());
+    if (out.empty() && base.failed >= 0 && run.failed > known)
+        out.emplace("(more failed tests than at home)", std::to_string(run.failed) + " here, " + std::to_string(base.failed) + " at home");
     return out;
 }
 
@@ -62,10 +68,20 @@ std::string missing_tests(const Baseline& base, const TestResults& run) {
     return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
 }
 
+std::string last_lines(const std::string& text, size_t count) {
+    std::string clean = strip_ansi(text);
+    while (!clean.empty() && std::isspace(static_cast<unsigned char>(clean.back()))) clean.pop_back();
+    size_t at = clean.size();
+    while (count-- && at != std::string::npos && at > 0) at = clean.rfind('\n', at - 1);
+    return at == std::string::npos || at == 0 ? clean : clean.substr(at + 1);
+}
+
 Parts Checker::checked() const {
     const Follows seen = follows();
     Parts p{options_.parts.language && seen.language, options_.parts.zone && seen.zone};
     // Nothing tells us whether a C++ program without the helper calls setlocale().
+    if (!pinned_.language.empty()) p.language = false;
+    if (!pinned_.zone.empty()) p.zone = false;
     if (lua_unsure() || (cpp_helper_missing() && !options_.sets_locale)) p.language = false;
     return p;
 }
@@ -76,6 +92,7 @@ Checker::Checker(const Options& options)
       language_(options.language.value_or(detect_language(options.command, dir_))),
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
+    if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
 }
 
 Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy) {
@@ -95,6 +112,8 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR,LD_PRELOAD,RSELSEWHERE_CLOCK,"
                "RSELSEWHERE_CLOCK_SEEN,ASAN_OPTIONS", ";");
     }
+    if (language_ == Language::r && env_or_empty("TESTTHAT_MAX_FAILS").empty())
+        env["TESTTHAT_MAX_FAILS"] = "Inf";  // testthat stops at 10 failures, and the rest would go unnoticed
     if (language_ == Language::csharp) {
         // MSBuild reads these as properties. The console output is translated, the report is not.
         fs::path dir = scratch_.path() / ("trx-" + std::to_string(++runs_));
@@ -143,11 +162,38 @@ std::chrono::milliseconds Checker::limit(const Baseline& base) const {
 }
 
 Baseline Checker::baseline() {
+    // Each takes a second or more, so they are built while the tests run at home.
+    std::vector<std::string> names;
+    if (options_.parts.language && !keeps_language(language_))
+        for (const auto& c : options_.countries) names.push_back(c.posix_locale());
+    std::atomic<bool> stop = false;
+    std::thread builder([&] { locales_.prepare(names, stop); });
     Baseline base;
+    try {
+        base = home_runs();
+    } catch (...) {
+        stop = true;
+        builder.join();
+        throw;
+    }
+    stop = !base.usable;
+    builder.join();
+    return base;
+}
+
+Baseline Checker::home_runs() {
+    Baseline base;
+    // sbt itself, as sbt_problem() allows it, starts afresh even if a shell is open elsewhere.
+    const bool direct = std::any_of(options_.command.begin(), options_.command.end(), [](const std::string& arg) {
+        return fs::path(arg).filename() == "sbt";
+    }) && fs::exists(dir_ / "project/build.properties");
     const std::chrono::milliseconds first_limit = options_.timeout > 0s ? options_.timeout : 1h;
     Run a = run({}, first_limit, "baseline-1");
     if (!a.process.started) {
         base.problem = "cannot run " + options_.command[0];
+        base.problem += options_.command.size() == 1 && options_.command[0].find(' ') != std::string::npos
+                            ? ". Leave out the quotes, or use: sh -c '" + options_.command[0] + "'"
+                            : ", is it installed and on your PATH?";
         return base;
     }
     base.elapsed = a.process.elapsed;
@@ -167,7 +213,7 @@ Baseline Checker::baseline() {
                                                                   : "Add --rerun-tasks (Gradle) or -count=1 (Go)");
         return base;
     }
-    if (language_ == Language::scala && sbt_server_running(dir_)) {
+    if (language_ == Language::scala && !direct && sbt_server_running(dir_)) {
         base.problem = "an sbt server is running here and keeps the settings of its first run. "
                        "Stop it with sbt shutdown and use sbt --server";
         return base;
@@ -176,6 +222,9 @@ Baseline Checker::baseline() {
     base.named = a.tests.named && b.tests.named;
     base.ran = std::min(a.tests.ran, b.tests.ran);
     base.skipped = std::max(a.tests.skipped, b.tests.skipped);
+    base.failed = std::max(a.tests.failed, b.tests.failed);
+    base.exit_codes[0] = a.process.exit_code;
+    base.exit_codes[1] = b.process.exit_code;
     std::set<std::string> only_first;
     for (const auto& [name, detail] : a.tests.failures)
         if (!b.tests.failures.count(name)) only_first.insert(without_numbers(name));
@@ -187,10 +236,12 @@ Baseline Checker::baseline() {
         if (!a.tests.failures.count(name)) base.flaky.insert(name);
 
     const bool listed = !base.failures.empty() || !base.flaky.empty();
-    if ((a.process.exit_code != 0 || b.process.exit_code != 0) && !listed)
+    const bool nothing_ran = base.ran == 0 && listed;  // every test file broke before its first test
+    if (((a.process.exit_code != 0 || b.process.exit_code != 0) && !listed) || nothing_ran) {
+        base.output = last_lines(a.process.exit_code ? a.process.output : b.process.output, 15);
         base.problem = "the command fails here already (exit code " +
                        std::to_string(a.process.exit_code ? a.process.exit_code : b.process.exit_code) + ")";
-    else
+    } else
         base.usable = true;
     return base;
 }
@@ -207,7 +258,9 @@ void Checker::judge_clean(CountryReport& report, bool reused) const {
     const auto [language, zone] = checked();
     if (reused) report.reason = "old test results were reused";
     else if (!language && !zone)
-        report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp"
+        report.reason = !pinned_.language.empty() || !pinned_.zone.empty()
+                            ? (pinned_.zone.empty() ? pinned_.language : pinned_.zone) + " fixes the settings of the tests"
+                        : cpp_helper_missing() ? "these tests did not load rselsewhere.hpp"
                         : lua_unsure()       ? "Lua ignores the system language unless the tests call os.setlocale(\"\")"
                                              : follows().note;
     else if (language != options_.parts.language) report.only = "time zone";
@@ -274,18 +327,25 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
         CountryReport& report = reports[i].emplace();
         report.country = countries[i];
         report.ran = r.tests.ran;
+        if (base.named && base.ran == 0) report.missing = "no tests ran, here or at home";
         judge_clean(report, false);
     }
     return reports;
 }
 
 std::map<std::string, std::string> Checker::failures(const Run& r, const Baseline& base, CountryReport* first) const {
+    const int code = r.process.exit_code;
     if (first) {
         first->ran = r.tests.ran;
-        if (r.process.exit_code == 0 || r.tests.named) first->missing = missing_tests(base, r.tests);
+        if (code == 0 || r.tests.named) first->missing = missing_tests(base, r.tests);
+        if (base.named && base.ran == 0 && r.tests.ran <= 0) first->missing = "no tests ran, here or at home";
+        if (first->missing.empty() && code != 0 && base.exit_codes[0] != 0 && code != base.exit_codes[0] &&
+            code != base.exit_codes[1] && r.tests.failures.size() >= base.failures.size())
+            first->missing = "exit code " + std::to_string(code) + ", at home " + std::to_string(base.exit_codes[0]);
     }
-    auto found = new_failures(base, r.tests, r.process.exit_code);
-    if (r.process.timed_out) found.emplace("(the command itself)", "timed out");
+    auto found = new_failures(base, r.tests, code);
+    if (auto it = found.find(kCommandItself); it != found.end()) it->second += ": " + one_line(last_lines(r.process.output, 3));
+    if (r.process.timed_out) found[kCommandItself] = "timed out";
     return found;
 }
 
@@ -368,7 +428,10 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
         return failures(r, base, suffix.empty() ? &report : nullptr);
     };
 
-    const auto found = fails_with(options_.parts, "");
+    auto found = fails_with(options_.parts, "");
+    // All tests passed and yet the command failed. Some tools do that at random, so try once more.
+    if (found.size() == 1 && found.count(kCommandItself) && report.ran > 0 && report.missing.empty() && !interrupted())
+        found = fails_with(options_.parts, "");
     if (interrupted()) return report;
     if (found.empty()) {
         judge_clean(report, reused);
@@ -379,8 +442,20 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     std::map<std::string, std::string> with_language, with_zone;
     const bool both = options_.parts.language && options_.parts.zone;
     if (both && options_.find_cause) {
-        with_language = fails_with({true, false}, "-language");
-        if (!interrupted()) with_zone = fails_with({false, true}, "-zone");
+        with_zone = fails_with({false, true}, "-zone");
+        if (interrupted()) {
+        } else if (follows().language) {
+            with_language = fails_with({true, false}, "-language");
+        } else if (!std::all_of(found.begin(), found.end(), [&](const auto& f) { return with_zone.count(f.first) > 0; })) {
+            // The runtime ignores the language, so what the zone does not explain is probably chance.
+            for (const auto& [test, detail] : fails_with({false, false}, "-home"))
+                if (!with_zone.count(test)) found.erase(test);
+            if (found.empty()) {
+                report.outcome = Outcome::same;
+                judge_clean(report, reused);
+                return report;
+            }
+        }
     }
     for (const auto& [test, detail] : found) {
         std::string cause;

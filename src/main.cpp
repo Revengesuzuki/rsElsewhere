@@ -5,7 +5,10 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <optional>
+#include <tuple>
 #include <unistd.h>
+#include <utility>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #endif
@@ -38,7 +41,8 @@ settings, or on another date, and lists the tests that only fail there.
 Options:
   --countries A,B    country codes, with an optional language (CH:fr)
   --tier NAME        quick (12, default), standard (35) or world (250)
-  --only CODE:PART   one country, only its "language" or its "zone"
+  --only PART        change only the "language" or only the "zone";
+                     EG:language does that for one country
   --dates A,B        special days: leap-day, year-end, new-year, month-end,
                      no-midnight, all of them (all), or a date like 2028-02-29.
                      Without --countries or --tier, only these are tried
@@ -81,7 +85,14 @@ std::string self_path(const char* argv0) {
 
 Country parse_country(const std::string& spec) {
     if (auto c = find_country(spec)) return *c;
-    throw UsageError("unknown country \"" + spec + "\", see --list");
+    auto lower = [](std::string s) {
+        for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        return s;
+    };
+    for (const auto& c : all_countries())
+        if (lower(std::string(c.name)) == lower(spec))
+            throw UsageError("countries go by their two-letter codes. " + std::string(c.name) + " is " + std::string(c.code));
+    throw UsageError("unknown country \"" + spec + "\", see rselsewhere --tier world --list");
 }
 
 int positive(const std::string& s, const char* problem) {
@@ -89,6 +100,31 @@ int positive(const std::string& s, const char* problem) {
     auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), n);
     if (ec != std::errc() || end != s.data() + s.size() || n <= 0) throw UsageError(problem);
     return n;
+}
+
+const std::vector<std::string> kOptions = {"--countries", "--tier", "--only", "--lang", "--jobs", "--junit", "--logs", "--json",
+                                           "--summary", "--sets-locale", "--timeout", "--no-cause", "--list", "--doctor",
+                                           "--version", "--help"};
+
+// "--country" -> "--countries". Empty when nothing is close.
+std::string similar_option(const std::string& wrong) {
+    std::string best;
+    size_t closest = 4;
+    for (const auto& option : kOptions) {
+        std::vector<size_t> row(option.size() + 1);
+        for (size_t j = 0; j < row.size(); ++j) row[j] = j;
+        for (size_t i = 1; i <= wrong.size(); ++i) {
+            size_t corner = row[0];
+            row[0] = i;
+            for (size_t j = 1; j < row.size(); ++j) {
+                const size_t changed = corner + (wrong[i - 1] != option[j - 1]);
+                corner = row[j];
+                row[j] = std::min({row[j] + 1, row[j - 1] + 1, changed});
+            }
+        }
+        if (row.back() < closest) closest = row.back(), best = option;
+    }
+    return best;
 }
 
 struct Arguments {
@@ -105,12 +141,18 @@ Arguments parse(int argc, char** argv) {
         chosen = option;
     };
     int i = 1;
+    std::optional<std::string> joined;  // the 2 of --jobs=2
     auto value = [&](const std::string& name) -> std::string {
+        if (joined) return *std::exchange(joined, std::nullopt);
         if (i + 1 >= argc) throw UsageError(name + " needs a value");
         return argv[++i];
     };
     for (; i < argc; ++i) {
-        const std::string arg = argv[i];
+        std::string arg = argv[i];
+        if (const size_t equals = arg.find('='); arg.rfind("--", 0) == 0 && equals != std::string::npos) {
+            joined = arg.substr(equals + 1);
+            arg.erase(equals);
+        }
         if (arg == "--") {
             a.options.command.assign(argv + i + 1, argv + argc);
             break;
@@ -128,11 +170,15 @@ Arguments parse(int argc, char** argv) {
             else if (t == "world") tier = Tier::world;
             else throw UsageError("--tier takes quick, standard or world");
         } else if (arg == "--only") {
-            choose(arg);
             std::string spec = value(arg);
+            if (spec == "language" || spec == "zone") {
+                a.options.parts = {spec == "language", spec == "zone"};
+                continue;
+            }
+            choose(arg);
             size_t colon = spec.rfind(':');
             std::string part = colon == std::string::npos ? "" : spec.substr(colon + 1);
-            if (part != "language" && part != "zone") throw UsageError("--only looks like EG:language or NP:zone");
+            if (part != "language" && part != "zone") throw UsageError("--only takes zone, language, or one country with a part: NP:zone");
             a.options.countries = {parse_country(spec.substr(0, colon))};
             a.options.parts = {part == "language", part == "zone"};
         } else if (arg == "--dates") {
@@ -144,6 +190,7 @@ Arguments parse(int argc, char** argv) {
         } else if (arg == "--lang") {
             std::string name = value(arg);
             a.options.language = parse_language(name);
+            a.options.lang_given = name;
             if (!a.options.language) throw UsageError("--lang takes java, kotlin, scala, js, python, cpp, csharp, go, rust, php, ruby, "
                                                           "swift, dart, r, elixir, lua, perl or other");
         } else if (arg == "--junit") {
@@ -167,11 +214,15 @@ Arguments parse(int argc, char** argv) {
             a.list = true;
         } else if (arg == "--doctor") {
             a.doctor = true;
+        } else if (arg.rfind('-', 0) != 0) {
+            throw UsageError("put -- before your test command: rselsewhere -- " + arg + " ...");
         } else {
-            throw UsageError("unknown option " + arg + " (the test command goes after --)");
+            const std::string similar = similar_option(arg);
+            throw UsageError("unknown option " + arg + (similar.empty() ? ", see rselsewhere --help" : ", did you mean " + similar + "?"));
         }
+        if (joined) throw UsageError(arg + " takes no value");
     }
-    if (a.options.countries.empty() && (a.options.days.empty() || !chosen.empty())) a.options.countries = countries_in(tier);
+    if (a.options.countries.empty() && (a.options.days.empty() || !chosen.empty() || !(a.options.parts.language && a.options.parts.zone))) a.options.countries = countries_in(tier);
     return a;
 }
 
@@ -229,8 +280,23 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
         std::string which = r.day ? "--dates " + r.day->spec() : "--countries " + spec(r.country);
         if (cause == "language") which = "--only " + spec(r.country) + ":language";
         if (cause == "time zone" && !r.day) which = "--only " + spec(r.country) + ":zone";
+        if (options.sets_locale) which += " --sets-locale";
+        if (!options.lang_given.empty()) which += " --lang " + options.lang_given;
+        for (const auto& path : options.junit) which += " --junit " + quoted({path.string()});
         std::cout << "    reproduce: rselsewhere " << which << " -- " << quoted(options.command) << "\n";
     }
+}
+
+std::string duration(std::chrono::milliseconds time) {
+    const long seconds = std::chrono::duration_cast<std::chrono::seconds>(time + std::chrono::milliseconds(500)).count();
+    return seconds < 120 ? std::to_string(seconds) + " s" : std::to_string((seconds + 30) / 60) + " minutes";
+}
+
+// Reasons often differ in nothing but the name of the locale.
+std::string without_locale(std::string reason, const Country& c) {
+    const std::string name = c.posix_locale();
+    if (const size_t at = reason.find(name); at != std::string::npos) reason.erase(at, name.size());
+    return reason;
 }
 
 // Tries a leap day in the runtime of a language. Returns why that fails, or empty.
@@ -303,7 +369,9 @@ int check(const Options& options) {
     size_t column = 26;
     for (const Day& day : options.days) column = std::max(column, day.label().size() + 2);
     std::cout << pad("Your settings", column) << std::flush;
+    if (style.on) std::cout << style.dim("running the tests twice") << std::flush;
     const Baseline base = checker.baseline();
+    if (style.on) std::cout << "\r\033[K" << pad("Your settings", column) << std::flush;
     if (interrupted()) return std::cout << "stopped\n", kStopped;
     std::vector<CountryReport> reports;
     auto finish = [&](int code) {
@@ -319,12 +387,19 @@ int check(const Options& options) {
     };
     if (!base.usable) {
         std::cout << "cannot start: " << base.problem << "\n";
+        if (!base.output.empty()) std::cout << "\nThe end of its output:\n\n" << style.dim(base.output) << "\n";
         return finish(kNoBaseline);
     }
     if (base.failures.empty()) std::cout << "passed";
     else std::cout << base.failures.size() << " already failing, ignored below";
     if (!base.flaky.empty()) std::cout << ", " << base.flaky.size() << " flaky and ignored";
     std::cout << " (" << language_name(checker.language()) << ")\n";
+    size_t shown = 0;
+    for (const auto& [test, detail] : base.failures) {
+        if (shown++ == 5) break;
+        std::cout << style.dim("    " + one_line(test)) << "\n";
+    }
+    if (base.failures.size() > 5) std::cout << style.dim("    and " + std::to_string(base.failures.size() - 5) + " more") << "\n";
     if (!base.named) std::cout << style.dim("  No test names found in the output, so only exit codes are compared.") << "\n";
 
     const bool abroad = !options.countries.empty();
@@ -334,8 +409,17 @@ int check(const Options& options) {
     if (abroad && options.parts.language && checker.lua_unsure())
         std::cout << style.dim("  Lua ignores the system language unless the tests call os.setlocale(\"\"), so only the time zone\n"
                                "  counts as checked. If they do, add --sets-locale.") << "\n";
+    for (const auto& [file, part, wanted] : {std::tuple(checker.pinned().language, "language", abroad && options.parts.language),
+                                             std::tuple(checker.pinned().zone, "time zone", options.parts.zone)})
+        if (wanted && !file.empty())
+            std::cout << style.dim("  " + file + " fixes the " + part + " for the JVM, so it does not count as checked.") << "\n";
     if (checker.language() == Language::other)
         std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
+
+    const auto expected = base.elapsed * static_cast<long>(options.countries.size() + options.days.size());
+    if (expected > std::chrono::minutes(2) && options.jobs == 1)
+        std::cout << style.dim("  One run takes " + duration(base.elapsed) + ", so expect at least " + duration(expected) +
+                               ".\n  Fewer countries: --countries XX,YY. Two runs less for each country with differences: --no-cause") << "\n";
 
     const Follows follows = checker.follows();
     const bool everything = abroad && options.parts.language && options.parts.zone;
@@ -363,7 +447,8 @@ int check(const Options& options) {
         }
     }
 
-    int differs = 0, skipped = 0, incomplete = 0, only_crowded = 0;
+    int differs = 0, skipped = 0, incomplete = 0, only_crowded = 0, no_locale = 0;
+    std::string last_reason;
     const size_t countries = unreachable ? 0 : options.countries.size();
     if (unreachable) skipped = static_cast<int>(options.countries.size());
     for (size_t i = 0; i < countries + options.days.size(); ++i) {
@@ -378,6 +463,7 @@ int check(const Options& options) {
         switch (r.outcome) {
             case Outcome::same:
                 if (checker.language() == Language::other) std::cout << "no difference seen\n";
+                else if (!base.named) std::cout << "same exit code" << (r.only.empty() ? "" : ", only the " + r.only + " checked") << "\n";
                 else std::cout << (r.only.empty() ? "" : r.only + " ") << "passed\n";
                 break;
             case Outcome::incomplete:
@@ -386,7 +472,13 @@ int check(const Options& options) {
                 break;
             case Outcome::not_applied:
                 ++skipped;
-                std::cout << "NOT APPLIED  " << style.dim(r.reason) << "\n";
+                no_locale += r.reason.rfind("this system has no", 0) == 0;
+                if (const std::string reason = without_locale(r.reason, r.country); reason != last_reason) {
+                    std::cout << "NOT APPLIED  " << style.dim(r.reason) << "\n";
+                    last_reason = reason;
+                } else {
+                    std::cout << "NOT APPLIED  " << style.dim("for the same reason") << "\n";
+                }
                 break;
             case Outcome::differs:
                 ++differs;
@@ -401,6 +493,8 @@ int check(const Options& options) {
     if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";
+    if (no_locale && options.parts.zone)
+        std::cout << style.dim("Without those locales you can still check the time zones: add --only zone.") << "\n";
     if (only_crowded)
         std::cout << style.dim(std::to_string(only_crowded) + " went wrong in a copy and passed alone, so --jobs may not suit these tests.") << "\n";
     if (const auto& hidden = checker.hidden_locales(); !hidden.empty())

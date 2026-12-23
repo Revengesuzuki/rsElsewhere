@@ -21,6 +21,7 @@ struct Options {
     std::vector<Day> days;
     Parts parts;
     std::optional<Language> language;
+    std::string lang_given;    // as typed after --lang
     std::vector<std::filesystem::path> junit;
     std::optional<std::filesystem::path> logs;
     std::chrono::seconds timeout{0};  // 0: ten times the normal run, at least a minute
@@ -52,6 +53,7 @@ struct CountryReport {
 struct Baseline {
     bool usable = false;
     std::string problem;
+    std::string output;  // the last lines of a command that failed
     bool named = false;
     std::map<std::string, std::string> failures;
     std::set<std::string> flaky;
@@ -60,16 +62,20 @@ struct Baseline {
     std::chrono::milliseconds elapsed{0};
     long ran = -1;
     long skipped = -1;
+    long failed = -1;              // as the test tool counts them
+    int exit_codes[2] = {0, 0};
 };
 
 // "a/12/b7" -> "a/#/b#"
 std::string without_numbers(const std::string& name);
 
 // New failures in `run`: absent from the baseline and not flaky.
+extern const std::string kCommandItself;
 std::map<std::string, std::string> new_failures(const Baseline& base, const TestResults& run, int exit_code);
 
 // "3 of 120 tests did not run here", or empty.
 std::string missing_tests(const Baseline& base, const TestResults& run);
+std::string last_lines(const std::string& text, size_t count);
 std::string cause_of(bool with_language, bool with_zone);
 
 class Checker {
@@ -78,7 +84,7 @@ public:
 
     Language language() const { return language_; }
     // Ask after the baseline: cargo may only write Cargo.lock then.
-    Follows follows() const { return rse::follows(language_, dir_); }
+    Follows follows() const { return rse::follows(language_, dir_, options_.command); }
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
     CountryReport check(const Day& day, const Baseline& base);
@@ -104,6 +110,9 @@ public:
     // Lua, like C++, ignores the system language until the program asks for it.
     bool lua_unsure() const { return language_ == Language::lua && !options_.sets_locale; }
 
+    // What the build of a JVM project does not let through.
+    const Pinned& pinned() const { return pinned_; }
+
 private:
     struct Run {
         RunResult process;
@@ -111,6 +120,7 @@ private:
     };
     // `copy` is the number of a copy, or -1 for the original folder.
     Run run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy = -1);
+    Baseline home_runs();
     // One run on another date. Fills in `why` when the tests did not see it.
     Run run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why);
     // Remembers in the report what the first run said about the tests that ran.
@@ -125,6 +135,7 @@ private:
     const Options& options_;
     std::filesystem::path dir_;
     Language language_;
+    Pinned pinned_;
     TempDir scratch_;
     LocaleStore locales_;
     std::optional<Copies> copies_;  // inside scratch_

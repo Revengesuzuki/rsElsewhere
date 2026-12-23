@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -37,7 +38,10 @@ struct Follows {
     bool zone = true;
     std::string note;  // shown to the user when one of them is missing
 };
-Follows follows(Language lang, const std::filesystem::path& dir);
+Follows follows(Language lang, const std::filesystem::path& dir, const std::vector<std::string>& command = {});
+
+// True when the language settings stay as they are, because nothing in this runtime would read them.
+bool keeps_language(Language lang);
 
 // Finds system locales and builds missing ones in the temporary folder.
 class LocaleStore {
@@ -50,6 +54,8 @@ public:
         std::string problem;  // set when it is not available
     };
     const Entry& get(const std::string& posix_name);
+    // Builds what is missing, several at a time. May run next to the first test runs, but not next to get().
+    void prepare(const std::vector<std::string>& posix_names, const std::atomic<bool>& stop);
     const std::filesystem::path& scratch() const { return dir_; }
 
     // System locales that the tests cannot see while a built one is in use.
@@ -57,6 +63,7 @@ public:
 
 private:
     void copy_system_locales();
+    static void build(const std::string& source, const std::string& charmap, const std::filesystem::path& target);
 
     std::filesystem::path dir_;
     std::map<std::string, Entry> known_;
@@ -84,6 +91,12 @@ std::string container_problem(const std::vector<std::string>& command);
 std::string sbt_problem(const std::vector<std::string>& command, const std::filesystem::path& dir);
 // The same for a command that hides sbt. Ask after the tests ran.
 bool sbt_server_running(const std::filesystem::path& dir);
+
+// The build file that fixes the language or the time zone of a JVM, or empty.
+struct Pinned {
+    std::string language, zone;
+};
+Pinned pinned_by_build(const std::filesystem::path& dir);
 
 // Commands whose server would build in the original folder for every copy.
 std::string server_problem(const std::vector<std::string>& command);

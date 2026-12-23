@@ -181,8 +181,9 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
     // may keep the pipe open for hours, so end of file is not the signal to stop.
     char buf[65536];
     int status = 0;
-    bool exited = false, eof = false, term_sent = false;
-    clock::time_point kill_at{};
+    bool exited = false, eof = false;
+    int signals = 0;
+    clock::time_point next_signal{};
     while (true) {
         if (!exited) {
             pid_t w = waitpid(pid, &status, WNOHANG);
@@ -200,13 +201,15 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         }
 
         const auto now = clock::now();
-        if (!exited && !term_sent && (interrupted() || now - begin > timeout)) {
+        if (!exited && !signals && (interrupted() || now - begin > timeout)) {
             (interrupted() ? result.interrupted : result.timed_out) = true;
-            kill(-pid, SIGTERM);
-            term_sent = true;
-            kill_at = now + std::chrono::seconds(5);
+            next_signal = now;
         }
-        if (!exited && term_sent && now > kill_at) kill(-pid, SIGKILL);
+        if (!exited && (result.interrupted || result.timed_out) && now >= next_signal) {
+            // Swift runs the tests in a group of their own and only passes on an interrupt.
+            kill(-pid, signals == 0 ? SIGINT : signals == 1 ? SIGTERM : SIGKILL);
+            next_signal = now + std::chrono::seconds(signals++ == 0 ? 2 : 5);
+        }
     }
     close(out[0]);
     // It would go on writing to the copy that the next country gets.
