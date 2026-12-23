@@ -28,16 +28,20 @@ constexpr int kSame = 0, kDiffers = 1, kUsage = 2, kIncomplete = 3, kNoBaseline 
 constexpr const char* kHelp = R"(Usage: rselsewhere [options] -- <test command>
 
 Runs your tests with other countries' language, number, date and time zone
-settings and lists the tests that only fail there.
+settings, or on another date, and lists the tests that only fail there.
 
   rselsewhere -- npm test
   rselsewhere --countries TR,EG,CH:fr -- mvn test
   rselsewhere --only EG:language -- pytest
+  rselsewhere --dates all -- cargo test
 
 Options:
   --countries A,B    country codes, with an optional language (CH:fr)
   --tier NAME        quick (12, default), standard (35) or world (250)
   --only CODE:PART   one country, only its "language" or its "zone"
+  --dates A,B        special days: leap-day, year-end, new-year, month-end,
+                     no-midnight, all of them (all), or a date like 2028-02-29.
+                     Without --countries or --tier, only these are tried
   --lang NAME        java, kotlin, scala, js, python, cpp, csharp, go, rust, php,
                      ruby, swift, dart, r, elixir, lua, perl or other;
                      detected by default
@@ -56,7 +60,7 @@ Options:
 
 Exit codes: 0 no difference, 1 differences found, 2 wrong usage, 3 some countries
 could not be checked fully, 4 the tests already fail at home, 5 internal error,
-130 stopped. With both 1 and 3 it is 1.
+130 stopped. With both 1 and 3 it is 1. Dates count like countries.
 )";
 
 struct UsageError : std::runtime_error {
@@ -131,6 +135,12 @@ Arguments parse(int argc, char** argv) {
             if (part != "language" && part != "zone") throw UsageError("--only looks like EG:language or NP:zone");
             a.options.countries = {parse_country(spec.substr(0, colon))};
             a.options.parts = {part == "language", part == "zone"};
+        } else if (arg == "--dates") {
+            try {
+                a.options.days = parse_days(value(arg), std::time(nullptr));
+            } catch (const std::invalid_argument& e) {
+                throw UsageError(e.what());
+            }
         } else if (arg == "--lang") {
             std::string name = value(arg);
             a.options.language = parse_language(name);
@@ -161,7 +171,7 @@ Arguments parse(int argc, char** argv) {
             throw UsageError("unknown option " + arg + " (the test command goes after --)");
         }
     }
-    if (a.options.countries.empty()) a.options.countries = countries_in(tier);
+    if (a.options.countries.empty() && (a.options.days.empty() || !chosen.empty())) a.options.countries = countries_in(tier);
     return a;
 }
 
@@ -204,22 +214,34 @@ std::string spec(const Country& c) {
 }
 
 void print_differences(const CountryReport& r, const Options& options, const Style& style) {
-    constexpr size_t kShown = 10;
     std::map<std::string, std::vector<const Difference*>> by_cause;
     for (const auto& d : r.differences) by_cause[d.cause].push_back(&d);
     for (const auto& [cause, tests] : by_cause) {
+        // These say something about the time zone and not about the day.
+        const size_t shown = r.day && cause == "time zone" ? 3 : 10;
         if (!cause.empty()) std::cout << "  cause: " << cause << "\n";
-        for (size_t i = 0; i < std::min(tests.size(), kShown); ++i) {
+        for (size_t i = 0; i < std::min(tests.size(), shown); ++i) {
             std::cout << "    " << one_line(tests[i]->test) << "\n";
             if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(tests[i]->detail) << "\n";
         }
-        if (tests.size() > kShown) std::cout << "    and " << tests.size() - kShown << " more\n";
+        if (tests.size() > shown) std::cout << "    and " << tests.size() - shown << " more\n";
 
-        std::string which = "--countries " + spec(r.country);
+        std::string which = r.day ? "--dates " + r.day->spec() : "--countries " + spec(r.country);
         if (cause == "language") which = "--only " + spec(r.country) + ":language";
-        if (cause == "time zone") which = "--only " + spec(r.country) + ":zone";
+        if (cause == "time zone" && !r.day) which = "--only " + spec(r.country) + ":zone";
         std::cout << "    reproduce: rselsewhere " << which << " -- " << quoted(options.command) << "\n";
     }
+}
+
+// Tries a leap day in the runtime of a language. Returns why that fails, or empty.
+std::string no_other_date(Language lang, const fs::path& scratch) {
+    if (std::string why = dates_unsupported(lang); !why.empty()) return why;
+    const Day day = parse_days("leap-day", std::time(nullptr)).front();
+    const auto at = noon(day);
+    if (!at) return "cannot work out when noon is";
+    std::string problem;
+    const EnvChanges env = clock_env(lang, {}, clock_offset(*at), scratch / "seen", scratch, problem);
+    return problem.empty() ? probe_date(lang, {}, day.date(), std::nullopt, env, scratch) : problem;
 }
 
 int doctor() {
@@ -250,10 +272,11 @@ int doctor() {
             for (const auto& f : failed) std::cout << " " << f;
             std::cout << "\n            " << reason;
         }
-        std::cout << std::endl;
+        const std::string why = no_other_date(lang, scratch.path());
+        std::cout << "\n            " << (why.empty() ? "other dates too" : "no other dates: " + why) << std::endl;
     }
     std::cout << pad("Scala", 12) << "the same as Java\n";
-    std::cout << pad("Rust", 12) << "depends on the crates in your Cargo.lock\n";
+    std::cout << pad("Rust", 12) << "depends on the crates in your Cargo.lock\n            other dates too, unless the tests are linked statically\n";
     return kSame;
 }
 
@@ -277,7 +300,9 @@ int check(const Options& options) {
     if (lock.taken())
         throw UsageError("another rselsewhere is running in this folder. Their test reports would get mixed up");
     Checker checker(options);
-    std::cout << pad("Your settings", 26) << std::flush;
+    size_t column = 26;
+    for (const Day& day : options.days) column = std::max(column, day.label().size() + 2);
+    std::cout << pad("Your settings", column) << std::flush;
     const Baseline base = checker.baseline();
     if (interrupted()) return std::cout << "stopped\n", kStopped;
     std::vector<CountryReport> reports;
@@ -302,27 +327,29 @@ int check(const Options& options) {
     std::cout << " (" << language_name(checker.language()) << ")\n";
     if (!base.named) std::cout << style.dim("  No test names found in the output, so only exit codes are compared.") << "\n";
 
-    if (options.parts.language && checker.cpp_helper_missing() && !options.sets_locale)
+    const bool abroad = !options.countries.empty();
+    if (abroad && options.parts.language && checker.cpp_helper_missing() && !options.sets_locale)
         std::cout << style.dim("  These tests did not load rselsewhere.hpp, so only the time zone counts as checked.\n"
                                "  If they call setlocale(LC_ALL, \"\") themselves, add --sets-locale.") << "\n";
-    if (options.parts.language && checker.lua_unsure())
+    if (abroad && options.parts.language && checker.lua_unsure())
         std::cout << style.dim("  Lua ignores the system language unless the tests call os.setlocale(\"\"), so only the time zone\n"
                                "  counts as checked. If they do, add --sets-locale.") << "\n";
     if (checker.language() == Language::other)
         std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
 
     const Follows follows = checker.follows();
-    const bool everything = options.parts.language && options.parts.zone;
-    if (everything && !follows.language && !follows.zone) {
+    const bool everything = abroad && options.parts.language && options.parts.zone;
+    const bool unreachable = everything && !follows.language && !follows.zone;
+    if (unreachable) {
         std::cout << "NOT APPLIED to any country: " << follows.note << "\n";
-        return finish(kIncomplete);
+        if (options.days.empty()) return finish(kIncomplete);
     }
     if (everything && !follows.note.empty())
         std::cout << style.dim("  Only the " + std::string(follows.zone ? "time zone" : "language") + " is checked: " +
                                follows.note + ".") << "\n";
 
     std::vector<std::optional<CountryReport>> early(options.countries.size());
-    if (options.jobs > 1 && early.size() > 1) {
+    if (options.jobs > 1 && early.size() > 1 && !unreachable) {
         const std::string problem = checker.prepare_copies();
         if (interrupted()) return std::cout << "stopped\n", kStopped;
         if (problem.empty()) {
@@ -337,12 +364,15 @@ int check(const Options& options) {
     }
 
     int differs = 0, skipped = 0, incomplete = 0, only_crowded = 0;
-    for (size_t i = 0; i < options.countries.size(); ++i) {
-        const Country& country = options.countries[i];
-        std::cout << pad(label(country), 26) << std::flush;
+    const size_t countries = unreachable ? 0 : options.countries.size();
+    if (unreachable) skipped = static_cast<int>(options.countries.size());
+    for (size_t i = 0; i < countries + options.days.size(); ++i) {
+        const Day* day = i < countries ? nullptr : &options.days[i - countries];
+        std::cout << pad(day ? day->label() : label(options.countries[i]), column) << std::flush;
         // What went wrong in a copy may be the crowd's fault, so it is tried again alone.
-        const CountryReport r = early[i] ? *early[i] : checker.check(country, base);
-        only_crowded += checker.copies() && !early[i] && r.outcome == Outcome::same;
+        const bool tried = !day && early[i];
+        const CountryReport r = day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
+        only_crowded += !day && checker.copies() && !tried && r.outcome == Outcome::same;
         if (interrupted()) return std::cout << "stopped\n", kStopped;
         reports.push_back(r);
         switch (r.outcome) {
@@ -367,7 +397,7 @@ int check(const Options& options) {
         }
         std::cout << std::flush;
     }
-    std::cout << "\n" << options.countries.size() - skipped << " checked, " << differs << " with differences";
+    std::cout << "\n" << options.countries.size() + options.days.size() - skipped << " checked, " << differs << " with differences";
     if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";
@@ -386,6 +416,8 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc && std::string_view(argv[i]) != "--"; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--self-probe") return self_probe();
+            if (arg == "--self-noon" && i + 1 < argc) return self_noon(argv[i + 1]);
+            if (arg == "--self-no-midnight") return self_no_midnight();
             if (arg == "--help" || arg == "-h") return std::cout << kHelp, 0;
             if (arg == "--version") return std::cout << "rselsewhere " << RSE_VERSION << "\n", 0;
         }

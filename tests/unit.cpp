@@ -395,6 +395,37 @@ void summary() {
     CHECK(markdown_report(Language::python, base, std::vector<CountryReport>(9, r)).size() < 300 * 1024);
 }
 
+void dates() {
+    const std::time_t now = 1798023600;  // 23 December 2026
+    auto named = [&](const char* name) { return parse_days(name, now).at(0).date(); };
+    CHECK(named("leap-day") == "2028-02-29" && named("month-end") == "2027-01-31");
+    CHECK(named("year-end") == "2029-12-31" && named("new-year") == "2027-01-01");
+    CHECK(parse_days("leap-day", 4107542400 - 86400).at(0).year == 2104);  // 2100 has none
+    const auto two = parse_days("2028-12-31,,2027-05-01", now);
+    CHECK(two.size() == 2 && two[0].spec() == "2028-12-31" && two[0].label() == "2028-12-31");
+    for (const char* wrong : {"2027-02-29", "2027-2-01", "2027-00-01", "2038-01-01", "leap", ",", "2027-01-01@", "2027-01-01@/etc"}) {
+        bool refused = false;
+        try {
+            parse_days(wrong, now);
+        } catch (const std::invalid_argument&) {
+            refused = true;
+        }
+        CHECK(refused);
+    }
+    CHECK(ordinary_day({"", 2028, 2, 29}).date() == "2028-02-15" && ordinary_day({"", 2027, 1, 1}).date() == "2027-01-15");
+    CHECK(Day({"no-midnight", 2027, 3, 14, "A/B"}).label() == "no midnight, 2027-03-14 in A/B");
+    CHECK(clock_offset({std::time(nullptr) + 7300, 0}) == 10800 && clock_offset({std::time(nullptr) - 7300, 0}) == -7200);
+
+    CHECK(date_missed(Language::python, "/usr/bin/dash\n/usr/bin/python3.13\n").empty());
+    CHECK(!date_missed(Language::python, "/usr/bin/dash\n").empty() && !date_missed(Language::other, "").empty());
+    CHECK(!date_missed(Language::cpp, "/usr/bin/ctest\n").empty() && date_missed(Language::cpp, "/home/a/build/t\n").empty());
+    CHECK(date_missed(Language::rust, "/tmp/rustdoctestAb/rust_out\n").empty() && date_missed(Language::rust, "/a/target/debug/deps/rust_x-1\n").empty());
+    CHECK(!date_missed(Language::rust, "/root/.cargo/bin/rustup\n").empty());
+    CHECK(date_missed(Language::swift, "/a/.build/debug/swift-logPackageTests.xctest\n").empty());
+    CHECK(!date_missed(Language::swift, "/tmp/TemporaryDirectory.a/swift-log-manifest\n").empty());
+    CHECK(!date_missed(Language::go, "/tmp/go-build1/x.test\n").empty() && date_missed(Language::go, "go /tmp/x.test\n").empty());
+}
+
 int main() {
     countries();
     junit();
@@ -411,6 +442,7 @@ int main() {
     processes();
     copies();
     summary();
+    dates();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
