@@ -26,7 +26,17 @@ std::string build_error(const std::string& output) {
     static const std::regex cause(R"(^\[ERROR\] Failed to execute goal .*$|^\[error\] \(.* / .*\) .*$)");
     std::istringstream lines(last_lines(output, 60));
     for (std::string line; std::getline(lines, line);)
-        if (line.size() < 2000 && std::regex_match(line, cause)) return line;
+        if (line.size() < 2000 && std::regex_match(line, cause)) {
+            // "goal ... on project core: what happened -> [Help 1]", with the reason often at the end of a long line.
+            constexpr std::string_view project = " on project ";
+            if (const size_t at = line.find(project); at != std::string::npos) line.erase(0, at + project.size());
+            if (const size_t at = line.rfind(" -> [Help"); at != std::string::npos) line.resize(at);
+            const size_t name = line.find(": ");
+            if (line.size() <= 180 || name == std::string::npos || name > 60) return line;
+            size_t end = line.size() - 110;
+            while ((static_cast<unsigned char>(line[end]) & 0xC0) == 0x80) ++end;
+            return line.substr(0, name) + ": ..." + line.substr(end);
+        }
     return last_lines(output, 3);
 }
 
