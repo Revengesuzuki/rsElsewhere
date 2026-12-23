@@ -61,11 +61,11 @@ std::optional<Day> read_date(const std::string& s) {
 std::optional<Day> named_day(const std::string& name, std::time_t now) {
     Day d{name, 0, 0, 0};
     const long today = static_cast<long>(now / 86400);
-    if (name == "no-midnight") {
-        const RunResult r = run_process({self_path(), "--self-no-midnight"}, {}, std::chrono::seconds(60));
+    if (name == "no-midnight" || name == "clock-back") {
+        const RunResult r = run_process({self_path(), "--self-" + name}, {}, std::chrono::seconds(60));
         std::istringstream words(r.output);
         std::string date, zone;
-        if (!(words >> date >> zone)) return std::nullopt;
+        if (!(words >> date >> d.hour >> zone)) return std::nullopt;
         const auto found = read_date(date);
         if (!found) return std::nullopt;
         d.year = found->year, d.month = found->month, d.day = found->day, d.zone = zone;
@@ -83,7 +83,7 @@ std::optional<Day> named_day(const std::string& name, std::time_t now) {
     return std::nullopt;
 }
 
-constexpr const char* kNames[] = {"leap-day", "year-end", "new-year", "month-end", "no-midnight"};
+constexpr const char* kNames[] = {"leap-day", "year-end", "new-year", "month-end", "no-midnight", "clock-back"};
 
 std::string base_name(const std::string& path) { return path.substr(path.find_last_of('/') + 1); }
 
@@ -99,12 +99,16 @@ std::string Day::date() const {
     return text;
 }
 
-std::string Day::spec() const { return zone.empty() ? date() : date() + "@" + zone; }
+std::string Day::when() const {
+    return hour == 12 ? date() : date() + (hour < 10 ? "T0" : "T") + std::to_string(hour);
+}
+
+std::string Day::spec() const { return when() + (zone.empty() ? "" : "@" + zone); }
 
 std::string Day::label() const {
     std::string words = name;
     std::replace(words.begin(), words.end(), '-', ' ');
-    return (words.empty() ? "" : words + ", ") + date() + (zone.empty() ? "" : " in " + zone);
+    return (words.empty() ? "" : words + ", ") + date() + (hour == 12 ? "" : " " + std::to_string(hour) + ":00") + (zone.empty() ? "" : " in " + zone);
 }
 
 Day ordinary_day(const Day& day) {
@@ -130,10 +134,18 @@ std::vector<Day> parse_days(const std::string& list, std::time_t now) {
         }
         if (!names.empty()) continue;
         const size_t at = part.find('@');
-        auto day = read_date(part.substr(0, at));
+        std::string date = part.substr(0, at);
+        int hour = 12;
+        if (date.size() == 13 && date[10] == 'T') {
+            const char* end = date.data() + 13;
+            const auto r = std::from_chars(date.data() + 11, end, hour);
+            if (r.ec == std::errc() && r.ptr == end && hour >= 0 && hour < 24) date.resize(10);
+        }
+        auto day = read_date(date);
         if (!day)
-            throw std::invalid_argument("--dates takes all, leap-day, year-end, new-year, month-end, no-midnight, "
-                                        "or a date from 1971 to 2037 like 2028-02-29");
+            throw std::invalid_argument("--dates takes all, leap-day, year-end, new-year, month-end, no-midnight, clock-back, "
+                                        "or a date from 1971 to 2037 like 2028-02-29 or 2028-02-29T23");
+        day->hour = hour;
         if (at != std::string::npos) {
             day->zone = part.substr(at + 1);
             if (day->zone.empty() || day->zone[0] == '/' || day->zone.find("..") != std::string::npos || !zone_exists(day->zone))
@@ -155,23 +167,24 @@ std::string dates_unsupported(Language lang) {
 #endif
 }
 
-std::optional<Noon> noon(const Day& day) {
+std::optional<Start> start_of(const Day& day) {
     EnvChanges env;
     if (!day.zone.empty()) env["TZ"] = day.zone;
-    const RunResult r = run_process({self_path(), "--self-noon", day.date()}, env, std::chrono::seconds(10));
+    const RunResult r = run_process({self_path(), "--self-start", day.date(), std::to_string(day.hour)}, env, std::chrono::seconds(10));
     std::istringstream words(r.output);
     words.imbue(std::locale::classic());
-    Noon n;
-    if (r.exit_code != 0 || !(words >> n.seconds >> n.offset)) return std::nullopt;
-    return n;
+    Start s;
+    if (r.exit_code != 0 || !(words >> s.seconds >> s.offset)) return std::nullopt;
+    return s;
 }
 
-long long clock_offset(const Noon& noon) {
-    // Whole hours. Python and others keep compiled files under the time of the source, to
+long long clock_offset(const Start& start, bool noon) {
+    // Whole or half hours. Python and others keep compiled files under the time of the source, to
     // the second. With just any offset an edited file could look as old as before.
-    const long long exact = noon.seconds - static_cast<long long>(std::time(nullptr));
-    const long long rest = ((exact % 3600) + 3600) % 3600;
-    return rest ? exact - rest + 3600 : exact;
+    const long long exact = start.seconds - static_cast<long long>(std::time(nullptr));
+    const long long step = noon ? 3600 : 1800;
+    const long long rest = ((exact % step) + step) % step;
+    return rest ? exact - rest + step : exact;
 }
 
 EnvChanges clock_env(Language lang, const std::vector<std::string>& command, long long offset, const fs::path& seen,
@@ -233,12 +246,17 @@ std::string date_missed(Language lang, const std::string& seen) {
            (runs_on_jvm(lang) ? ", and tests that run inside Maven do not either" : "");
 }
 
-int self_noon(const std::string& date) {
+int self_start(const std::string& date, const std::string& hour) {
     const auto d = read_date(date);
     if (!d) return 1;
     std::tm t{};
-    t.tm_year = d->year - 1900, t.tm_mon = d->month - 1, t.tm_mday = d->day, t.tm_hour = 12, t.tm_isdst = -1;
-    const std::time_t at = std::mktime(&t);
+    t.tm_year = d->year - 1900, t.tm_mon = d->month - 1, t.tm_mday = d->day, t.tm_hour = std::atoi(hour.c_str()), t.tm_isdst = -1;
+    const int wanted = t.tm_hour;
+    std::time_t at = std::mktime(&t);
+    // An hour that comes twice: the first time.
+    std::tm before{};
+    const std::time_t earlier = at - 3600;
+    if (localtime_r(&earlier, &before); before.tm_hour == wanted) at = earlier, t = before;
     std::printf("%lld %ld\n", static_cast<long long>(at), t.tm_gmtoff / 60);
     return 0;
 }
@@ -267,8 +285,37 @@ int self_no_midnight() {
         }
     }
     if (best_zone.empty()) return 1;
-    std::printf("%s %s\n", best.date().c_str(), best_zone.c_str());
+    std::printf("%s 12 %s\n", best.date().c_str(), best_zone.c_str());
     return 0;
+}
+
+// Prints the next night in which the clocks somewhere go from 2:00 back to 1:00.
+int self_clock_back() {
+    // The first is where this was measured. The others are for the day its clocks stop changing.
+    std::vector<std::string> zones = {"America/New_York"};
+    for (const auto& c : all_countries()) zones.push_back(c.zone);
+    const std::time_t first = (std::time(nullptr) / 86400 + 2) * 86400;
+    auto local = [](std::time_t at) {
+        std::tm t{};
+        localtime_r(&at, &t);
+        return t;
+    };
+    for (const auto& zone : zones) {
+        if (!zone_exists(zone)) continue;
+        setenv("TZ", zone.c_str(), 1);
+        tzset();
+        std::tm last = local(first);
+        for (std::time_t at = first + 3600; at < first + 400L * 86400; at += 3600) {
+            const std::tm now = local(at);
+            if (now.tm_gmtoff == last.tm_gmtoff - 3600 && now.tm_hour == 1 && now.tm_min == 0) {
+                const Day d{"", now.tm_year + 1900, now.tm_mon + 1, now.tm_mday};
+                std::printf("%s 1 %s\n", d.date().c_str(), zone.c_str());
+                return 0;
+            }
+            last = now;
+        }
+    }
+    return 1;
 }
 
 }  // namespace rse

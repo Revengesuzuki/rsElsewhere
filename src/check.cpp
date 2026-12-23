@@ -391,13 +391,13 @@ std::map<std::string, std::string> Checker::failures(const Run& r, const Baselin
 }
 
 Checker::Run Checker::run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why) {
-    const auto at = noon(day);
+    const auto at = start_of(day);
     if (!at) {
-        why = "cannot work out when noon is on " + day.spec();
+        why = "cannot work out when " + day.spec() + " is";
         return {};
     }
     const fs::path seen = scratch_.path() / ("seen-" + std::to_string(++runs_));
-    EnvChanges env = clock_env(language_, options_.command, clock_offset(*at), seen, scratch_.path(), why);
+    EnvChanges env = clock_env(language_, options_.command, clock_offset(*at, day.hour == 12), seen, scratch_.path(), why);
     if (!why.empty()) return {};
     if (!day.zone.empty()) env.merge(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_));
     why = probe_date(language_, options_.command, day.date(), day.zone.empty() ? std::nullopt : std::optional(at->offset),
@@ -418,7 +418,7 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
     report.day = day;
     report.reason = dates_unsupported(language_);
     std::map<std::string, std::string> found;
-    if (report.reason.empty()) found = failures(run_on(day, base, day.date(), report.reason), base, &report);
+    if (report.reason.empty()) found = failures(run_on(day, base, day.when(), report.reason), base, &report);
     if (interrupted()) return report;
     if (!report.reason.empty()) {
         report.outcome = Outcome::not_applied;
@@ -437,9 +437,9 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
         std::string why;
         if (!day.zone.empty())
             with_zone = failures(run(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_),
-                                     limit(base), day.date() + "-zone"), base, nullptr);
+                                     limit(base), day.when() + "-zone"), base, nullptr);
         if (!interrupted()) {
-            const Run r = run_on(ordinary, base, day.date() + "-ordinary", why);
+            const Run r = run_on(ordinary, base, day.when() + "-ordinary", why);
             if (why.empty()) on_ordinary = failures(r, base, nullptr);
         }
         if (interrupted() || !why.empty()) return add_differences(report, found, [](const std::string&) { return ""; });

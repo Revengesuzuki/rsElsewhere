@@ -143,6 +143,7 @@ std::string json_report(const Options& options, Language language, Parts checked
         out += i ? ",\n    {\n" : "\n    {\n";
         out += "      \"name\": " + text(r.day->name) + ",\n";
         out += "      \"date\": " + json_string(r.day->date()) + ",\n";
+        out += "      \"hour\": " + std::to_string(r.day->hour) + ",\n";
         out += "      \"time_zone\": " + text(r.day->zone) + ",\n";
         out += std::string("      \"result\": \"") + result(r.outcome) + "\",\n";
         out += "      \"reason\": " + text(r.reason.empty() ? r.missing : r.reason) + ",\n";
