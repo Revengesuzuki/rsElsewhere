@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.2.1
+
+A second round of trying it on known projects. If you use `prove`, Mill or sbt, run it again: some cases read `passed` although a test had failed or been skipped.
+
+- Fixed: a Perl test file that died elsewhere went unnoticed if one of its tests already fails at home, if one of its TODO tests passes, or if its name has a space.
+- Fixed: a Perl TODO test that passes only elsewhere was reported as a bad plan. It is no failure.
+- Fixed: two Perl tests of the same name, of which one fails at home and the other elsewhere, were taken for one.
+- Fixed: Mill was not recognised. Its reports are now read, and a `user.timezone` or `user.language` in `build.mill` is no longer reported as `passed`.
+- Fixed: without sbt's JUnit reports, a test skipped only elsewhere went unnoticed, and the totals were lost when a suite ended with an error.
+- Fixed: in languages that ignore the system language, a test that fails now and then could be blamed on the time zone. What fails in one country is now tried at home once more, and what fails there too is left out.
+- Fixed: a process that a test had started in a session of its own went on after `--timeout` or Ctrl-C.
+- Fixed: on a busy computer a locale could be used half built, and the country was then `NOT APPLIED`.
+- A suite that breaks before its first test is called `(the suite itself)` for uTest too, and no longer counts as a test that ran.
+- When the command breaks elsewhere without any test results, the report says that they are missing. For Maven and sbt it shows the line with the cause.
+- `R CMD check` no longer lists a file next to the tinytest failure inside it, and the message of a tinytest failure ends where the next one starts.
+
 ## 2.2.0
 
 - Added `--places`, which runs the tests as if on another computer: with a space in the name of the temporary folder (`temp-with-space`) or with a single processor (`one-cpu`). Without it nothing has changed.
