@@ -564,7 +564,7 @@ void dates() {
     CHECK(parse_days("leap-day", 4107542400 - 86400).at(0).year == 2104);  // 2100 has none
     const auto two = parse_days("2028-12-31,,2027-05-01", now);
     CHECK(two.size() == 2 && two[0].spec() == "2028-12-31" && two[0].label() == "2028-12-31");
-    for (const char* wrong : {"2027-02-29", "2027-2-01", "2027-00-01", "2038-01-01", "leap", ",", "2027-01-01@", "2027-01-01@/etc"}) {
+    for (const char* wrong : {"2027-02-29", "2027-2-01", "2027-00-01", "2038-01-01", "leap", ",", "2027-01-01@", "2027-01-01@/etc", "2027-01-01T24", "2027-01-01T-1", "2027-01-01T1", "2027-01-01T01:30"}) {
         bool refused = false;
         try {
             parse_days(wrong, now);
@@ -575,7 +575,12 @@ void dates() {
     }
     CHECK(ordinary_day({"", 2028, 2, 29}).date() == "2028-02-15" && ordinary_day({"", 2027, 1, 1}).date() == "2027-01-15");
     CHECK(Day({"no-midnight", 2027, 3, 14, "A/B"}).label() == "no midnight, 2027-03-14 in A/B");
-    CHECK(clock_offset({std::time(nullptr) + 7300, 0}) == 10800 && clock_offset({std::time(nullptr) - 7300, 0}) == -7200);
+    CHECK(Day({"clock-back", 2027, 11, 7, "A/B", 1}).label() == "clock back, 2027-11-07 1:00 in A/B");
+    const Day late = parse_days("2027-06-15T23", now).at(0);
+    CHECK(late.hour == 23 && late.date() == "2027-06-15" && late.spec() == "2027-06-15T23" && ordinary_day(late).hour == 23);
+    CHECK(parse_days("2027-06-15T09", now).at(0).spec() == "2027-06-15T09" && parse_days("2027-06-15T12", now).at(0).spec() == "2027-06-15");
+    CHECK(clock_offset({std::time(nullptr) + 7300, 0}, true) == 10800 && clock_offset({std::time(nullptr) - 7300, 0}, true) == -7200);
+    CHECK(clock_offset({std::time(nullptr) + 7300, 0}, false) == 9000 && clock_offset({std::time(nullptr) - 7300, 0}, false) == -7200);
 
     CHECK(date_missed(Language::python, "/usr/bin/dash\n/usr/bin/python3.13\n").empty());
     CHECK(!date_missed(Language::python, "/usr/bin/dash\n").empty() && !date_missed(Language::other, "").empty());
