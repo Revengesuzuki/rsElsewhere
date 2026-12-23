@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(rselsewhere VERSION 1.1.0 LANGUAGES CXX)
-set(PRERELEASE "-rc.1")  # empty for a release
+set(PRERELEASE "")  # empty for a release
 
 if(WIN32)
   message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. Windows support is on the roadmap.")

@@ -69,6 +69,12 @@ tar xzf rselsewhere-1.1.0-linux-x86_64.tar.gz
 sudo install rselsewhere-1.1.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
+GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
+
+```sh
+gh attestation verify rselsewhere-1.1.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+```
+
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
 
 ```sh
