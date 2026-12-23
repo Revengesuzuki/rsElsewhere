@@ -21,7 +21,7 @@ None of these throws an error.
 
 ## Try it
 
-Put your test command after `--`:
+[Install it](#install), go to your project and put your test command after `--`:
 
 ```sh
 rselsewhere -- npm test
@@ -31,13 +31,14 @@ rselsewhere -- npm test
 
 <sub>Shortened from a real run. `<country>` and `XX` stand for the country's name and code.</sub>
 
-`mvn test`, `python -m pytest`, `dotnet test`, `cargo test --no-fail-fast` and the others work the same way.
+`mvn test`, `python -m pytest`, `dotnet test`, `cargo test --no-fail-fast`, `swift test`, `mix test`, `prove -l`, `Rscript -e 'devtools::test()'` and the others work the same way. In a repository with several packages, run it once in each of them.
 
 | To do this | Add |
 |---|---|
 | Choose the countries by their two-letter codes | `--countries XX,YY` |
 | Choose the language too, where a country has several | `--countries XX:fr` |
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
+| Check only the time zones, or only the languages | `--only zone`, `--only language` |
 | Try [special days](#special-days) and no countries | `--dates all` |
 | Try three countries at a time | `--jobs 3` |
 | Get the results as [JSON](docs/json.md) | `--json FILE` |
@@ -73,7 +74,7 @@ Changing the date needs Linux on x86_64 or ARM64. On macOS only Go tests can do 
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.0.0
+- uses: Revengesuzuki/rsElsewhere@v2.1.0
   with:
     command: npm test
 ```
@@ -84,18 +85,20 @@ The step fails when the exit code is not 0, and the result of every country goes
 
 <img align="right" width="130" src="docs/images/download.webp" alt="A parcel with a cable and a plug in it">
 
-It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on Ubuntu 18.04, Debian 10, CentOS 7 and later ones), take the archive and `SHA256SUMS.txt` from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
+It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on Ubuntu 18.04, Debian 10, CentOS 7 and later ones), take the archive from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
 
 ```sh
+url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
+curl -fLO $url/rselsewhere-2.1.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.0.0-linux-x86_64.tar.gz
-sudo install rselsewhere-2.0.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.1.0-linux-x86_64.tar.gz
+sudo install rselsewhere-2.1.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.0.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.1.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -135,6 +138,7 @@ JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest,
 | It says | It means |
 |---|---|
 | `passed` | The same tests pass there. |
+| `same exit code` | Nothing failed that did not fail at home, but the output of your test tool was not understood. |
 | `time zone passed` | They pass, but this language ignores the system language, so only the time zone was checked. |
 | `INCOMPLETE` | Nothing failed, but fewer tests ran there than at home. |
 | `2 failed only here` | Two tests behave differently there. The fault may be in your code or in the test. |
@@ -144,18 +148,20 @@ JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest,
 
 Before each country, rsElsewhere starts a small program in the same runtime and asks what language and time zone it sees. A wrong answer means `NOT APPLIED`. Rust is the exception: there it goes by the crates in your `Cargo.lock`.
 
-Your command first runs twice with your own settings. Tests that already fail, or that change their mind between the two runs, are left out. When something fails elsewhere, two more runs change only the language and only the time zone, and that gives the `cause` line.
+Your command first runs twice with your own settings. Tests that already fail, or that change their mind between the two runs, are left out. If a known name hides another failure, because two tests share it, the report says `more failed tests than at home`. When something fails elsewhere, two more runs change only the language and only the time zone, and that gives the `cause` line.
 
-A build file that forces its own locale on the tests can still hide a problem, because that happens after the check.
+For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
 
-## Tried on 30 projects
+## Tried on real projects
 
 Before 1.0 I ran it on 30 open-source projects in the languages it knew then (all of the above except Scala, R, Perl, Dart, Lua, Elixir and Swift), with the 12 default countries and no network. In 20 of them some tests failed only elsewhere. Sorted by cause:
 
 - In 10 projects the program itself was wrong: a date off by an hour or by centuries, a number cut at the decimal mark, a name that no longer matched, a crash. Three of these bugs were already fixed in a later version.
 - In the other cases the test assumed the settings of its author, or the behaviour is documented.
 
-Every cause was reproduced without rsElsewhere, with repeated runs at home and abroad. I picked projects whose code deals with dates, numbers or text, so this says nothing about software in general. Their names stay out until their maintainers have answered.
+Every cause was reproduced without rsElsewhere, with repeated runs at home and abroad. For 2.1 I did the same with 50 projects in those seven languages, some of them in only two to six countries. Five of them failed only elsewhere, and in four of those the program was wrong. In Lua, more came up once the system language was [switched on](#good-to-know).
+
+I picked projects whose code deals with dates, numbers or text, so this says nothing about software in general. Their names stay out until their maintainers have answered.
 
 For 2.0 I ran `--dates all` on 38 projects that deal with dates, tokens, caches or schedules. In 7 of them some tests failed only there. Three of the programs gave a wrong result on such a day: a week number that was not accepted, a leap day that got lost, a day that did not start at midnight. The other tests took their own time zone, or a year, for granted. In one more project two tests were reported by mistake, because their names had a random number in them. That is fixed.
 
@@ -213,14 +219,16 @@ This helps only if one test run leaves processor cores idle and few countries fa
 </details>
 
 <details>
-<summary><b>C#, PHP, R, sbt and tox</b></summary>
+<summary><b>C#, Lua, PHP, R, sbt and tox</b></summary>
 <br>
 
 In C#, test names come from the TRX report, which `dotnet test` is asked for through the environment. Projects on Microsoft.Testing.Platform need `dotnet test -- --report-trx`, otherwise only exit codes are compared. A test project built with `InvariantGlobalization` ignores every language, so it is reported as `NOT APPLIED`.
 
 PHP ignores the `TZ` variable. rsElsewhere sets `date.timezone` through an extra ini folder that exists only during the run. A framework that sets its own time zone at start-up still wins.
 
-R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report then says `NOT APPLIED`. testthat counts expectations and not tests, so for R only skipped tests are compared.
+Lua starts like C++ and ignores the system language until something calls `os.setlocale("")`. To test your library the way a desktop program would run it, put that line into a file and use `rselsewhere --sets-locale -- busted --helper=FILE`, or `lua -e 'os.setlocale("")' test.lua`.
+
+R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report then says `NOT APPLIED`. testthat counts expectations and not tests, so for R only skipped tests are compared. It also sorts in the C locale and keeps messages in English, so wrong sort orders and translations stay hidden.
 
 sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough.
 
@@ -245,7 +253,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.
-- `prove` mentions skipped tests only with `-v`. Without it, a test that is skipped in one country goes unnoticed.
+- `prove` mentions skipped tests only with `-v`, and `swift test --parallel` never does. There, a test that is skipped in one country goes unnoticed.
 - `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
 - macOS has fewer locales than Linux and no files to build more. Python, PHP, R, Perl, Lua, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, Scala, JavaScript, TypeScript and C# can check all 12. For Rust and Dart, only the time zone changes.

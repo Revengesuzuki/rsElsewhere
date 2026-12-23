@@ -9,6 +9,7 @@
 | 1.0 | A field test on 30 known projects, with every finding checked by hand. Done. |
 | 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, each measured first and with a planted bug and a clean test. Done. |
 | 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. Done on Linux, and for Go on macOS. |
+| 2.1 | The field test again for the seven languages of 1.1, and what a first-time user stumbles over. Done. |
 
 Windows has no version yet because most runtimes there read the language from system settings instead of the environment. Changing those would affect your whole computer, which rsElsewhere will not do.
 
