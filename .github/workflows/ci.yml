@@ -35,6 +35,13 @@ jobs:
           echo "074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025  sbt-1.13.2.tgz" | sha256sum -c
           tar xzf sbt-1.13.2.tgz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6  # what sbt downloads. Its servers slow down whoever asks too often
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/Library/Caches/Coursier
+            ~/.sbt/boot
+          key: sbt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/fixtures/**/build.sbt', 'tests/fixtures/**/build.properties') }}
       - run: cmake -B build
         env:
           CXX: ${{ matrix.cxx }}
@@ -152,6 +159,13 @@ jobs:
           done
         env:
           WITHOUT: ${{ matrix.without }}
+      - uses: actions/cache@v6  # what sbt downloads. Its servers slow down whoever asks too often
+        with:
+          path: |
+            ~/.cache/coursier
+            ~/Library/Caches/Coursier
+            ~/.sbt/boot
+          key: sbt-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/fixtures/**/build.sbt', 'tests/fixtures/**/build.properties') }}
       - run: cmake -B build
       - run: cmake --build build -j3
       - run: |
