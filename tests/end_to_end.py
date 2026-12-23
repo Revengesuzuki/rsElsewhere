@@ -48,7 +48,8 @@ def block(out, country):
 def need(program):
     if not shutil.which(program):
         # CI sets this, so a missing runtime cannot pass for a tested one.
-        assert not os.environ.get("RSELSEWHERE_TEST_ALL"), f"{program} is missing"
+        known = program in os.environ.get("RSELSEWHERE_TEST_WITHOUT", "").split()
+        assert known or not os.environ.get("RSELSEWHERE_TEST_ALL"), f"{program} is missing"
         print(f"{program} is missing, skipping")
         sys.exit(77)
 
@@ -179,8 +180,126 @@ elif which == "ruby":
     assert "ReportTest#test_epoch_minute" in block(out, "Nepal") and "time zone passed" in block(out, "Türkiye")
     assert "test_clean" not in out
     run(fixtures / "ruby", *cmd, "-n", "test_clean", code=0)
+    # A locale that is not there must not turn text into ASCII.
+    code = "exit(Encoding.default_external == Encoding::UTF_8)"
+    assert "time zone passed" in run(fixtures, "--countries", "TR:fr", "--", "ruby", "-e", code, code=0)
+elif which == "swift":
+    need("swift")
+    keep, cwd = copied("swift")
+    out = run(cwd, "--countries", "TR,NP", "--", "swift", "test", code=1)
+    assert "ReportTests" in block(out, "Nepal") and "ReportTests.swift: modernEpochMinute()" in block(out, "Nepal")
+    assert "time zone passed" in block(out, "Türkiye") and "lean" not in out
+    assert "testEpochMinute" in run(cwd, "--only", "NP:zone", "--", "swift", "test", "--parallel", code=1)
+    run(cwd, "--countries", "NP,TR,US", "--", "swift", "test", "--filter", "[cC]lean", code=0)
+    assert "NOT APPLIED" in run(cwd, "--only", "TR:language", "--", "swift", "test", "--filter", "[cC]lean", code=3)
+    run(cwd, "--", "xcodebuild", "test", code=2)
+elif which == "dart":
+    need("dart")
+    keep, cwd = copied("dart")
+    subprocess.run(["dart", "pub", "get"], cwd=cwd, check=True, stdout=subprocess.DEVNULL)
+    out = run(cwd, "--countries", "TR,NP,US", "--", "dart", "test", code=1)
+    if mac:  # Dart asks macOS, not the environment
+        assert "time zone passed" in block(out, "Türkiye")
+    else:
+        assert "price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
+    assert "epoch minute" in block(out, "Nepal") and "passed" in block(out, "United States")
+    assert "clean" not in out
+    run(cwd, "--", "dart", "test", "-n", "clean", code=0)
+elif which == "scala":
+    need("sbt")
+    keep, cwd = copied("scala")
+    out = run(cwd, "--countries", "TR,NP", "--", "sbt", "test", code=1)
+    assert "Report.price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
+    assert "Report.epoch minute" in block(out, "Nepal") and "clean" not in out
+    run(cwd, "--countries", "TR,NP", "--", "sbt", "testOnly *Report -- -z clean", code=0)
+    # A server would answer every country with the settings of its first run.
+    run(cwd, "--", "sbt", "--client", "test", code=2)
+    run(cwd, "--", "sbt", "testQuick", code=2)
+    (cwd / "project/build.properties").write_text("sbt.version = 2.1.4\n")
+    run(cwd, "--", "sbt", "testFull", code=2)
+    run(cwd, "--", "sbt", "--server", "core/test", code=2)
+    (cwd / "project/target/active.json").write_text("{}")
+    assert "sbt server is running" in run(cwd, "--", "true", code=4)
+elif which == "r":
+    need("Rscript")
+    keep, cwd = copied("r")
+    cmd = ["--", "Rscript", "report.R"]
+    out = run(cwd, "--countries", "TR,NP,US", *cmd, code=1)
+    assert "month name" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
+    assert "epoch minute" in nepal(cwd, out, "Rscript", "report.R")
+    assert "passed" in block(out, "United States") and "clean" not in out
+    run(cwd, *cmd, "clean", code=3 if mac else 0)
+    # R reads this file at start-up, and it wins over the environment.
+    (cwd / ".Renviron").write_text("TZ=UTC\n")
+    out = run(cwd, "--only", "NP:zone", *cmd, code=3)
+    assert "NOT APPLIED" in block(out, "Nepal") and "passed" not in block(out, "Nepal")
+elif which == "elixir":
+    need("mix")
+    keep, cwd = copied("elixir")
+    out = run(cwd, "--countries", "TR,NP", "--", "mix", "test", code=1)
+    assert "ReportTest test epoch minute" in block(out, "Nepal") and "time zone passed" in block(out, "Türkiye")
+    assert "clean" not in out
+    run(cwd, "--", "mix", "test", "--only", "clean", code=0)
+    run(cwd, "--", "mix", "test", "--stale", code=2)
+    code = "if :file.native_name_encoding() != :utf8, do: System.halt(1)"
+    assert "time zone passed" in run(cwd, "--countries", "TR:fr", "--", "elixir", "-e", code, code=0)
+elif which == "lua":
+    lua = next((n for n in ("lua", "lua5.4", "luajit") if shutil.which(n)), "lua")
+    need(lua)
+    cmd = ["--", lua, "report.lua"]
+    out = run(fixtures / "lua", "--sets-locale", "--countries", "TR,NP,US", *cmd, code=1)
+    assert "price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
+    assert "epoch minute" in nepal(fixtures / "lua", out, lua, "report.lua")
+    assert "passed" in block(out, "United States") and "clean" not in out
+    run(fixtures / "lua", "--sets-locale", *cmd, "clean", code=3 if mac else 0)
+    # Without the option nobody has said that the language was asked for.
+    out = run(fixtures / "lua", "--countries", "TR", *cmd, "clean", code=0)
+    assert "time zone passed" in block(out, "Türkiye")
+    run(fixtures / "lua", "--only", "TR:language", *cmd, "clean", code=3)
+elif which == "perl":
+    need("prove")
+    cmd = ["--", "prove", "t"]
+    for verbose in [], ["-v"]:
+        out = run(fixtures / "perl", "--countries", "TR,NP,US", *cmd, *verbose, code=1)
+        assert "1 failed only here" in block(out, "Türkiye") and "t/report.t: month name" in block(out, "Türkiye")
+        assert "t/report.t: epoch minute" in nepal(fixtures / "perl", out, "prove", "t", *verbose)
+        assert "passed" in block(out, "United States") and "clean" not in out
+    run(fixtures / "perl", "--", "prove", "t/clean.t", code=3 if mac else 0)
+elif which == "stable":
+    # What 1.0 promised to keep until 2.0. Add to these lists, never take away.
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "t.py").write_text(
+            "import time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_a(self): self.assertEqual(time.timezone, 0)\n"
+            "unittest.main()\n")
+        cmd = ["--", sys.executable, "t.py"]
+        run(tmp, "--only", "NP:zone", "--lang", "python", "--jobs", "2", "--junit", "none", "--logs", "logs", "--json", "r.json",
+            "--summary", "s.md", "--sets-locale", "--timeout", "60", "--no-cause", *cmd, code=1)
+        r = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
+        assert r["schema_version"] == 1 and r["language"] == "Python"
+        assert {"schema_version", "rselsewhere", "command", "language", "home", "countries", "hidden_locales", "summary",
+                "exit_code"} <= r.keys()
+        assert {"usable", "problem", "test_names", "tests_run", "already_failing", "flaky", "milliseconds"} <= r["home"].keys()
+        country = r["countries"][0]
+        assert {"code", "name", "locale", "time_zone", "result", "checked", "reason", "tests_run", "differences"} <= country.keys()
+        assert country["result"] == "differs" and country["checked"] == ["time_zone"]
+        assert country["differences"][0].keys() >= {"test", "cause", "detail"}
+        assert r["summary"].keys() == {"same", "differs", "incomplete", "not_applied"}
+        assert "Nepal" in (pathlib.Path(tmp) / "s.md").read_text(encoding="utf-8")
+    for tier, size in ("quick", 12), ("standard", 35), ("world", 250):
+        assert run(fixtures, "--tier", tier, "--list", code=0).count("\n") == size
+    for lang in "java kotlin js python cpp csharp go rust php ruby other".split():
+        run(fixtures, "--lang", lang, "--countries", "CH:fr", "--list", code=0)
+    for flag in "--version", "--help":
+        run(fixtures, flag, code=0)
+    action = (fixtures.parent.parent / "action.yml").read_text()
+    for name in "command", "countries", "jobs", "options", "working-directory":
+        assert f"\n  {name}:\n" in action
+    helper = (fixtures.parent.parent / "cpp/rselsewhere.cmake").read_text()
+    assert "function(rselsewhere_test" in helper and "STREAMS" in helper
 elif which == "musl":  # started by hand and in CI, on Alpine
-    for lang, tool in ("python", "python3"), ("cpp", None), ("php", "php"):
+    for lang, tool in ("python", "python3"), ("cpp", None), ("php", "php"), ("perl", "perl"), ("lua", "lua5.4"), ("r", "Rscript"):
         if tool:
             need(tool)
         out = run(fixtures, "--countries", "TR", "--lang", lang, "--", "true", code=3)

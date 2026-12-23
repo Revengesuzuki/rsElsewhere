@@ -50,7 +50,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v1.0.0
+- uses: Revengesuzuki/rsElsewhere@v1.1.0
   with:
     command: npm test
 ```
@@ -65,8 +65,14 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-1.0.0-linux-x86_64.tar.gz
-sudo install rselsewhere-1.0.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-1.1.0-linux-x86_64.tar.gz
+sudo install rselsewhere-1.1.0-linux-x86_64/rselsewhere /usr/local/bin/
+```
+
+GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
+
+```sh
+gh attestation verify rselsewhere-1.1.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -85,17 +91,19 @@ Without the last line, run it as `build/rselsewhere`.
 
 | Your tests are in | What changes |
 |---|---|
-| Java, Kotlin, JavaScript, TypeScript, Python, C# | Language and time zone |
+| Java, Kotlin, Scala, JavaScript, TypeScript, Python, C#, R, Perl | Language and time zone |
 | PHP | Time zone. Language, for code that uses `setlocale()` or `intl` |
 | C, C++ | Time zone. Language, with [a small helper](#c-and-c) |
 | Rust | Time zone with `chrono`, `jiff` or `time`. Language with `sys-locale` |
-| Go, Ruby | Time zone. These two never look at the system language |
+| Dart | Time zone. Language, for code that asks `Platform.localeName`. Flutter tests always see `en_US` |
+| Lua | Time zone. Language, for code that calls `os.setlocale("")`. Add `--sets-locale` if yours does |
+| Go, Ruby, Elixir, Swift | Time zone. These four do not take the language from the environment |
 
 <details>
 <summary>Test tools it was tried with</summary>
 <br>
 
-JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest, xUnit, NUnit, MSTest, PHPUnit, Pest, `cargo test`, `go test`, minitest, test-unit and RSpec. It also reads JUnit XML, TRX, TAP, Vitest and GoogleTest output. With anything else it compares exit codes and says so.
+JUnit through Maven and Gradle, Jest, `node:test`, pytest, unittest, tox, CTest, xUnit, NUnit, MSTest, PHPUnit, Pest, `cargo test`, `go test`, minitest, test-unit, RSpec, ScalaTest and MUnit through sbt, XCTest, Swift Testing, `dart test`, `flutter test`, testthat, `R CMD check`, ExUnit, busted, LuaUnit, Test::More and `prove`. It also reads JUnit XML, TRX, TAP, Vitest and GoogleTest output. With anything else it compares exit codes and says so.
 
 </details>
 
@@ -119,7 +127,7 @@ A build file that forces its own locale on the tests can still hide a problem, b
 
 ## Tried on 30 projects
 
-Before 1.0 I ran it on 30 open-source projects in every language above, with the 12 default countries and no network. In 20 of them some tests failed only elsewhere. Sorted by cause:
+Before 1.0 I ran it on 30 open-source projects in the languages it knew then (all of the above except Scala, R, Perl, Dart, Lua, Elixir and Swift), with the 12 default countries and no network. In 20 of them some tests failed only elsewhere. Sorted by cause:
 
 - In 10 projects the program itself was wrong: a date off by an hour or by centuries, a number cut at the decimal mark, a name that no longer matched, a crash. Three of these bugs were already fixed in a later version.
 - In the other cases the test assumed the settings of its author, or the behaviour is documented.
@@ -180,12 +188,16 @@ This helps only if one test run leaves processor cores idle and few countries fa
 </details>
 
 <details>
-<summary><b>C#, PHP and tox</b></summary>
+<summary><b>C#, PHP, R, sbt and tox</b></summary>
 <br>
 
 In C#, test names come from the TRX report, which `dotnet test` is asked for through the environment. Projects on Microsoft.Testing.Platform need `dotnet test -- --report-trx`, otherwise only exit codes are compared. A test project built with `InvariantGlobalization` ignores every language, so it is reported as `NOT APPLIED`.
 
 PHP ignores the `TZ` variable. rsElsewhere sets `date.timezone` through an extra ini folder that exists only during the run. A framework that sets its own time zone at start-up still wins.
+
+R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report then says `NOT APPLIED`. testthat counts expectations and not tests, so for R only skipped tests are compared.
+
+sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough.
 
 tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through.
 
@@ -207,10 +219,14 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
+- `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.
+- `prove` mentions skipped tests only with `-v`. Without it, a test that is skipped in one country goes unnoticed.
+- `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
-- macOS has fewer locales than Linux and no files to build more. Python, PHP, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, JavaScript, TypeScript and C# can check all 12. For Rust, only the time zone changes.
+- macOS has fewer locales than Linux and no files to build more. Python, PHP, R, Perl, Lua, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, Scala, JavaScript, TypeScript and C# can check all 12. For Rust and Dart, only the time zone changes.
+- On Macs with an Intel processor, Scala, R, Dart and Elixir are untested.
 - On macOS, Java prints `Picked up JAVA_TOOL_OPTIONS` in every other country. A test that expects an empty error output fails over it.
-- Alpine's C library has no other languages. Python, PHP, C and C++ tests can only check time zones there, with `--only XX:zone`.
+- Alpine's C library has no other languages. Python, PHP, R, Perl, Lua, C and C++ tests can only check time zones there, with `--only XX:zone`.
 - Tests are recognised by name. If a name contains a date or a number that is printed differently abroad, the `cause` can be wrong, and a test that already fails at home shows up again.
 - Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
 - There is no Windows version.

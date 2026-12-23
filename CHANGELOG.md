@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.1.0
+
+- Added Scala, R, Perl, Dart, Lua, Elixir and Swift. Dart and Lua follow the system language only if the code asks for it, Elixir and Swift never do.
+- `--sets-locale` now also works for Lua.
+- sbt 2 is refused unless it runs as `sbt --server testFull`. Otherwise its server and its cache answer every country with the result of the first run.
+- Fixed: where a locale could not be installed or built, Ruby took all text for ASCII, and tests could fail because of rsElsewhere. The language is now left alone there, since Ruby does not follow it anyway.
+- Reports in folders named `test-reports` are read, as sbt writes them.
+- TAP without a dash before the test name is understood.
+- The Linux download is now built by GitHub Actions from the tagged commit, with a build attestation.
+
 ## 1.0.0
 
 - The options, exit codes, JSON fields and action inputs now stay the same until 2.0.

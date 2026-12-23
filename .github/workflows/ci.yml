@@ -28,7 +28,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y locales
+      - run: sudo apt-get update && sudo apt-get install -y locales elixir lua5.4 r-base-core
+      - uses: dart-lang/setup-dart@v1
+      - run: |
+          curl -fsSLO https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz
+          echo "074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025  sbt-1.13.2.tgz" | sha256sum -c
+          tar xzf sbt-1.13.2.tgz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/sbt/bin" >> "$GITHUB_PATH"
       - run: cmake -B build
         env:
           CXX: ${{ matrix.cxx }}
@@ -50,14 +56,14 @@ jobs:
           try() {
             echo "::group::$1"
             docker run --rm -v "$PWD:/src:ro" "$1" sh -euc "$2"'
-              for t in usage jobs python; do
+              for t in usage stable jobs python perl; do
                 python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t
               done'
             echo "::endgroup::"
           }
-          try amazonlinux:2 'yum install -y -q python3 glibc-locale-source tzdata gzip;'
-          try rockylinux:8 'dnf install -y -q python39 glibc-locale-source tzdata;'
-          try ubuntu:20.04 'apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 locales tzdata;'
+          try amazonlinux:2 'yum install -y -q python3 perl-Test-Harness perl-Test-Simple glibc-locale-source tzdata gzip;'
+          try rockylinux:8 'dnf install -y -q python39 perl-Test-Harness perl-Test-Simple glibc-locale-source tzdata;'
+          try ubuntu:20.04 'apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3 perl locales tzdata;'
       - uses: actions/upload-artifact@v7
         with:
           name: linux-x86_64
@@ -107,7 +113,7 @@ jobs:
           persist-credentials: false
       - run: |
           docker run --rm -v "$PWD:/src:ro" alpine sh -euc '
-            apk add -q g++ cmake make python3 tzdata php nodejs
+            apk add -q g++ cmake make python3 tzdata php nodejs perl lua5.4 R
             cmake -S /src -B /tmp/build
             cmake --build /tmp/build -j4
             /tmp/build/tests/unit
@@ -117,17 +123,27 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, macos-15-intel]
+        os: [macos-26, macos-15]
+        without: [""]
+        include:
+          - { os: macos-15-intel, without: sbt Rscript dart mix }  # Homebrew no longer builds these for Intel
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
       - run: |
-          for tool in go php kotlinc; do
-            command -v $tool || brew install --quiet "$(echo $tool | sed s/kotlinc/kotlin/)"
+          for tool in php kotlinc:kotlin sbt lua Rscript:r dart:dart-sdk mix:elixir; do
+            case " $WITHOUT " in *" ${tool%:*} "*) continue ;; esac
+            command -v "${tool%:*}" || brew install --quiet "${tool#*:}"
           done
+        env:
+          WITHOUT: ${{ matrix.without }}
       - run: cmake -B build
       - run: cmake --build build -j3
       - run: |
@@ -138,3 +154,4 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
         env:
           RSELSEWHERE_TEST_ALL: 1
+          RSELSEWHERE_TEST_WITHOUT: ${{ matrix.without }}

@@ -104,6 +104,51 @@ constexpr const char* kPhpProbe =
 constexpr const char* kRubyProbe =
     "f=->(s){Time.at(s).utc_offset/60};puts \"probe - - #{f[1799971200]} #{f[1815609600]}\"";
 
+constexpr const char* kSwiftProbe = R"(import Foundation
+func offset(_ s: Double) -> Int { TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: s)) / 60 }
+print("probe - -", offset(1799971200), offset(1815609600))
+)";
+
+constexpr const char* kDartProbe = R"(import 'dart:io';
+void main() {
+  final p = Platform.localeName.split(RegExp('[.@]')).first.split(RegExp('[_-]'));
+  int offset(int s) => DateTime.fromMillisecondsSinceEpoch(s * 1000).timeZoneOffset.inMinutes;
+  print('probe ${p.first} ${p.length > 1 ? p.last : '-'} ${offset(1799971200)} ${offset(1815609600)}');
+}
+)";
+
+// Runs with the user's .Rprofile and .Renviron, because those can set TZ too.
+constexpr const char* kRProbe =
+    "n<-Sys.getlocale('LC_COLLATE');"
+    "if(nzchar(suppressWarnings(Sys.setlocale('LC_COLLATE','xx_XX.UTF-8'))))n<-'no-locales';"
+    "p<-c(strsplit(sub('[.@].*','',n),'_')[[1]],'-');"
+    "f<-function(s){z<-format(as.POSIXct(s,origin='1970-01-01'),'%z');m<-as.integer(substring(z,2));"
+    "(if(startsWith(z,'-'))-1L else 1L)*(m%/%100L*60L+m%%100L)};"
+    "cat('\nprobe',p[1],p[2],f(1799971200),f(1815609600),'\n')";
+
+constexpr const char* kElixirProbe =
+    "f = fn s -> u = :calendar.gregorian_seconds_to_datetime(s + 62167219200); "
+    "l = :calendar.universal_time_to_local_time(u); "
+    "div(:calendar.datetime_to_gregorian_seconds(l) - s - 62167219200, 60) end; "
+    "IO.puts(\"probe - - #{f.(1799971200)} #{f.(1815609600)}\")";
+
+// Both dates are in the middle of a month, so the day of the year never wraps.
+constexpr const char* kLuaProbe =
+    "local n=os.setlocale('') or 'C' "
+    "local l,r=n:match('^(%a+)_(%a+)') "
+    "if os.setlocale('xx_XX.UTF-8') then l,r='no-locales','-' end "
+    "local function f(s) local a,b=os.date('*t',s),os.date('!*t',s) "
+    "return ((a.yday-b.yday)*24+a.hour-b.hour)*60+a.min-b.min end "
+    "print(string.format('probe %s %s %d %d',l or 'C',r or '-',f(1799971200),f(1815609600)))";
+
+// Perl keeps LC_NUMERIC at "C" outside "use locale", so ask for one category and not for all.
+constexpr const char* kPerlProbe =
+    "use POSIX qw(setlocale LC_ALL LC_TIME);setlocale(LC_ALL,'');my $n=setlocale(LC_TIME)||'C';"
+    "$n='no-locales' if setlocale(LC_ALL,'xx_XX.UTF-8');"
+    "my($l,$r)=split /_/,$n=~s/[.@].*//r;"
+    "sub f{my@a=localtime$_[0];my@b=gmtime$_[0];(($a[7]-$b[7])*24+$a[2]-$b[2])*60+$a[1]-$b[1]}"
+    "print join(' ','probe',$l,$r||'-',f(1799971200),f(1815609600)),\"\\n\";";
+
 struct Seen {
     std::string language, region;
     int winter = 0, summer = 0;
@@ -167,6 +212,21 @@ bool mentions_kotlin(const fs::path& dir) {
     return false;
 }
 
+bool mentions_scala(const fs::path& dir) {
+    if (fs::exists(dir / "build.sbt") || fs::exists(dir / "src/test/scala")) return true;
+    for (const char* f : {"build.gradle.kts", "build.gradle", "pom.xml"})
+        if (read_text(dir / f).find("org.scala-lang") != std::string::npos) return true;
+    return false;
+}
+
+// These never ask for the system language, whatever the tests do.
+bool ignores_language(Language l) {
+#ifdef __APPLE__
+    if (l == Language::dart) return true;  // asks macOS itself, not the environment
+#endif
+    return l == Language::go || l == Language::ruby || l == Language::elixir || l == Language::swift;
+}
+
 bool has_file_ending(const fs::path& dir, std::initializer_list<std::string_view> endings) {
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
@@ -206,6 +266,15 @@ bool zone_exists(const std::string& zone) {
     return fs::exists(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone);
 }
 
+// Debian only installs "lua5.4", others only "lua" or "luajit".
+std::string lua_program(const std::vector<std::string>& command) {
+    if (!command.empty() && base_name(command[0]).rfind("lua", 0) == 0 && base_name(command[0]) != "luarocks")
+        return command[0];
+    for (const char* name : {"lua", "luajit", "lua5.4", "lua5.3", "lua5.2", "lua5.1"})
+        if (run_process({name, "-v"}, {}, std::chrono::seconds(10)).started) return name;
+    return "lua";
+}
+
 std::string why_no_locale(const std::string& name, const RunResult& localedef) {
     const std::string missing = "this system has no " + name + " locale";
 #ifdef __APPLE__
@@ -242,10 +311,19 @@ std::string_view language_name(Language l) {
         case Language::rust: return "Rust";
         case Language::php: return "PHP";
         case Language::ruby: return "Ruby";
+        case Language::swift: return "Swift";
+        case Language::dart: return "Dart";
+        case Language::scala: return "Scala";
+        case Language::r: return "R";
+        case Language::elixir: return "Elixir";
+        case Language::lua: return "Lua";
+        case Language::perl: return "Perl";
         case Language::other: break;
     }
     return "other";
 }
+
+bool runs_on_jvm(Language l) { return l == Language::java || l == Language::kotlin || l == Language::scala; }
 
 std::optional<Language> parse_language(std::string_view s) {
     if (s == "java") return Language::java;
@@ -258,12 +336,20 @@ std::optional<Language> parse_language(std::string_view s) {
     if (s == "rust") return Language::rust;
     if (s == "php") return Language::php;
     if (s == "ruby") return Language::ruby;
+    if (s == "swift") return Language::swift;
+    if (s == "dart") return Language::dart;
+    if (s == "scala") return Language::scala;
+    if (s == "r") return Language::r;
+    if (s == "elixir") return Language::elixir;
+    if (s == "lua") return Language::lua;
+    if (s == "perl") return Language::perl;
     if (s == "other") return Language::other;
     return std::nullopt;
 }
 
 Language detect_language(const std::vector<std::string>& cmd, const fs::path& dir) {
-    const Language jvm = mentions_kotlin(dir) ? Language::kotlin : Language::java;
+    const Language jvm = mentions_kotlin(dir) ? Language::kotlin : mentions_scala(dir) ? Language::scala : Language::java;
+    if (has_token(cmd, {"sbt", "sbtn"})) return Language::scala;
     if (has_token(cmd, {"mvn", "mvnw", "mvnd", "gradle", "gradlew", "java", "ant"})) return jvm;
     if (has_token(cmd, {"kotlin", "kotlinc"})) return Language::kotlin;
     if (has_token(cmd, {"dotnet"})) return Language::csharp;
@@ -276,6 +362,12 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has_token(cmd, {"python", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch"}))
         return Language::python;
     if (has_token(cmd, {"ctest", "cmake", "ninja", "meson"})) return Language::cpp;
+    if (has_token(cmd, {"swift"})) return Language::swift;
+    if (has_token(cmd, {"dart", "flutter"})) return Language::dart;
+    if (has_token(cmd, {"R", "Rscript"})) return Language::r;
+    if (has_token(cmd, {"mix", "elixir"})) return Language::elixir;
+    if (has_token(cmd, {"lua", "luajit", "busted", "luarocks"})) return Language::lua;
+    if (has_token(cmd, {"prove", "perl"})) return Language::perl;
 
     auto has = [&](const char* f) { return fs::exists(dir / f); };
     if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return jvm;
@@ -287,11 +379,23 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has("package.json")) return Language::javascript;
     if (has("pyproject.toml") || has("setup.py")) return Language::python;
     if (has("CMakeLists.txt") || has("meson.build") || has("CTestTestfile.cmake")) return Language::cpp;
+    if (has("Package.swift")) return Language::swift;
+    if (has("pubspec.yaml")) return Language::dart;
+    if (has("build.sbt")) return Language::scala;
+    if (has("mix.exs")) return Language::elixir;
+    if (has("DESCRIPTION") && has("NAMESPACE")) return Language::r;
+    if (has(".busted") || has_file_ending(dir, {".rockspec"})) return Language::lua;
+    if (has("cpanfile") || has("Makefile.PL") || has("Build.PL") || has("dist.ini")) return Language::perl;
     return Language::other;
 }
 
 Follows follows(Language lang, const fs::path& dir) {
-    if (lang == Language::go || lang == Language::ruby)
+    if (lang == Language::dart && read_text(dir / "pubspec.yaml").find("flutter_test:") != std::string::npos)
+        return {false, true, "Flutter tests always see en_US"};
+    if (lang == Language::swift || lang == Language::dart)
+        if (ignores_language(lang))
+            return {false, true, std::string(language_name(lang)) + " does not take the language from the environment"};
+    if (ignores_language(lang))
         return {false, true, std::string(language_name(lang)) + " does not read the system language"};
     if (lang != Language::rust) return {};
 
@@ -385,13 +489,18 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
         env["LANG"] = name + ".UTF-8";
         env["LANGUAGE"] = std::nullopt;
         const auto& entry = locales.get(name);
+        if (!entry.available && (lang == Language::ruby || lang == Language::elixir)) {
+            // With a locale that is not there, they take text for ASCII or Latin-1. No country does that.
+            for (const char* v : {"LC_ALL", "LANG", "LANGUAGE"}) env.erase(v);
+            return env;
+        }
         if (!entry.locpath.empty()) env["LOCPATH"] = entry.locpath;
 #ifdef __APPLE__
         const bool follows_locale = false;  // Java asks macOS itself
 #else
         const bool follows_locale = entry.available;
 #endif
-        if ((lang == Language::java || lang == Language::kotlin) && !follows_locale) {
+        if (runs_on_jvm(lang) && !follows_locale) {
             // Java prints this variable every time, and a test of that output can fail over it.
             // So it is only for systems where LC_ALL does not reach Java.
             std::string options = env_or_empty("JAVA_TOOL_OPTIONS");
@@ -413,12 +522,13 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
     // These read the C library's locales. Ask the library itself: a PHP built with GNU
     // gettext says a missing locale was set.
     const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
+                           lang == Language::r || lang == Language::lua || lang == Language::perl ||
                            lang == Language::other;
     if (parts.language && c_library)
         if (const auto& entry = locales.get(c.posix_locale()); !entry.available) return entry.problem;
 
     std::vector<std::string> argv;
-    if (lang == Language::java || lang == Language::kotlin) {
+    if (runs_on_jvm(lang)) {
         fs::path source = scratch / "RsProbe.java";
         if (!fs::exists(source)) std::ofstream(source) << kJavaProbe;
         std::string home = env_or_empty("JAVA_HOME");
@@ -450,13 +560,33 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
         argv = {"php", "-r", kPhpProbe};
     } else if (lang == Language::ruby) {
         argv = {"ruby", "-e", kRubyProbe};
+    } else if (lang == Language::swift) {
+        const fs::path source = scratch / "probe.swift", built = scratch / "probe-swift";
+        if (!fs::exists(source)) {
+            std::ofstream(source) << kSwiftProbe;
+            run_process({"swiftc", source.string(), "-o", built.string()}, {}, std::chrono::seconds(180));
+        }
+        if (!fs::exists(built)) return "could not run a check with swiftc";
+        argv = {built.string()};
+    } else if (lang == Language::dart) {
+        const fs::path source = scratch / "probe.dart";
+        if (!fs::exists(source)) std::ofstream(source) << kDartProbe;
+        argv = {"dart", source.string()};
+    } else if (lang == Language::r) {
+        argv = {"Rscript", "-e", kRProbe};
+    } else if (lang == Language::elixir) {
+        argv = {"elixir", "-e", kElixirProbe};
+    } else if (lang == Language::lua) {
+        argv = {lua_program(command), "-e", kLuaProbe};
+    } else if (lang == Language::perl) {
+        argv = {"perl", "-e", kPerlProbe};
     } else {
         argv = {g_self, "--self-probe"};
     }
 
     auto seen = run_probe(argv, env);
     if (!seen) return "could not run a check with " + base_name(argv[0]);
-    if (lang == Language::go || lang == Language::ruby) parts.language = false;
+    if (ignores_language(lang)) parts.language = false;
     if (parts.language && (seen->language != c.language || seen->region != c.code)) {
         const std::string program = argv[0] == g_self ? "a C program" : base_name(argv[0]);
         if (seen->language == "english-only") return program + " was built without data for other languages";
@@ -504,6 +634,8 @@ std::string container_problem(const std::vector<std::string>& cmd) {
                 for (std::string_view n : {"docker", "docker-compose", "podman", "sail", "ddev", "lando"})
                     if (base_name(w) == n)
                         return "settings do not reach inside " + base_name(w) + ". Run rselsewhere in the container instead.";
+            if (first && base_name(w) == "xcodebuild")
+                return "xcodebuild does not hand these settings to the tests. Use swift test instead.";
             first = w == "&&" || w == "||" || w == "|" || w.back() == ';';
         }
     }
@@ -511,7 +643,7 @@ std::string container_problem(const std::vector<std::string>& cmd) {
 }
 
 std::string server_problem(const std::vector<std::string>& cmd) {
-    for (const char* tool : {"mvnd", "bazel", "bazelisk"})
+    for (const char* tool : {"mvnd", "bazel", "bazelisk", "mill"})
         if (has_token(cmd, {tool})) return std::string(tool) + " runs the tests in a server that all copies would share";
     return {};
 }
@@ -524,8 +656,36 @@ std::string caching_problem(const std::vector<std::string>& cmd) {
         return "Gradle skips tests it already ran. Add --rerun-tasks to your command.";
     if (has_token(cmd, {"go"}) && !has("-count"))
         return "Go reuses cached test results. Add -count=1 to your command.";
+    if (has_token(cmd, {"mix"}) && (has("--stale") || has("--failed")))
+        return "mix test --stale and --failed leave out tests depending on the last run. Run all of them.";
     return {};
 }
+
+std::string sbt_problem(const std::vector<std::string>& cmd, const fs::path& dir) {
+    if (!has_token(cmd, {"sbt", "sbtn"})) return {};
+    std::istringstream properties(read_text(dir / "project/build.properties"));
+    bool two = false;
+    for (std::string line; std::getline(properties, line);) {
+        std::erase_if(line, [](char c) { return c == ' ' || c == '\t'; });
+        two |= line.rfind("sbt.version=2", 0) == 0;
+    }
+    const bool client = has_token(cmd, {"sbtn", "--client", "-client", "--jvm-client"}) ||
+                        env_or_empty("SBT_NATIVE_CLIENT") == "true";
+    if (two && (client || !has_token(cmd, {"--server"})))
+        return "sbt 2 hands the tests to a server that keeps the settings of its first run. Use: sbt --server testFull";
+    if (client) return "sbt's client hands the tests to a server that keeps the settings of its first run. Use sbt without it.";
+    for (const auto& arg : cmd) {
+        std::istringstream words(arg);
+        for (std::string w; words >> w;) {
+            const std::string task = w.substr(w.find_last_of("/:") + 1);  // "core/test", "core/Test/test"
+            if (task == "testQuick") return "testQuick leaves out tests that passed before. Use test, or testFull in sbt 2.";
+            if (two && task == "test") return "sbt 2 reuses old test results. Use testFull instead of test.";
+        }
+    }
+    return {};
+}
+
+bool sbt_server_running(const fs::path& dir) { return fs::exists(dir / "project/target/active.json"); }
 
 void set_self_path(std::string path) { g_self = std::move(path); }
 

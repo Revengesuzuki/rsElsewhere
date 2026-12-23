@@ -38,14 +38,16 @@ Options:
   --countries A,B    country codes, with an optional language (CH:fr)
   --tier NAME        quick (12, default), standard (35) or world (250)
   --only CODE:PART   one country, only its "language" or its "zone"
-  --lang NAME        java, kotlin, js, python, cpp, csharp, go, rust, php, ruby
-                     or other; detected by default
+  --lang NAME        java, kotlin, scala, js, python, cpp, csharp, go, rust, php,
+                     ruby, swift, dart, r, elixir, lua, perl or other;
+                     detected by default
   --jobs N           try N countries at a time, each in its own copy of the project
   --junit PATH       also read JUnit XML or TRX from this file or folder
   --logs DIR         keep the full output of every run
   --json FILE        write the results as JSON; "-" prints them instead of the report
   --summary FILE     add a Markdown report to the end of this file
-  --sets-locale      C and C++: the tests call setlocale(LC_ALL, "") themselves
+  --sets-locale      C, C++ and Lua: the tests call setlocale(LC_ALL, "") or
+                     os.setlocale("") themselves
   --timeout SECONDS  per run; default is ten times the normal run
   --no-cause         skip the two extra runs that name the cause
   --list             print the countries and exit
@@ -132,7 +134,8 @@ Arguments parse(int argc, char** argv) {
         } else if (arg == "--lang") {
             std::string name = value(arg);
             a.options.language = parse_language(name);
-            if (!a.options.language) throw UsageError("--lang takes java, kotlin, js, python, cpp, csharp, go, rust, php, ruby or other");
+            if (!a.options.language) throw UsageError("--lang takes java, kotlin, scala, js, python, cpp, csharp, go, rust, php, ruby, "
+                                                          "swift, dart, r, elixir, lua, perl or other");
         } else if (arg == "--junit") {
             a.options.junit.push_back(fs::absolute(value(arg)));
         } else if (arg == "--logs") {
@@ -225,7 +228,8 @@ int doctor() {
     std::cout << "rselsewhere " << RSE_VERSION << "\n\n";
     const auto countries = countries_in(Tier::quick);
     for (Language lang : {Language::java, Language::javascript, Language::python, Language::cpp, Language::csharp, Language::go,
-                          Language::php, Language::ruby}) {
+                          Language::php, Language::ruby, Language::swift, Language::dart, Language::r, Language::elixir,
+                          Language::lua, Language::perl}) {
         std::vector<std::string> failed;
         std::string reason;
         for (const auto& c : countries) {
@@ -248,6 +252,7 @@ int doctor() {
         }
         std::cout << std::endl;
     }
+    std::cout << pad("Scala", 12) << "the same as Java\n";
     std::cout << pad("Rust", 12) << "depends on the crates in your Cargo.lock\n";
     return kSame;
 }
@@ -265,6 +270,7 @@ void write_json(const std::string& file, const std::string& text) {
 int check(const Options& options) {
     const Style style;
     if (std::string problem = caching_problem(options.command); !problem.empty()) throw UsageError(problem);
+    if (std::string problem = sbt_problem(options.command, fs::current_path()); !problem.empty()) throw UsageError(problem);
     if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
     const FolderLock lock(fs::current_path());
@@ -299,6 +305,9 @@ int check(const Options& options) {
     if (options.parts.language && checker.cpp_helper_missing() && !options.sets_locale)
         std::cout << style.dim("  These tests did not load rselsewhere.hpp, so only the time zone counts as checked.\n"
                                "  If they call setlocale(LC_ALL, \"\") themselves, add --sets-locale.") << "\n";
+    if (options.parts.language && checker.lua_unsure())
+        std::cout << style.dim("  Lua ignores the system language unless the tests call os.setlocale(\"\"), so only the time zone\n"
+                               "  counts as checked. If they do, add --sets-locale.") << "\n";
     if (checker.language() == Language::other)
         std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
 

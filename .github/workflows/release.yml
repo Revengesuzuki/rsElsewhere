@@ -1,0 +1,34 @@
+# Builds the download when a release is published and adds it to that release.
+name: Release
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  download:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write  # adds the files to the release
+      id-token: write  # signs the attestation
+      attestations: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: sh tools/package.sh
+      - run: test -f "dist/rselsewhere-${TAG#v}-linux-x86_64.tar.gz"  # the tag and CMakeLists.txt agree
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*.tar.gz
+      - run: gh attestation verify dist/*.tar.gz --repo "$GITHUB_REPOSITORY"  # as the README tells users to
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}

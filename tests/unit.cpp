@@ -202,6 +202,79 @@ static void more_consoles() {
     CHECK(!reused_results("> Task :compileTestJava UP-TO-DATE\n> Task :testClasses UP-TO-DATE\n> Task :test\n"));
 }
 
+// Also captured from the real tools.
+static void consoles_1_1() {
+    auto r = console("Test Case 'ReportTests.testClean' passed (0.001 seconds)\n"
+                     "/a/A.swift:3: error: ReportTests.testMinute : XCTAssertEqual failed: (\"30\") is not equal to (\"0\") - why\n"
+                     "Test Case 'ReportTests.testMinute' failed (0.002 seconds)\n"
+                     "Test Case 'ReportTests.testSkip' skipped (0.0 seconds)\n"
+                     "\t Executed 3 tests, with 1 test skipped and 1 failure (0 unexpected) in 0.003 (0.003) seconds\n"
+                     "\xE2\x9E\x9C Test off() skipped: \"later\"\n"
+                     "\xE2\x9C\x98 Test many(_:) recorded an issue with 1 argument s \xE2\x86\x92 0 at B.swift:6:50: Expectation failed: f(s) == 0\n"
+                     "\xE2\x9C\x98 Test \"a (b)\" recorded an issue at B.swift:5:40: Expectation failed: x == 0\n"
+                     "\xE2\x9C\x98 Test run with 4 tests in 1 suite failed after 0.002 seconds with 2 issues.\n");
+    CHECK(r.failures.size() == 3 && r.ran == 5);
+    CHECK(r.failures["ReportTests.testMinute"] == "XCTAssertEqual failed: (\"30\") is not equal to (\"0\") - why");
+    CHECK(r.failures.count("B.swift: many(_:) with s → 0") && r.failures["B.swift: \"a (b)\""] == "Expectation failed: x == 0");
+    r = console("[1/2] Testing Rep.ReportTests/testClean\n[2/2] Testing Rep.ReportTests/testMinute\n");
+    CHECK(r.named && r.failures.empty() && r.ran == 2);
+
+    r = console("+0 -1: test/a_test.dart: epoch minute [E]\n  Expected: <0>\n    Actual: <30>\n  \n+2 ~1 -1: Some tests failed.\n\n"
+                "Failing tests:\n  test/a_test.dart: epoch minute\n");
+    CHECK(r.failures.size() == 1 && r.failures["test/a_test.dart: epoch minute"] == "Expected: <0> Actual: <30>" && r.ran == 3);
+    r = console("00:00 +0: a\r00:01 +0 -1: a [E]\n  Expected: x\n00:01 +1 -1: Some tests failed.\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("a") && r.ran == 2);
+    CHECK(console("+3 ~1: 1 skipped test.\n+3 ~1: All other tests passed!\n").ran == 3);
+    r = console("::group::❌ test/a_test.dart: epoch minute (failed)\nExpected: <0>\n  Actual: <30>\n\n::endgroup::\n"
+                "::error::2 tests passed, 1 failed, 1 skipped.\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("test/a_test.dart: epoch minute") && r.ran == 3);
+
+    const char* r_lang = "\xE2\x9C\x96 | 4    1   2 | a\n── Failure ('test-a.R:2:92'): epoch minute ─────\nx (`actual`) not equal to y.\n\n"
+                         "`actual`:   \"30\"\n── 2. Error ('test-a.R:7:20'): err ──\nError in f(): boom\n\n[ FAIL 2 | WARN 0 | SKIP 1 | PASS 2 ]\n"
+                         "Error: Test failures\n[ FAIL 2 | WARN 0 | SKIP 1 | PASS 2 ]\n";
+    r = console(r_lang);
+    CHECK(r.failures.size() == 2 && r.failures["test-a.R: err"] == "Error in f(): boom" && r.ran == -1 && r.skipped == 1);
+    CHECK(r.failures["test-a.R: epoch minute"] == "x (`actual`) not equal to y. `actual`: \"30\"");
+    Baseline base;
+    base.named = true;
+    base.skipped = 1;
+    CHECK(missing_tests(base, r).empty());
+    r.skipped = 3;
+    CHECK(missing_tests(base, r) == "2 tests were skipped only here");
+
+    const std::string failures = "  1) test epoch minute (RepTest)\n     test/a_test.exs:3\n     Assertion with == failed\n     left:  30\n\n"
+                                 "  2) Other: failure on setup_all callback, all tests have been invalidated\n     ** (RuntimeError) x\n\n";
+    r = console((failures + "2 doctests, 4 tests, 1 failure, 1 excluded, 1 skipped, 1 invalid\n").c_str());
+    CHECK(r.failures.size() == 2 && r.failures["RepTest test epoch minute"] == "Assertion with == failed left: 30" && r.ran == 3);
+    r = console((failures + "Result: 1/3 passed, 1 skipped\nFailed: 2 tests\n").c_str());
+    CHECK(r.failures.size() == 2 && r.failures.count("Other setup_all") && r.ran == 3);
+    CHECK(console("Result: 455 passed (70 tests, 385 properties), 2 excluded\n").ran == 455);
+
+    r = console("1 success / 1 failure / 1 error / 1 pending : 0,003 seconds\n\nPending → spec/a.lua @ 7\nreport later\n\n"
+                "Failure → spec/a.lua @ 3\nreport price\nspec/a.lua:3: Expected objects to be equal.\n\nError -> spec/a.lua @ 5\nreport errs\nboom\n");
+    CHECK(r.failures.size() == 2 && r.failures["spec/a.lua: report errs"] == "boom" && r.ran == 3);
+    r = console("Tests with errors:\n------------------\n1) T.testErr\nu.lua:7: boom\nstack traceback:\n\tu.lua:7: in x\n\nFailed tests:\n"
+                "-------------\n1) T.testPrice\nu.lua:5: expected: \"1.5\"\nactual: \"1,5\"\nstack traceback:\n\n"
+                "Ran 4 tests in 0,001 seconds, 2 successes, 1 failure, 1 error, 1 skipped\n");
+    CHECK(r.failures.size() == 2 && r.failures["T.testPrice"] == "u.lua:5: expected: \"1.5\" actual: \"1,5\"" && r.ran == 4);
+    r = console("1..3\nok     1\tT.testClean\nnot ok 2\tT.testPrice\nok 3\t# SKIP no\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("T.testPrice") && r.ran == 2);
+    CHECK(!console("not ok 2 of them\n").named);
+
+    const std::string perl = "\n#   Failed test 'month name'\n#   at t/a.t line 3.\n#          got: 'Ocak'\n#     expected: 'January'\n\n"
+                             "#   Failed test at t/a.t line 6.\n#          got: '30'\n    #   Failed test 'deep'\n    #   at t/a.t line 7.\n"
+                             "    # Looks like you failed 1 test of 2.\n\n#   Failed test 'inner'\n#   at t/a.t line 7.\n";
+    const std::string end = "t/a.t (Wstat: 768 (exited 3) Tests: 7 Failed: 3)\nt/d.t (Wstat: 512 (exited 2) Tests: 1 Failed: 0)\nFiles=2, Tests=8,  0 wallclock secs\n";
+    r = console((perl + end).c_str());
+    CHECK(r.failures.size() == 4 && r.failures["t/a.t: month name"] == "got: 'Ocak' expected: 'January'" && r.ran == 8);
+    CHECK(r.failures.count("t/a.t: line 6") && r.failures.count("t/a.t: deep") && r.failures.count("t/d.t"));
+    r = console((perl + "not ok 1 - month name\nnot ok 2 - inner\nok 3 # skip no\n" + end).c_str());
+    CHECK(r.failures.size() == 4 && !r.failures.count("inner") && r.ran == 7);
+
+    CHECK(reused_results("[info] passed: total 2, failed 0, errors 0, passed 2, cached 2\n"));
+    CHECK(!reused_results("[info] passed: total 2, failed 0, errors 0, passed 2, cached 0\n"));
+}
+
 static void text() {
     CHECK(one_line("a\n\tb\x1b[31mc\x07") == "a bc");
     CHECK(one_line("١٢٣٤", 3) == "١...");
@@ -234,7 +307,14 @@ static void languages() {
     CHECK(detect({"cargo", "test"}) == Language::rust);
     CHECK(detect({"vendor/bin/phpunit"}) == Language::php);
     CHECK(detect({"bundle", "exec", "rspec"}) == Language::ruby);
+    CHECK(detect({"swift", "test"}) == Language::swift && detect({"flutter", "test"}) == Language::dart);
+    CHECK(detect({"sbt", "test"}) == Language::scala && detect({"R", "CMD", "check", "x"}) == Language::r);
+    CHECK(detect({"mix", "test"}) == Language::elixir && detect({"lua5.4", "t.lua"}) == Language::lua);
+    CHECK(detect({"prove", "-l"}) == Language::perl && detect({"pytest", "tests/perl"}) == Language::python);
     CHECK(detect({"make", "check"}) == Language::other);
+    CHECK(!follows(Language::swift, "/nonexistent").language && !follows(Language::elixir, "/nonexistent").language);
+    CHECK(!container_problem({"xcodebuild", "test"}).empty() && !caching_problem({"mix", "test", "--stale"}).empty());
+    CHECK(sbt_problem({"sbt", "test"}, "/nonexistent").empty() && !sbt_problem({"sbtn", "test"}, "/nonexistent").empty());
     CHECK(!container_problem({"docker", "compose", "run", "app"}).empty());
     CHECK(!container_problem({"sh", "-c", "cd app && podman run x"}).empty());
     CHECK(container_problem({"pytest", "tests/docker", "docker"}).empty());
@@ -321,6 +401,7 @@ int main() {
     consoles();
     reports();
     more_consoles();
+    consoles_1_1();
     counts();
     long_names();
     json();

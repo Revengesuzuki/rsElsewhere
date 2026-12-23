@@ -21,7 +21,7 @@
 | `usable` | true or false | Whether there was something to compare with |
 | `problem` | string or null | Why not |
 | `test_names` | true or false | False when only exit codes were compared |
-| `tests_run` | number or null | Null when the output did not say |
+| `tests_run` | number or null | Null when the output did not say, as with testthat, which counts expectations |
 | `already_failing` | list of strings | Tests that failed in both runs, left out everywhere |
 | `flaky` | list of strings | Tests that failed in one of the two, left out everywhere |
 | `milliseconds` | number | Time of the first run |

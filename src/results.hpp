@@ -13,6 +13,8 @@ struct TestResults {
     std::map<std::string, std::string> failures;  // full test name -> one line of detail
     long ran = -1;                                // tests that really ran, -1 when the report does not say
 
+    long skipped = -1;                            // for tools that count checks instead of tests
+
     void add_ran(long n) { ran = (ran < 0 ? 0 : ran) + (n > 0 ? n : 0); }
 };
 
@@ -30,11 +32,12 @@ bool parse_junit(std::string_view xml, TestResults& into);
 // The report dotnet test writes with its trx logger. Same rules.
 bool parse_trx(std::string_view xml, TestResults& into);
 
-// True when Go or Gradle printed an old result instead of running the tests.
+// True when Go, Gradle or sbt printed an old result instead of running the tests.
 bool reused_results(std::string_view output);
 
 // Jest, Vitest, node:test, TAP, CTest, GoogleTest, unittest, go test, cargo test,
-// PHPUnit, Pest, minitest, test-unit and RSpec.
+// PHPUnit, Pest, minitest, test-unit, RSpec, XCTest, Swift Testing, dart test,
+// testthat, ExUnit, busted, LuaUnit and prove.
 void parse_console(std::string_view output, TestResults& into);
 
 // Report files under root that the test tool wrote after `since`, plus `extra`.
