@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(fixture CXX)
+enable_testing()
+add_executable(report report.cpp)
+add_test(NAME next_year COMMAND report next_year)
+add_test(NAME tomorrow COMMAND report tomorrow)
+add_test(NAME start_of_today COMMAND report start_of_today)
+add_test(NAME clean COMMAND report clean)

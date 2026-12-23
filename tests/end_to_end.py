@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Runs the real program on small projects with known bugs."""
+import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -61,6 +63,28 @@ def copied(name):
     return parent, pathlib.Path(parent.name) / name
 
 
+def dates(cwd, *cmd, clean=None, names=("next.?year", "tomorrow", "start.?of.?today"), lang=()):
+    """Every planted bug shows up on its own day and nowhere else."""
+    today = datetime.date.today()
+    if (today.month, today.day) in ((2, 29), (12, 31)):
+        print("the planted bugs are real today, skipping")
+        sys.exit(77)
+    days = "leap day", "year end", "no midnight"
+    wanted = ["--dates", ",".join(d.replace(" ", "-") for d in days), *lang, "--"]
+    if sys.platform != "linux" and which != "dates-go":
+        out = run(cwd, *wanted, *cmd, code=3)
+        assert out.count("NOT APPLIED") == 3 and "failed" not in out
+        return
+    out = run(cwd, *wanted, *cmd, code=1)
+    for day in days:
+        for other, name in zip(days, names):
+            assert bool(re.search(name, block(out, day), re.I)) == (day == other), f"{name} on the {day}"
+    assert "cause: this date" in block(out, "leap day") and "lean" not in out
+    run(cwd, "--dates", "2028-02-15", *lang, "--", *cmd, code=0)
+    if clean:
+        run(cwd, "--dates", "all", *lang, "--", *clean, code=0)
+
+
 if which == "python":
     out = run(fixtures / "python", "--countries", "US,TR,NP", "--", sys.executable, "test_report.py", code=1)
     assert "test_price" in block(out, "Türkiye") and "cause: language" in block(out, "Türkiye")
@@ -81,6 +105,13 @@ if which == "python":
         r = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
         assert r["schema_version"] == 1 and r["exit_code"] == 3 and r["home"]["tests_run"] == 2
         assert r["countries"][0]["result"] == "incomplete" and r["countries"][0]["tests_run"] == 1
+        # It fails everywhere, under another name each time.
+        (pathlib.Path(tmp) / "n.py").write_text(
+            "import random, unittest\n"
+            "class T(unittest.TestCase): pass\n"
+            "setattr(T, f'test_{random.randrange(10**9)}', lambda self: self.fail())\n"
+            "unittest.main()\n")
+        run(tmp, "--only", "NP:zone", "--", sys.executable, "n.py", code=0)
         # "-" leaves nothing but JSON on stdout.
         json.loads(subprocess.run([exe, *cmd, "-", "--", sys.executable, "t.py"], cwd=tmp, env=env,
                                   stdout=subprocess.PIPE).stdout)
@@ -265,8 +296,114 @@ elif which == "perl":
         assert "t/report.t: epoch minute" in nepal(fixtures / "perl", out, "prove", "t", *verbose)
         assert "passed" in block(out, "United States") and "clean" not in out
     run(fixtures / "perl", "--", "prove", "t/clean.t", code=3 if mac else 0)
+elif which == "dates":
+    # What one test does on another date, whatever the language.
+    with tempfile.TemporaryDirectory() as tmp:
+        code = (
+            "import datetime, os, tempfile, threading, time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_expired(self): self.assertLess(datetime.date.today().year, 2030)\n"
+            "    def test_zone(self): self.assertEqual(time.timezone, 0)\n"
+            "    def test_new_file(self):\n"
+            "        with tempfile.NamedTemporaryFile() as f: self.assertLess(abs(time.time() - os.stat(f.name).st_mtime), 5)\n"
+            "    def test_file_time(self):\n"
+            "        with tempfile.NamedTemporaryFile() as f:\n"
+            "            os.utime(f.name, (1e9, 1e9)); self.assertEqual(os.stat(f.name).st_mtime, 1e9)\n"
+            "    def test_wait(self):\n"
+            "        start = time.monotonic(); threading.Event().wait(0.2)\n"
+            "        self.assertTrue(0.19 < time.monotonic() - start < 5)\n"
+            "unittest.main()\n")
+        (pathlib.Path(tmp) / "t.py").write_text(code)
+        cmd = ["--", sys.executable, "t.py"]
+        if sys.platform != "linux":
+            assert "NOT APPLIED" in run(tmp, "--dates", "all", *cmd, code=3)
+            sys.exit(0)
+        out = run(tmp, "--dates", "2030-06-15,2029-06-15@Asia/Tokyo", "--json", "r.json", *cmd, code=1)
+        assert "cause: any other date, such as 2030-06-01" in out and "cause: time zone" in out
+        found = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
+        assert found["dates_summary"]["differs"] == 2 and found["countries"] == [] and [d["date"] for d in found["dates"]] == ["2030-06-15", "2029-06-15"]
+        assert [[x["cause"] for x in d["differences"]] for d in found["dates"]] == [["any_date"], ["time_zone"]]
+        # Countries and dates in one go.
+        out = run(tmp, "--only", "NP:zone", "--dates", "2027-06-15", *cmd, code=1)
+        assert "test_zone" in block(out, "Nepal") and "passed" in block(out, "2027-06-15")
+        # No test program saw the date, so this is not a pass.
+        for lang in "python", "java", "cpp", "rust":
+            assert "NOT APPLIED" in run(tmp, "--dates", "leap-day", "--lang", lang, "--", "/bin/true", code=3)
+    for wrong in "2027-02-29", "2027-13-01", "1960-01-01", "someday", "2027-01-01@No/Where", "2027-01-01@../x", "":
+        run(fixtures, "--dates", wrong, "--", "true", code=2)
+elif which == "dates-python":
+    f = fixtures / "dates/python"
+    dates(f, sys.executable, "test_dates.py", clean=[sys.executable, "test_dates.py", "Dates.test_clean"])
+elif which == "dates-javascript":
+    need("node")
+    dates(fixtures / "dates/javascript", "node", "--test", clean=["node", "--test", "--test-name-pattern=clean"])
+elif which == "dates-php":
+    need("php")
+    dates(fixtures / "dates/php", "php", "dates.php", clean=["php", "dates.php", "clean"])
+elif which == "dates-ruby":
+    need("ruby")
+    dates(fixtures / "dates/ruby", "ruby", "test_dates.rb", clean=["ruby", "test_dates.rb", "-n", "test_clean"])
+elif which == "dates-perl":
+    need("prove")
+    dates(fixtures / "dates/perl", "prove", "t", clean=["prove", "t/clean.t"])
+elif which == "dates-lua":
+    lua = next((n for n in ("lua", "lua5.4", "luajit") if shutil.which(n)), "lua")
+    need(lua)
+    dates(fixtures / "dates/lua", lua, "dates.lua", clean=[lua, "dates.lua", "clean"])
+elif which == "dates-r":
+    need("Rscript")
+    dates(fixtures / "dates/r", "Rscript", "dates.R", clean=["Rscript", "dates.R", "clean"])
+elif which == "dates-java":
+    need("javac")
+    dates(fixtures / "dates/java", "java", "Report.java")
+elif which == "dates-kotlin":
+    need("kotlinc")
+    keep, cwd = copied("dates/kotlin")
+    subprocess.run(["kotlinc", "Report.kt", "-include-runtime", "-d", "report.jar"], cwd=cwd, check=True)
+    cmd = ["java", "-jar", "report.jar"]
+    dates(cwd, *cmd, clean=[*cmd, "clean"], lang=["--lang", "kotlin"])
+elif which == "dates-scala":
+    need("sbt")
+    keep, cwd = copied("dates/scala")
+    dates(cwd, "sbt", "test")
+elif which == "dates-csharp":
+    need("dotnet")
+    keep, cwd = copied("dates/csharp")
+    dates(cwd, "dotnet", "test", clean=["dotnet", "test", "--no-build", "--filter", "Clean"])
+elif which == "dates-go":
+    need("go")
+    keep, cwd = copied("dates/go")
+    cmd = ["go", "test", "-count=1"]
+    dates(cwd, *cmd, clean=[*cmd, "-run", "Clean"])
+elif which == "dates-rust":
+    need("cargo")
+    keep, cwd = copied("dates/rust")
+    dates(cwd, "cargo", "test", clean=["cargo", "test", "clean"])
+elif which == "dates-cpp":
+    with tempfile.TemporaryDirectory() as build:
+        subprocess.run(["cmake", "-S", fixtures / "dates/cpp", "-B", build], check=True, capture_output=True)
+        subprocess.run(["cmake", "--build", build], check=True, capture_output=True)
+        dates(build, "ctest", clean=["ctest", "-R", "clean"])
+    if sys.platform == "linux":
+        with tempfile.TemporaryDirectory() as build:
+            subprocess.run(["c++", "-static", fixtures / "dates/cpp/report.cpp", "-o", build + "/report"], check=True)
+            out = run(build, "--dates", "leap-day", "--lang", "cpp", "--", "./report", "clean", code=3)
+            assert "NOT APPLIED" in block(out, "leap day")
+elif which == "dates-swift":
+    need("swift")
+    keep, cwd = copied("dates/swift")
+    dates(cwd, "swift", "test", clean=["swift", "test", "--filter", "clean"])
+elif which == "dates-dart":
+    need("dart")
+    keep, cwd = copied("dates/dart")
+    subprocess.run(["dart", "pub", "get"], cwd=cwd, check=True, stdout=subprocess.DEVNULL)
+    dates(cwd, "dart", "test", clean=["dart", "test", "-n", "clean"])
+elif which == "dates-elixir":
+    need("mix")
+    keep, cwd = copied("dates/elixir")
+    dates(cwd, "mix", "test", clean=["mix", "test", "--only", "clean"])
 elif which == "stable":
-    # What 1.0 promised to keep until 2.0. Add to these lists, never take away.
+    # What 1.0 and 2.0 promised to keep until 3.0. Add to these lists, never take away.
     with tempfile.TemporaryDirectory() as tmp:
         (pathlib.Path(tmp) / "t.py").write_text(
             "import time, unittest\n"
@@ -286,6 +423,11 @@ elif which == "stable":
         assert country["result"] == "differs" and country["checked"] == ["time_zone"]
         assert country["differences"][0].keys() >= {"test", "cause", "detail"}
         assert r["summary"].keys() == {"same", "differs", "incomplete", "not_applied"}
+        assert r["dates"] == []
+        run(tmp, "--dates", "leap-day,2027-06-15@Asia/Tokyo", "--json", "r.json", *cmd, code=1 if not mac else 3)
+        found = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))["dates"]
+        assert found[0].keys() >= {"name", "date", "time_zone", "result", "reason", "tests_run", "differences"}
+        assert [d["name"] for d in found] == ["leap-day", None] and found[1]["time_zone"] == "Asia/Tokyo"
         assert "Nepal" in (pathlib.Path(tmp) / "s.md").read_text(encoding="utf-8")
     for tier, size in ("quick", 12), ("standard", 35), ("world", 250):
         assert run(fixtures, "--tier", tier, "--list", code=0).count("\n") == size
@@ -294,7 +436,7 @@ elif which == "stable":
     for flag in "--version", "--help":
         run(fixtures, flag, code=0)
     action = (fixtures.parent.parent / "action.yml").read_text()
-    for name in "command", "countries", "jobs", "options", "working-directory":
+    for name in "command", "countries", "dates", "jobs", "options", "working-directory":
         assert f"\n  {name}:\n" in action
     helper = (fixtures.parent.parent / "cpp/rselsewhere.cmake").read_text()
     assert "function(rselsewhere_test" in helper and "STREAMS" in helper

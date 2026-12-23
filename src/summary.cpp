@@ -63,7 +63,7 @@ std::string markdown_report(Language language, const Baseline& base,
     }
     const std::string of = " of " + std::to_string(countries.size());
     std::string out = "### rsElsewhere: ";
-    if (differs) out += std::to_string(differs) + of + " countries differ";
+    if (differs) out += std::to_string(differs) + of + " differ";
     if (differs && unclear) out += ", ";
     if (unclear) out += std::to_string(unclear) + of + " not fully checked";
     if (countries.empty()) out += "nothing could be checked";
@@ -73,8 +73,8 @@ std::string markdown_report(Language language, const Baseline& base,
         out += std::to_string(base.failures.size()) + " tests already fail at home and are left out.\n\n";
     if (!base.flaky.empty()) out += std::to_string(base.flaky.size()) + " flaky tests are left out.\n\n";
     if (!base.named) out += "No test names were found in the output, so only exit codes are compared.\n\n";
-    if (countries.empty()) return out + "**NOT APPLIED** to any country.\n";
-    out += "| Country | Result |\n|---|---|\n";
+    if (countries.empty()) return out + "**NOT APPLIED** anywhere.\n";
+    out += "| | Result |\n|---|---|\n";
     for (const auto& r : countries) out += "| " + markdown_text(r.country.name) + " | " + result(r, language) + " |\n";
     for (const auto& r : countries) {
         if (r.outcome != Outcome::differs) continue;

@@ -4,7 +4,10 @@ add_test(NAME unit COMMAND unit)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 foreach(case usage stable jobs python javascript java cpp csharp kotlin go rust php ruby
-             swift dart scala r elixir lua perl)
+             swift dart scala r elixir lua perl
+             dates dates-python dates-javascript dates-java dates-cpp dates-csharp dates-kotlin dates-go
+             dates-rust dates-php dates-ruby dates-swift dates-dart dates-scala dates-r dates-elixir
+             dates-lua dates-perl)
   add_test(NAME ${case}
            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/end_to_end.py $<TARGET_FILE:rselsewhere> ${case})
   set_tests_properties(${case} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
