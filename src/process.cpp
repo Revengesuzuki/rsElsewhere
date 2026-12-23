@@ -5,14 +5,22 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <poll.h>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <system_error>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
 #ifdef __linux__
 #include <sched.h>
 #include <sys/mount.h>
@@ -22,6 +30,68 @@ extern char** environ;
 
 namespace rse {
 namespace {
+
+// A process, and when it started, because numbers are used again.
+struct Process {
+    pid_t pid, parent;
+    long long started;
+};
+
+std::vector<Process> all_processes() {
+    std::vector<Process> out;
+#ifdef __APPLE__
+    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL};
+    size_t size = 0;
+    if (sysctl(query, 3, nullptr, &size, nullptr, 0) != 0) return out;
+    std::vector<kinfo_proc> list(size / sizeof(kinfo_proc) + 64);
+    size = list.size() * sizeof(kinfo_proc);
+    if (sysctl(query, 3, list.data(), &size, nullptr, 0) != 0) return out;
+    list.resize(size / sizeof(kinfo_proc));
+    for (const auto& p : list)
+        out.push_back({p.kp_proc.p_pid, p.kp_eproc.e_ppid,
+                       static_cast<long long>(p.kp_proc.p_starttime.tv_sec) * 1000000 + p.kp_proc.p_starttime.tv_usec});
+#else
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
+        const pid_t pid = std::atoi(it->path().filename().c_str());
+        if (pid <= 0) continue;
+        std::string stat;
+        std::getline(std::ifstream(it->path() / "stat"), stat);
+        const size_t name_end = stat.rfind(')');  // the name can have spaces and brackets
+        if (name_end == std::string::npos) continue;
+        std::istringstream fields(stat.substr(name_end + 1));
+        std::string state, skipped;
+        Process p{pid, 0, 0};
+        fields >> state >> p.parent;
+        for (int i = 5; i < 22; ++i) fields >> skipped;
+        if (fields >> p.started) out.push_back(p);
+    }
+#endif
+    return out;
+}
+
+// Adds what `root` has started, and what that has started in turn.
+void add_descendants(pid_t root, std::map<pid_t, long long>& into) {
+    std::multimap<pid_t, Process> children;
+    for (const Process& p : all_processes()) children.emplace(p.parent, p);
+    std::vector<pid_t> todo{root};
+    for (const auto& [pid, started] : into) todo.push_back(pid);
+    std::set<pid_t> seen;
+    while (!todo.empty()) {
+        const pid_t parent = todo.back();
+        todo.pop_back();
+        if (!seen.insert(parent).second) continue;
+        for (auto [it, end] = children.equal_range(parent); it != end; ++it) {
+            into.emplace(it->second.pid, it->second.started);
+            todo.push_back(it->second.pid);
+        }
+    }
+}
+
+void signal_those(const std::map<pid_t, long long>& which, int signal) {
+    for (const Process& p : all_processes())
+        if (const auto it = which.find(p.pid); it != which.end() && it->second == p.started) kill(p.pid, signal);
+}
 
 volatile std::sig_atomic_t g_stop = 0;
 void on_signal(int) { g_stop = 1; }
@@ -208,6 +278,7 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
     bool exited = false, eof = false;
     int signals = 0;
     clock::time_point next_signal{};
+    std::map<pid_t, long long> started;  // by the command, some of it perhaps in a session of its own
     while (true) {
         if (!exited) {
             pid_t w = waitpid(pid, &status, WNOHANG);
@@ -230,12 +301,14 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
             next_signal = now;
         }
         if (!exited && (result.interrupted || result.timed_out) && now >= next_signal) {
+            add_descendants(pid, started);
             // Swift runs the tests in a group of their own and only passes on an interrupt.
             kill(-pid, signals == 0 ? SIGINT : signals == 1 ? SIGTERM : SIGKILL);
             next_signal = now + std::chrono::seconds(signals++ == 0 ? 2 : 5);
         }
     }
     close(out[0]);
+    if (!started.empty()) signal_those(started, SIGKILL);
     // It would go on writing to the copy that the next country gets.
     if (place) kill(-pid, SIGKILL);
 

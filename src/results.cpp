@@ -584,7 +584,10 @@ void parse_r(const std::vector<std::string_view>& lines, TestResults& into) {
     static const std::regex runit_summary(R"(^.* - \d+ test functions?, (\d+) errors?, (\d+) failures?$)");
     static const std::regex check_failed(R"(^\* checking (.+) \.\.\. ERROR$)");
     static const std::regex check_file(R"(^Running the tests in ‘(.+)’ failed\.?$)");
+    static const std::regex check_output(R"(^Output of ‘(.+)’:$)");  // from collect_results()
     std::vector<std::string> checks;  // what R CMD check itself says
+    std::string file;                 // whose output this is
+    std::set<std::string> explained;  // files with a failure that has a name
     std::string last;
     std::smatch m;
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -606,7 +609,10 @@ void parse_r(const std::vector<std::string_view>& lines, TestResults& into) {
         } else if (std::regex_match(line, m, tinytest)) {
             into.named = true;
             into.add_failed(1);
-            into.failures.emplace(full_name(m[1].str() + " line " + m[2].str()), paragraph(lines, i + 1));
+            explained.insert(file);
+            into.failures.emplace(full_name(m[1].str() + " line " + m[2].str()), message_after(lines, i + 1, [](std::string_view l) {
+                return l.empty() || starts(l, "----- FAILED[") || (l.find(" out of ") != l.npos && l.find(" tests failed") != l.npos);
+            }));
         } else if (std::regex_match(line, tinytest_summary)) {
             into.named = true;
         } else if (std::regex_match(line, m, runit)) {
@@ -614,11 +620,13 @@ void parse_r(const std::vector<std::string_view>& lines, TestResults& into) {
         } else if (std::regex_match(line, m, runit_summary)) {
             into.named = true;
         } else if (std::regex_match(line, m, check_failed) || std::regex_match(line, m, check_file)) {
-            checks.push_back(m[1].str());
+            checks.push_back(file = m[1].str());
+        } else if (std::regex_match(line, m, check_output)) {
+            file = m[1].str();
         }
     }
     for (const auto& what : checks)
-        if (what != "tests" && (into.failures.empty() || what.find("testthat") == std::string::npos))
+        if (what != "tests" && !explained.count(what) && (into.failures.empty() || what.find("testthat") == std::string::npos))
             into.failures.emplace(full_name("R CMD check: " + what), "");
 }
 
@@ -702,13 +710,14 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
     static const std::regex failed(R"(^( *)#\s+Failed test (?:'(.*)'|at (.+) line (\d+)\.)$)");
     static const std::regex begun(R"(^ *#\s+Failed test '.*$)");
     static const std::regex place(R"(^ *#\s+at (.+) line \d+\.$)");
-    static const std::regex file(R"(^(\S+)\s+\(Wstat: (\d+).*\bTests: \d+ Failed: (\d+)\)$)");
+    static const std::regex file(R"(^(\S.*?)\s+\(Wstat: (\d+).*\bTests: (\d+) Failed: (\d+)\)$)");
     static const std::regex numbers(R"(^  Failed tests?:\s+(.+)$)");
     static const std::regex summary(R"(^Files=\d+, Tests=(\d+), .*$)");
     static const std::regex skipped(R"(^ok \d+ .*# skip.*$)", std::regex::icase);
     struct File {
-        std::string name, numbers;
+        std::string name, status, tests, numbers;
         long failed = 0;
+        bool parse_errors = false;
     };
     std::vector<File> files;
     std::map<std::string, size_t> depth;  // per file, because prove -j mixes them
@@ -746,12 +755,13 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
             }
             into.failures.emplace(full_name(where + ": " + name), one_line(detail));
         } else if (std::regex_match(line, m, file)) {
-            files.push_back({m[1].str(), "", std::stol(m[3].str())});
-            total += std::max(files.back().failed, 1L);
-            if (files.back().failed == 0)  // died, or ran another number of tests than it planned
-                into.failures.emplace(full_name(m[1].str()), m[2] == "0" ? "bad plan" : "died with wait status " + m[2].str());
+            files.push_back({m[1].str(), m[2].str(), m[3].str(), "", std::stol(m[4].str())});
+            total += files.back().failed;
         } else if (!files.empty() && std::regex_match(line, m, numbers)) {
             files.back().numbers = m[1].str();
+            into.numbers[files.back().name + " " + files.back().tests].insert(m[1].str());
+        } else if (!files.empty() && starts(line, "  Parse errors: ")) {
+            files.back().parse_errors = true;
         } else if (std::regex_match(line, skipped)) {
             ++not_run;
         } else if (std::regex_match(line, m, summary)) {
@@ -760,26 +770,35 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
             not_run = 0;
         }
     }
-    if (into.named) into.add_failed(total);
+    long broken = 0;
     // Some failures print nothing, and with -m nobody does. Then the report at the end has their numbers.
     for (const auto& f : files) {
+        // A file can die or miss its plan besides the tests that failed. After failures alone the exit
+        // status is their number. A file with neither is listed for a TODO test that passed.
+        const bool died = f.failed == 0 ? f.status != "0" : f.status == "65280" && f.failed < 255;
+        if (died || f.parse_errors) {
+            ++broken;
+            into.failures.emplace(full_name(f.name), f.status == "0" ? "bad plan" : "died with wait status " + f.status);
+        }
         if (f.failed == 0 || named >= total) continue;
         const auto known = into.failures.lower_bound(f.name + ": ");
         if (known == into.failures.end() || !starts(known->first, f.name + ": "))
             into.failures.emplace(full_name(f.name + ": test " + f.numbers), "");
     }
+    if (into.named) into.add_failed(total + broken);
 }
 
 // The names come from the XML that sbt writes. Without it, this at least tells whether anything ran.
 void parse_sbt(const std::vector<std::string_view>& lines, TestResults& into) {
-    static const std::regex total(R"(^\[(?:info|error)\] (?:Passed|Failed): Total (\d+), Failed (\d+), Errors (\d+), .*$)");
+    static const std::regex total(R"(^\[(?:info|error)\] (?:Passed|Failed|Error): Total \d+, Failed (\d+), Errors (\d+), Passed (\d+).*$)");
     std::smatch m;
     for (auto l : lines) {
         const std::string line(trim(l));
         if (line.size() > 2000 || !std::regex_match(line, m, total)) continue;
         into.named = true;
-        into.add_ran(std::stol(m[1].str()));
-        into.add_failed(std::stol(m[2].str()) + std::stol(m[3].str()));
+        const long bad = std::stol(m[1].str()) + std::stol(m[2].str());
+        into.add_ran(bad + std::stol(m[3].str()));  // the total can have skipped ones in it
+        into.add_failed(bad);
     }
 }
 
@@ -852,7 +871,9 @@ bool parse_junit(std::string_view xml, TestResults& into) {
             if (in_case) {
                 std::string cls = attribute(tag->attributes, "classname");
                 std::string name = attribute(tag->attributes, "name");
-                if (name.find("sbt.testing.SuiteSelector") != std::string::npos) name = "(the suite itself)";
+                // sbt writes these for a suite that broke outside its tests.
+                if (name.find("sbt.testing.SuiteSelector") != std::string::npos || (name.empty() && !cls.empty()))
+                    name = "(the suite itself)", --ran;
                 test = full_name(cls.empty() ? name : cls + "." + name);
             }
         } else if (in_case && !tag->closing && tag->name == "skipped") {
@@ -1040,6 +1061,7 @@ void parse_console(std::string_view raw, TestResults& into) {
         if (parse == parse_perl && !found.failures.empty())
             for (const auto& name : tap_names) into.failures.erase(name);  // prove -v, now known with their files
         into.failures.merge(found.failures);
+        into.numbers.merge(found.numbers);
         if (found.skipped >= 0) into.skipped = found.skipped;
         if (found.ran >= 0) into.add_ran(found.ran);
         if (found.failed >= 0) into.add_failed(found.failed);
@@ -1068,13 +1090,20 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
                    name == "TestResults") {
             read_reports(it->path(), since, results);
             it.disable_recursion_pending();
+        } else if (it->path().extension() == ".dest") {  // Mill
+            std::string xml;
+            const fs::path report = it->path() / "test-report.xml";
+            if (auto written = fs::last_write_time(report, entry_error); !entry_error && written >= since && read_file(report, xml))
+                parse_report(xml, results);
+            it.disable_recursion_pending();
         } else if (it->path().extension() == ".Rcheck") {
             // R CMD check itself only prints the last 13 lines, and nothing when all is well.
             for (fs::directory_iterator file(it->path() / "tests", ec), last; !ec && file != last; file.increment(ec)) {
                 std::string text;
-                if (file->path().filename().string().find(".Rout") != std::string::npos &&
+                const std::string base = file->path().filename().string();
+                if (const size_t at = base.find(".Rout"); at != std::string::npos &&
                     file->last_write_time(entry_error) >= since && read_file(file->path(), text))
-                    console += "\n" + text;
+                    console += "\nOutput of ‘tests/" + base.substr(0, at) + ".R’:\n" + text;
             }
             ec.clear();
             it.disable_recursion_pending();
