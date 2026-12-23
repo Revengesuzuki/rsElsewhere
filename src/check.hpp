@@ -54,6 +54,7 @@ struct Baseline {
     std::set<std::string> flaky;
     std::chrono::milliseconds elapsed{0};
     long ran = -1;
+    long skipped = -1;
 };
 
 // New failures in `run`: absent from the baseline and not flaky.
@@ -90,6 +91,9 @@ public:
     bool cpp_helper_missing() const {
         return language_ == Language::cpp && !std::filesystem::exists(marker());
     }
+
+    // Lua, like C++, ignores the system language until the program asks for it.
+    bool lua_unsure() const { return language_ == Language::lua && !options_.sets_locale; }
 
 private:
     struct Run {

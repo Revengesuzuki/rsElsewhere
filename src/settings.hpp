@@ -10,10 +10,15 @@
 
 namespace rse {
 
-enum class Language { java, kotlin, javascript, python, cpp, csharp, go, rust, php, ruby, other };
+enum class Language {
+    java, kotlin, javascript, python, cpp, csharp, go, rust, php, ruby,
+    swift, dart, scala, r, elixir, lua, perl, other
+};
 
 std::string_view language_name(Language l);
 std::optional<Language> parse_language(std::string_view s);
+
+bool runs_on_jvm(Language l);
 
 // Looks at the command first, then at the files next to it.
 Language detect_language(const std::vector<std::string>& command, const std::filesystem::path& dir);
@@ -73,6 +78,11 @@ std::string caching_problem(const std::vector<std::string>& command);
 
 // Commands that start the tests somewhere our settings do not reach.
 std::string container_problem(const std::vector<std::string>& command);
+
+// sbt can hand the tests to a server that still has the settings of its first run.
+std::string sbt_problem(const std::vector<std::string>& command, const std::filesystem::path& dir);
+// The same for a command that hides sbt. Ask after the tests ran.
+bool sbt_server_running(const std::filesystem::path& dir);
 
 // Commands whose server would build in the original folder for every copy.
 std::string server_problem(const std::vector<std::string>& command);

@@ -234,7 +234,7 @@ long count_ran(const std::vector<std::string_view>& lines) {
     static const std::regex jest(R"(^\s*Tests:\s.*\d+ total$)");
     static const std::regex vitest(R"(^\s*Tests  .*\(\d+\)$)");
     static const std::regex node(R"(^(?:# |ℹ )(tests|skipped|skip) (\d+)$)");
-    static const std::regex tap(R"(^(?:not )?ok \d+\b.*$)");
+    static const std::regex tap(R"(^(?:not )?ok\s+\d+\b.*$)");
 
     struct Count {
         long ran = 0;
@@ -264,7 +264,7 @@ long count_ran(const std::vector<std::string_view>& lines) {
             const long n = std::stol(m[2].str());
             nodes.add(m[1] == "tests" ? n : -n);
         } else if (std::regex_match(line, tap)) {
-            taps.add(line.find("# SKIP") == std::string::npos && line.find("# skip") == std::string::npos);
+            taps.add(line.find("# SK") == std::string::npos && line.find("# skip") == std::string::npos);
         }
     }
     // ctest shows the output of the programs it runs, so the outermost tool counts.
@@ -442,6 +442,207 @@ void parse_ruby(const std::vector<std::string_view>& lines, TestResults& into) {
     }
 }
 
+// The next few lines with something in them, up to one that `ends` the message.
+template <typename Ends>
+std::string message_after(const std::vector<std::string_view>& lines, size_t from, Ends ends) {
+    std::string out;
+    for (size_t i = from; i < lines.size() && i < from + 12; ++i) {
+        const std::string_view l = trim(lines[i]);
+        if (ends(l)) break;
+        if (!l.empty()) out += std::string(l) + "  ";
+    }
+    return one_line(out);
+}
+
+void parse_swift(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex finished(R"(^Test Case '(.+)' (passed|failed) \(.*$)");
+    static const std::regex error(R"(^.*: error: (.+?) : (.*)$)");
+    static const std::regex executed(R"(^\s*Executed \d+ tests?, with .*$)");
+    static const std::regex parallel(R"(^\[(\d+)/(\d+)\] Testing \S+/.*$)");  // passing tests print nothing else
+    static const std::regex issue(R"(^\S+ Test (.+?) recorded an issue(?: with \d+ arguments? (.*?))? at (\S+?):\d+:\d+: (.*)$)");
+    static const std::regex skipped(R"(^\S+ Test .+ skipped(?:: .*|\.)$)");
+    static const std::regex total(R"(^\S+ Test run with (\d+) tests?.* (?:passed|failed) after .*$)");
+    std::map<std::string, std::string> details;
+    long cases = 0, listed = 0, modern = 0;
+    std::smatch m;
+    for (auto l : lines) {
+        const std::string line(l);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, finished)) {
+            ++cases;
+            if (m[2] == "failed") into.failures.emplace(full_name(m[1].str()), details[m[1].str()]);
+        } else if (std::regex_match(line, m, error)) {
+            details.emplace(m[1].str(), one_line(m[2].str()));
+        } else if (std::regex_match(line, executed)) {
+            into.named = true;
+        } else if (std::regex_match(line, m, parallel)) {
+            into.named = true;
+            if (m[1] == m[2]) listed += std::stol(m[2].str());
+        } else if (std::regex_match(line, m, issue)) {
+            // Different suites often have tests of the same name.
+            std::string name = m[3].str() + ": " + m[1].str();
+            if (m[2].matched) name += " with " + m[2].str();
+            into.failures.emplace(full_name(name), one_line(m[4].str()));
+        } else if (std::regex_match(line, skipped)) {
+            --modern;
+        } else if (std::regex_match(line, m, total)) {
+            into.named = true;
+            modern += std::stol(m[1].str());
+        }
+    }
+    if (into.named) into.add_ran((listed ? listed : cases) + std::max(modern, 0L));
+}
+
+// The same for flutter test.
+void parse_dart(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex failed(R"(^(?:\d+:\d\d )?\+\d+(?: ~\d+)?(?: -\d+)?: (.+) \[E\]$)");
+    static const std::regex done(R"(^(?:\d+:\d\d )?\+(\d+)(?: ~\d+)?(?: -(\d+))?: (?:All (?:other )?tests passed!|Some tests failed\.)$)");
+    static const std::regex github(R"(^(?:::error::|🎉 )(\d+) tests? passed(?:, (\d+) failed)?.*\.$)");
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::string line(trim(lines[i]));
+        if (const size_t cr = line.rfind('\r'); cr != std::string::npos) line.erase(0, cr + 1);  // redrawn line
+        if (line.size() > 2000) continue;
+        constexpr std::string_view group = "::group::❌ ", end = " (failed)";
+        if (std::regex_match(line, m, failed)) {
+            into.failures.emplace(full_name(m[1].str()), paragraph(lines, i + 1));
+        } else if (starts(line, group) && line.size() > group.size() + end.size()) {
+            into.failures.emplace(full_name(line.substr(group.size(), line.size() - group.size() - end.size())),
+                                  paragraph(lines, i + 1));
+        } else if (std::regex_match(line, m, done) || std::regex_match(line, m, github)) {
+            into.named = true;
+            into.add_ran(std::stol(m[1].str()) + (m[2].matched ? std::stol(m[2].str()) : 0));
+        }
+    }
+}
+
+// testthat counts expectations and not tests, so only the skipped ones can be compared.
+void parse_r(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex item(R"(^(?:── )?(?:\d+\. )?(?:Failure|Error) \('?([^':]+)(?::\d+)*'?\): (.*?)(?: (?:─)+)?$)");
+    static const std::regex summary(R"(^\[ FAIL \d+ \| WARN \d+ \| SKIP (\d+) \| PASS \d+ \]$)");
+    std::string last;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(trim(lines[i]));
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, item)) {
+            into.failures.emplace(full_name(m[1].str() + ": " + m[2].str()), message_after(lines, i + 1, [](std::string_view l) {
+                return starts(l, "──") || starts(l, "══") || starts(l, "[ FAIL") || starts(l, "Failure (") || starts(l, "Error (");
+            }));
+        } else if (std::regex_match(line, m, summary)) {
+            into.named = true;
+            if (line == last) continue;  // some reporters print it twice
+            last = line;
+            into.skipped = std::max(into.skipped, 0L) + std::stol(m[1].str());
+        }
+    }
+}
+
+void parse_elixir(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex item(R"(^\s+\d+\) (\S+ .+) \((\S+)\)$)");
+    static const std::regex place(R"(^\s+\S+\.exs?:\d+$)");
+    static const std::regex setup(R"(^\s+\d+\) (\S+): failure on setup_all callback.*$)");
+    static const std::regex summary(R"(^(?:\d+ (?:tests?|doctests?|property|properties), )+\d+ failures?(?:, \d+ (?:skipped|excluded|invalid))*$)");
+    static const std::regex number(R"((\d+) (\w+))");
+    static const std::regex result(R"(^Result: (?:\d+/)?(\d+) (?:passed|tests)\b.*$)");  // since 1.20
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, item) && i + 1 < lines.size() && std::regex_match(std::string(lines[i + 1]), place)) {
+            into.failures.emplace(full_name(m[2].str() + " " + m[1].str()), paragraph(lines, i + 2));
+        } else if (std::regex_match(line, m, setup)) {
+            into.failures.emplace(full_name(m[1].str() + " setup_all"), paragraph(lines, i + 1));
+        } else if (std::regex_match(line, summary)) {
+            into.named = true;
+            long ran = 0;
+            for (std::sregex_iterator it(line.begin(), line.end(), number), end; it != end; ++it) {
+                const long n = std::stol((*it)[1].str());
+                const std::string what = (*it)[2].str();
+                if (what == "skipped" || what == "excluded" || what == "invalid") ran -= n;
+                else if (what != "failure" && what != "failures") ran += n;
+            }
+            into.add_ran(ran);
+        } else if (std::regex_match(line, m, result)) {
+            into.named = true;
+            into.add_ran(std::stol(m[1].str()));
+        }
+    }
+}
+
+void parse_lua(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex busted(R"(^(?:Failure|Error) (?:->|→) (.+) @ \d+$)");
+    static const std::regex busted_summary(R"(^(\d+) success(?:es)? / (\d+) failures? / (\d+) errors? / \d+ pending.*$)");
+    static const std::regex luaunit(R"(^\d+\) (.+)$)");
+    static const std::regex luaunit_summary(R"(^Ran (\d+) tests? in .+, \d+ success.*$)");
+    bool failing = false;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, busted) && i + 1 < lines.size()) {
+            into.failures.emplace(full_name(m[1].str() + ": " + std::string(lines[i + 1])), paragraph(lines, i + 2));
+        } else if (std::regex_match(line, m, busted_summary)) {
+            into.named = true;
+            into.add_ran(std::stol(m[1].str()) + std::stol(m[2].str()) + std::stol(m[3].str()));
+        } else if (line == "Tests with errors:" || line == "Failed tests:") {
+            failing = true;
+        } else if (std::regex_match(line, m, luaunit_summary)) {
+            into.named = true;
+            failing = false;
+            into.add_ran(std::stol(m[1].str()));
+        } else if (failing && std::regex_match(line, m, luaunit)) {
+            into.failures.emplace(full_name(m[1].str()),
+                                  message_after(lines, i + 1, [](std::string_view l) { return starts(l, "stack traceback"); }));
+        }
+    }
+}
+
+// prove hides the TAP, but the tests explain their failures on stderr.
+void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
+    static const std::regex failed(R"(^( *)#\s+Failed test (?:'(.*)'|at (.+) line (\d+)\.)$)");
+    static const std::regex place(R"(^ *#\s+at (.+) line \d+\.$)");
+    static const std::regex file(R"(^(\S+)\s+\(Wstat: ([1-9]\d*).*\bFailed: 0\)$)");
+    static const std::regex summary(R"(^Files=\d+, Tests=(\d+), .*$)");
+    static const std::regex skipped(R"(^ok \d+ .*# skip.*$)", std::regex::icase);
+    size_t depth = 0;
+    long not_run = 0;
+    std::smatch m;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string line(lines[i]);
+        if (line.size() > 2000) continue;
+        if (std::regex_match(line, m, failed)) {
+            const size_t indent = static_cast<size_t>(m[1].length());
+            const bool parent = indent < depth;  // fails because of the subtest above it
+            depth = indent;
+            if (parent) continue;
+            std::string name = m[2].str(), where = m[3].str();
+            size_t next = i + 1;
+            std::smatch at;
+            if (m[2].matched && next < lines.size()) {
+                const std::string below(lines[next]);
+                if (std::regex_match(below, at, place)) where = at[1].str(), ++next;
+            }
+            if (!m[2].matched) name = "line " + m[4].str();
+            std::string detail;
+            for (; next < lines.size() && next < i + 12; ++next) {
+                std::string_view l = trim(lines[next]);
+                if (!starts(l, "#") || l.find("Failed test") != l.npos || l.find("Looks like") != l.npos) break;
+                detail += std::string(trim(l.substr(1))) + "  ";
+            }
+            into.failures.emplace(full_name(where + ": " + name), one_line(detail));
+        } else if (std::regex_match(line, m, file)) {  // died without a failed test
+            into.failures.emplace(full_name(m[1].str()), "died with wait status " + m[2].str());
+        } else if (std::regex_match(line, skipped)) {
+            ++not_run;
+        } else if (std::regex_match(line, m, summary)) {
+            into.named = true;
+            into.add_ran(std::stol(m[1].str()) - not_run);
+            not_run = 0;
+        }
+    }
+}
+
 }  // namespace
 
 std::string strip_ansi(std::string_view s) {
@@ -549,6 +750,7 @@ bool parse_trx(std::string_view xml, TestResults& into) {
 
 bool reused_results(std::string_view output) {
     static const std::regex gradle(R"(^> Task (?:\S*:)?(\w+) (?:UP-TO-DATE|FROM-CACHE)$)");
+    static const std::regex sbt(R"(^\[info\] passed: total \d+, .*\bcached [1-9]\d*$)");
     const std::string text = strip_ansi(output);
     std::smatch m;
     for (auto l : split_lines(text)) {
@@ -556,6 +758,7 @@ bool reused_results(std::string_view output) {
         if (line.size() > 4000) continue;
         if (line.find("ok  \t") != std::string::npos && line.find("\t(cached)") != std::string::npos) return true;
         if (line.find("ok  \\t") != std::string::npos && line.find("\\t(cached)") != std::string::npos) return true;
+        if (std::regex_match(line, sbt)) return true;
         // "test" and "integrationTest", but not "compileTestJava" or "processTestResources".
         if (starts(line, "> Task ") && std::regex_match(line, m, gradle)) {
             const std::string task = m[1].str();
@@ -569,11 +772,17 @@ void parse_console(std::string_view raw, TestResults& into) {
     const std::string text = strip_ansi(raw);
     const auto lines = split_lines(text);
     static const std::regex tap(R"(^\s*(not )?ok \d+(?: - (.*))?$)");
+    static const std::regex tap_no_dash(R"(^(not )?ok\s+\d+\s+([^-\s].*)$)");  // LuaUnit, testthat
+    static const std::regex tap_plan(R"(^1\.\.\d+\s*$)");
+    const bool planned = std::any_of(lines.begin(), lines.end(), [&](std::string_view l) {
+        return l.size() < 20 && std::regex_match(l.begin(), l.end(), tap_plan);
+    });
     static const std::regex ctest_failed(R"(^\s*\d+ - (.+) \((Failed|Timeout|SEGFAULT|Child aborted|Subprocess aborted|Not Run|ILLEGAL|Numerical|OTHER_FAULT|Subprocess killed)\).*$)");
     static const std::regex unittest(R"(^(?:FAIL|ERROR): (\S+ \(.+\))$)");
     static const std::regex unittest_ran(R"(^Ran \d+ tests? in .*$)");
     // "FAIL test/a.test.ts (5.1 s)", with the name of the project first if there are several.
     static const std::regex jest_file(R"(^(PASS|FAIL) (?:\S+ )?(\S+\.\S+)(?: \(.*\))?$)");
+    std::vector<std::string> tap_names;
     bool ctest_list = false, jest_named = false, jest_repeats = false;
     std::string jest_failing;
     std::smatch m;
@@ -614,8 +823,12 @@ void parse_console(std::string_view raw, TestResults& into) {
             into.named = true;
             std::string name = m[2].str();
             if (m[1].matched && name.find("# TODO") == std::string::npos && name.find("# SKIP") == std::string::npos)
-                fail(name);
-        } else if (starts(t, "✖ ") && t != "✖ failing tests:") {
+                fail(name), tap_names.push_back(full_name(without_timing(name)));
+        } else if (planned && std::regex_match(line, m, tap_no_dash)) {
+            into.named = true;
+            const std::string name = m[2].str();
+            if (m[1].matched && name.find("# TODO") == std::string::npos && name.find("# SKIP") == std::string::npos) fail(name);
+        } else if (starts(t, "✖ ") && !starts(t, "✖ | ") && t != "✖ failing tests:") {
             fail(t.substr(std::string_view("✖ ").size()));
         } else if (starts(t, "ℹ tests ")) {
             into.named = true;
@@ -625,13 +838,17 @@ void parse_console(std::string_view raw, TestResults& into) {
             into.named = true;
         }
     }
-    for (auto parse : {parse_go, parse_rust, parse_php, parse_ruby}) {
+    for (auto parse : {parse_go, parse_rust, parse_php, parse_ruby, parse_swift, parse_dart, parse_r, parse_elixir,
+                       parse_lua, parse_perl}) {
         TestResults found;
         parse(lines, found);
         // Without its summary line this is not that tool's output.
         if (!found.named) continue;
         into.named = true;
+        if (parse == parse_perl && !found.failures.empty())
+            for (const auto& name : tap_names) into.failures.erase(name);  // prove -v, now known with their files
         into.failures.merge(found.failures);
+        if (found.skipped >= 0) into.skipped = found.skipped;
         if (found.ran >= 0) into.add_ran(found.ran);
     }
     if (into.named && into.ran < 0) into.ran = count_ran(lines);
@@ -640,6 +857,7 @@ void parse_console(std::string_view raw, TestResults& into) {
 TestResults collect_results(const fs::path& root, fs::file_time_type since, const std::vector<fs::path>& extra,
                             std::string_view output) {
     TestResults results;
+    std::string console(output);
     std::error_code ec;
     // The kernel stamps files with a clock that can lag by one tick.
     since -= std::chrono::milliseconds(20);
@@ -652,8 +870,19 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
         if (name == "node_modules" || name == ".git" || name == ".venv" || name == "vendor" || it.depth() > 8) {
             it.disable_recursion_pending();
         } else if (name == "surefire-reports" || name == "failsafe-reports" || name == "test-results" ||
+                   name == "test-reports" ||  // sbt
                    name == "TestResults") {
             read_reports(it->path(), since, results);
+            it.disable_recursion_pending();
+        } else if (it->path().extension() == ".Rcheck") {
+            // R CMD check itself only prints the last 13 lines, and nothing when all is well.
+            for (fs::directory_iterator file(it->path() / "tests", ec), last; !ec && file != last; file.increment(ec)) {
+                std::string text;
+                if (file->path().filename().string().find(".Rout") != std::string::npos &&
+                    file->last_write_time(entry_error) >= since && read_file(file->path(), text))
+                    console += "\n" + text;
+            }
+            ec.clear();
             it.disable_recursion_pending();
         }
     }
@@ -663,7 +892,7 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
         else if (auto written = fs::last_write_time(p, ec); !ec && written >= since && read_file(p, xml))
             parse_report(xml, results);
     }
-    if (!results.named) parse_console(output, results);
+    if (!results.named) parse_console(console, results);
     return results;
 }
 

@@ -30,6 +30,8 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
 
 std::string missing_tests(const Baseline& base, const TestResults& run) {
     if (base.named && !run.named) return "no test results were found here";
+    if (base.skipped >= 0 && run.skipped > base.skipped)
+        return std::to_string(run.skipped - base.skipped) + " tests were skipped only here";
     if (base.ran < 0 || run.ran < 0 || run.ran >= base.ran) return {};
     return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
 }
@@ -38,7 +40,7 @@ Parts Checker::checked() const {
     const Follows seen = follows();
     Parts p{options_.parts.language && seen.language, options_.parts.zone && seen.zone};
     // Nothing tells us whether a C++ program without the helper calls setlocale().
-    if (cpp_helper_missing() && !options_.sets_locale) p.language = false;
+    if (lua_unsure() || (cpp_helper_missing() && !options_.sets_locale)) p.language = false;
     return p;
 }
 
@@ -81,7 +83,7 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
     if (copy >= 0) {
         const auto i = static_cast<size_t>(copy);
         env = copies_->env(i, env);
-        if (language_ == Language::java || language_ == Language::kotlin) {
+        if (runs_on_jvm(language_)) {
             append("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + *env["TMPDIR"]);  // Java ignores TMPDIR
             // A daemon started earlier lives outside the copy and would build the original.
             append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
@@ -129,13 +131,21 @@ Baseline Checker::baseline() {
     if (interrupted()) return base;
 
     if (reused_results(b.process.output)) {
-        base.problem = "the second run reused old test results. Add " +
-                       std::string(language_ == Language::go ? "-count=1" : "--rerun-tasks (Gradle) or -count=1 (Go)");
+        base.problem = "the second run reused old test results. " +
+                       std::string(language_ == Language::go      ? "Add -count=1"
+                                   : language_ == Language::scala ? "Use testFull (sbt) or add --rerun-tasks (Gradle)"
+                                                                  : "Add --rerun-tasks (Gradle) or -count=1 (Go)");
+        return base;
+    }
+    if (language_ == Language::scala && sbt_server_running(dir_)) {
+        base.problem = "an sbt server is running here and keeps the settings of its first run. "
+                       "Stop it with sbt shutdown and use sbt --server";
         return base;
     }
 
     base.named = a.tests.named && b.tests.named;
     base.ran = std::min(a.tests.ran, b.tests.ran);
+    base.skipped = std::max(a.tests.skipped, b.tests.skipped);
     for (const auto& [name, detail] : a.tests.failures)
         (b.tests.failures.count(name) ? (void)base.failures.emplace(name, detail) : (void)base.flaky.insert(name));
     for (const auto& [name, detail] : b.tests.failures)
@@ -162,7 +172,9 @@ void Checker::judge_clean(CountryReport& report, bool reused) const {
     const auto [language, zone] = checked();
     if (reused) report.reason = "old test results were reused";
     else if (!language && !zone)
-        report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp" : follows().note;
+        report.reason = cpp_helper_missing() ? "these tests did not load rselsewhere.hpp"
+                        : lua_unsure()       ? "Lua ignores the system language unless the tests call os.setlocale(\"\")"
+                                             : follows().note;
     else if (language != options_.parts.language) report.only = "time zone";
     else if (zone != options_.parts.zone) report.only = "language";
     if (!report.reason.empty()) report.outcome = Outcome::not_applied;
