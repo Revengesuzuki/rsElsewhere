@@ -6,7 +6,7 @@
 | 0.2 | C#, Kotlin, Go, Rust, PHP and Ruby, each with a planted bug the tool catches and a clean test it leaves alone. Done. |
 | 0.3 | macOS tried on real machines. A Linux download that also runs on older systems. JSON output. Done. |
 | 0.4 | GitHub Action. Parallel runs, each in its own copy of the project. Done. |
-| 1.0 | A field test on 30 known projects, with every finding checked by hand. |
+| 1.0 | A field test on 30 known projects, with every finding checked by hand. Done. |
 | 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, once we have measured how they react. |
 | 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. |
 
