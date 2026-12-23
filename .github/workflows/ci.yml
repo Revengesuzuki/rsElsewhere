@@ -126,15 +126,19 @@ jobs:
         os: [macos-26, macos-15]
         without: [""]
         include:
-          - { os: macos-15-intel, without: Rscript dart mix }  # Homebrew has no builds of these for Intel
+          - { os: macos-15-intel, without: sbt Rscript dart mix }  # Homebrew no longer builds these for Intel
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: stable
+          cache: false
       - run: |
-          for tool in go php kotlinc:kotlin sbt lua Rscript:r dart:dart-sdk mix:elixir; do
+          for tool in php kotlinc:kotlin sbt lua Rscript:r dart:dart-sdk mix:elixir; do
             case " $WITHOUT " in *" ${tool%:*} "*) continue ;; esac
             command -v "${tool%:*}" || brew install --quiet "${tool#*:}"
           done
