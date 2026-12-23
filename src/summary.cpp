@@ -11,10 +11,11 @@ constexpr size_t kMost = 256 * 1024;  // GitHub drops a summary above 1 MB as a 
 
 std::string code(std::string_view s) { return "<code>" + markdown_text(s) + "</code>"; }
 
-std::string result(const CountryReport& r, Language language) {
+std::string result(const CountryReport& r, Language language, bool named) {
     switch (r.outcome) {
         case Outcome::same:
             if (language == Language::other) return "no difference seen";
+            if (!named) return r.only.empty() ? "same exit code" : "same exit code, only the " + r.only + " checked";
             return r.only.empty() ? "passed" : r.only + " passed";
         case Outcome::incomplete: return "**INCOMPLETE**: " + markdown_text(r.missing);
         case Outcome::not_applied: return "**NOT APPLIED**: " + markdown_text(r.reason);
@@ -75,7 +76,7 @@ std::string markdown_report(Language language, const Baseline& base,
     if (!base.named) out += "No test names were found in the output, so only exit codes are compared.\n\n";
     if (countries.empty()) return out + "**NOT APPLIED** anywhere.\n";
     out += "| | Result |\n|---|---|\n";
-    for (const auto& r : countries) out += "| " + markdown_text(r.country.name) + " | " + result(r, language) + " |\n";
+    for (const auto& r : countries) out += "| " + markdown_text(r.country.name) + " | " + result(r, language, base.named) + " |\n";
     for (const auto& r : countries) {
         if (r.outcome != Outcome::differs) continue;
         const std::string part = failures(r);

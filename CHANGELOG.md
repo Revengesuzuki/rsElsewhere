@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.1.0
+
+Tried on known projects in the seven languages that 1.1 added. If you compared a project that already has failing tests, or that uses tinytest, RUnit or testthat, run it again: some of these could read `passed` although a test had failed.
+
+- Fixed: a new failure went unnoticed if it shared its name with a test that already fails at home, or if it had no name. The totals of the test tool are now compared too.
+- Fixed: R tools that print failures and still exit with 0 were reported as `passed`. tinytest, RUnit and the summary reporter of testthat are now read, and testthat no longer stops at 10 failures.
+- Fixed: crashes under `swift test --parallel`, errors in the gtest output of busted, and spec files that do not load could be lost.
+- Fixed: Java, Kotlin and Scala builds that fix `user.timezone` or `user.language` were reported as `passed` for a setting that never arrived.
+- Fixed: sbt 2 behind a script, and tests that ScalaTest cancels only elsewhere, went unnoticed. A sbt server that is gone no longer blocks the run.
+- Fixed: `prove -j` could name the wrong test.
+- Fixed: `flutter test` started above the package was reported as `passed`, not `time zone passed`.
+- Fixed: `prove` was always taken for Perl. It now goes by the first line of the tests.
+- Fixed: when every test file breaks at home, the run stops instead of reporting 12 passes.
+- Fixed: a test that failed by chance could get an impossible cause in languages that ignore the system language.
+- Fixed: a test process of Swift survived `--timeout` and Ctrl-C, and a timeout was shown as an exit code.
+- Where the output of the test tool is not understood, the report says `same exit code` and not `passed`.
+- Locales are built while the tests run at home, several at a time, and not at all for Ruby, Elixir and Swift.
+- `--only zone` and `--only language` work for all chosen countries. `--jobs=2` and the like are accepted.
+- When the tests fail at home, you see the end of their output and the names of the tests that are left out.
+- Clearer messages for mistyped options, country names and missing locales.
+
 ## 2.0.0
 
 - Added `--dates`, which runs the tests on a leap day, at the end of a year or a month, on New Year, on a day without a midnight, or on any date you name. The clock of the computer stays as it is.

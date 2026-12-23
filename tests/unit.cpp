@@ -275,6 +275,98 @@ static void consoles_1_1() {
     CHECK(!reused_results("[info] passed: total 2, failed 0, errors 0, passed 2, cached 0\n"));
 }
 
+// Failures without a name of their own must not disappear behind known ones.
+static void totals() {
+    auto bad = [](const char* text) { return console(text).failed; };
+    CHECK(bad("FAILED (failures=1, errors=2, skipped=4)\nRan 9 tests in 0.1s\n") == 3);
+    CHECK(bad("Test Suites: 1 failed, 1 total\nTests:       3 failed, 1 passed, 4 total\n") == 3);
+    CHECK(bad("ℹ tests 5\nℹ pass 3\nℹ fail 2\n") == 2);
+    CHECK(bad("50% tests passed, 1 tests failed out of 2\n") == 1);
+    CHECK(bad("[==========] Running\n[  FAILED  ] 2 tests, listed below:\n[  ERROR   ] 1 error, listed below:\n") == 3);
+    CHECK(bad("5 runs, 5 assertions, 2 failures, 1 errors, 1 skips\n") == 3);
+    CHECK(bad("Tests: 6, Assertions: 9, Errors: 1, Failures: 2.\n") == 3);
+    CHECK(bad("test result: FAILED. 4 passed; 2 failed; 1 ignored\n") == 2);
+    CHECK(bad("Result: 1/3 passed, 1 skipped\n") == 2 && bad("2 doctests, 4 tests, 1 failure, 1 excluded\n") == 1);
+
+    Baseline base;
+    base.failures["t/a.t: value"] = "";
+    base.failed = 1;
+    TestResults run;
+    run.named = true;
+    run.failures = base.failures;
+    run.failed = 1;
+    CHECK(new_failures(base, run, 1).empty());
+    run.failed = 2;
+    CHECK(new_failures(base, run, 1).count("(more failed tests than at home)"));
+    base.flaky.insert("shaky");  // that one may be the second
+    CHECK(new_failures(base, run, 1).empty());
+
+    CHECK(last_lines("a\nb\nc\n\n", 2) == "b\nc" && last_lines("a", 3) == "a" && last_lines("", 3).empty());
+}
+
+// From the second field test.
+static void consoles_1_2() {
+    const char* gtest = "[ RUN      ] spec/a.lua:5: outer test err\nspec/a.lua:5: boom\n[  ERROR   ] spec/a.lua:5: outer test err (0.46 ms)\n"
+                        "[==========] 3 tests from 1 test file ran. (3,81 ms total)\n[ SKIPPED  ] 1 test, listed below:\n"
+                        "[ SKIPPED  ] spec/a.lua:7: later\n[  ERROR   ] 2 errors, listed below:\n[  ERROR   ] spec/a.lua:5: outer test err\n"
+                        "[  ERROR   ] spec/b.lua:1: suite spec/b.lua\n";
+    auto r = console(gtest);
+    CHECK(r.failures.size() == 2 && r.failures["spec/a.lua:5: outer test err"] == "spec/a.lua:5: boom" && r.ran == 2 && r.failed == 2);
+
+    TestResults junit;
+    CHECK(parse_junit("<testsuite><error message='no file x'/><testcase name='a'/></testsuite>", junit));
+    CHECK(junit.failures.count("(outside any test) no file x") && junit.ran == 1 && junit.failed == 1);
+
+    r = console("----- FAILED[data]: test_a.R<12--12>\n call| expect_equal(toupper(\"i\"), \"I\")\n diff| Expected 'I'\n\n"
+                "Showing 1 out of 3 results: 1 fails, 2 passes (100ms)\n");
+    CHECK(r.named && r.failures.size() == 1 && r.failures.count("test_a.R line 12") && r.failed == 1);
+    CHECK(console("All ok, 3 results (0.1s)\n").named);
+    r = console("s - 2 test functions, 0 errors, 1 failure\nFAILURE in test.upper: Error in checkEquals(x) : 1 mismatch\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("test.upper"));
+    r = console("══ Failed ═════\n── 1. Failure ('test-b.R:1:30'): breaks abroad ───\nx\n");
+    CHECK(r.named && r.failures.count("test-b.R: breaks abroad"));
+    r = console("Failure ('test-p.R:15:1'): upper\nx\n\nMaximum number of failures exceeded; quitting.\n");
+    CHECK(r.failures.count("test-p.R: upper"));
+    r = console("* checking examples ... ERROR\n* checking tests ...\n ERROR\nRunning the tests in ‘tests/one.R’ failed.\n* DONE\n");
+    CHECK(r.failures.size() == 2 && r.failures.count("R CMD check: examples") && r.failures.count("R CMD check: tests/one.R"));
+
+    r = console("  1) test name\nin two lines (EprobeTest)\n     test/e_test.exs:7\n     Failed with generated values:\n\n     left: 1\n"
+                "     stacktrace:\n       x\n\n1 property, 2 tests, 1 failure\n");
+    CHECK(r.failures.size() == 1 && r.failures["EprobeTest test name in two lines"] == "Failed with generated values: left: 1");
+
+    // sbt 2 answering from its cache, and a test that ScalaTest cancelled.
+    r = console("[info] Passed: Total 0, Failed 0, Errors 0, Passed 0\n");
+    CHECK(r.named && r.ran == 0);
+    TestResults aborted;
+    CHECK(parse_junit("<testsuite><testcase classname='A' name='(It is not a test it is a sbt.testing.SuiteSelector)'>"
+                      "<error message='[7mboom[0m'/></testcase></testsuite>", aborted));
+    CHECK(aborted.failures.size() == 1 && aborted.failures["A.(the suite itself)"] == "boom");
+
+    // Swift under --parallel only says that the process ended.
+    r = console("Test Case 'XTests.testCrash' started at 2026-12-23\nXTests.swift:9: Fatal error\nerror: Exited with unexpected signal code 4\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("XTests.testCrash"));
+    r = console("[1/1] Testing Rep.XTests/testCrash\nerror: Process '/b/Rep-test-runner Rep.XTests/testCrash' exited with unexpected signal code 4\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("XTests.testCrash"));
+    r = console("✘ Test value() recorded an issue at N.swift:3:1: a\n✘ Test value() failed after 0.001 seconds with 1 issue.\n"
+                "✘ Test value() recorded an issue at N.swift:9:1: a\n✘ Test value() failed after 0.001 seconds with 1 issue.\n"
+                "✘ Suite A failed after 0.002 seconds with 1 issue.\n✘ Test run with 2 tests in 2 suites failed after 0.002 seconds with 2 issues.\n");
+    CHECK(r.failures.size() == 1 && r.failed == 2);
+    r = console("[pkg_a]: 00:01 +0 -1: test/a_test.dart: one [E]\n[pkg_a]:   Expected: x\n[pkg_a]: 00:01 +1 -1: Some tests failed.\n");
+    CHECK(r.failures.size() == 1 && r.failures.count("pkg_a: test/a_test.dart: one") && r.ran == 2);
+
+    // prove -j mixes the messages of two files.
+    r = console("    #   Failed test 'in A'\n    #   at t/a.t line 2.\n#   Failed test 'in B'\n#   at t/b.t line 2.\n"
+                "#   Failed test 'outer'\n#   at t/a.t line 3.\nt/a.t (Wstat: 256 (exited 1) Tests: 1 Failed: 1)\n  Failed test:  1\n"
+                "t/b.t (Wstat: 256 (exited 1) Tests: 1 Failed: 1)\n  Failed test:  1\nFiles=2, Tests=2,  0 wallclock secs\n");
+    CHECK(r.failures.size() == 2 && r.failures.count("t/a.t: in A") && r.failures.count("t/b.t: in B") && r.failed == 2);
+    r = console("#   Failed test 'first line\n# second line'\n#   at t/b.t line 1.\nWide character in print at x line 125.\n#          got: 'é'\n"
+                "t/b.t (Wstat: 256 (exited 1) Tests: 1 Failed: 1)\n  Failed test:  1\nFiles=1, Tests=1,  0 wallclock secs\n");
+    CHECK(r.failures.size() == 1 && r.failures["t/b.t: first line second line"] == "got: 'é'");
+    r = console("t/b.t (Wstat: 0 Tests: 4 Failed: 1)\n  Failed test:  4\n  Parse errors: Bad plan.\n"
+                "t/c.t (Wstat: 0 Tests: 2 Failed: 0)\n  Parse errors: Bad plan.\nFiles=2, Tests=6,  0 wallclock secs\n");
+    CHECK(r.failures.size() == 2 && r.failures.count("t/b.t: test 4") && r.failures["t/c.t"] == "bad plan" && r.failed == 2);
+}
+
 static void text() {
     CHECK(one_line("a\n\tb\x1b[31mc\x07") == "a bc");
     CHECK(one_line("١٢٣٤", 3) == "١...");
@@ -320,6 +412,7 @@ static void languages() {
     CHECK(container_problem({"pytest", "tests/docker", "docker"}).empty());
     CHECK(!follows(Language::go, "/nonexistent").language && follows(Language::java, "/nonexistent").language);
     CHECK(!follows(Language::rust, "/nonexistent").zone);
+    CHECK(!follows(Language::dart, "/nonexistent", {"sh", "-c", "cd a && flutter test"}).language);
     CHECK(!caching_problem({"./gradlew", "test"}).empty());
     CHECK(caching_problem({"./gradlew", "test", "--rerun-tasks"}).empty());
     CHECK(!caching_problem({"go", "test", "./..."}).empty());
@@ -433,6 +526,8 @@ int main() {
     reports();
     more_consoles();
     consoles_1_1();
+    consoles_1_2();
+    totals();
     counts();
     long_names();
     json();

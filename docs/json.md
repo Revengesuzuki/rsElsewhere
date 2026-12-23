@@ -33,14 +33,14 @@ Each entry of `countries`:
 | Field | Type | Meaning |
 |---|---|---|
 | `code`, `name` | string | Two-letter code and English name |
-| `locale`, `time_zone` | string | What was set |
+| `locale`, `time_zone` | string | What was asked for. Ruby, Elixir and Swift keep your language, since they never read it |
 | `result` | string | `same`, `differs`, `incomplete` or `not_applied` |
 | `checked` | list of strings | `language`, `time_zone`, both or none. Only these can be trusted when the result is `same`. |
 | `reason` | string or null | Why the result is `not_applied` or `incomplete` |
 | `tests_run` | number or null | Tests that ran there |
 | `differences` | list of objects | Tests that failed only there |
 
-Each entry of `differences` has the full name of the `test`, the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`.
+Each entry of `differences` has the full name of the `test` (or, in parentheses, what went wrong when no test could be named), the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`.
 
 Each entry of `dates`:
 

@@ -1,6 +1,7 @@
 #include "settings.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <clocale>
 #include <cstdio>
 #include <ctime>
@@ -8,6 +9,10 @@
 #include <iterator>
 #include <locale.h>
 #include <sstream>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <thread>
 #ifdef __APPLE__
 #include <xlocale.h>
 #endif
@@ -274,6 +279,31 @@ std::string lock_entries(const std::string& lock, const std::string& crate) {
     return out;
 }
 
+// prove runs whatever the first line of a test names, not only Perl.
+Language language_of_test_scripts(const std::vector<std::string>& command, const fs::path& dir) {
+    std::vector<fs::path> places;
+    for (const auto& arg : command) {
+        std::istringstream words(arg);
+        for (std::string w; words >> w;)
+            if (std::error_code ec; w[0] != '-' && base_name(w) != "prove" && fs::exists(dir / w, ec)) places.push_back(dir / w);
+    }
+    if (places.empty()) places.push_back(dir / "t");
+    auto of_file = [](const fs::path& file) -> std::optional<Language> {
+        std::ifstream in(file);
+        std::string first;
+        std::getline(in, first);
+        if (first.rfind("#!", 0) != 0 || first.find("perl") != std::string::npos) return Language::perl;
+        return first.find("lua") != std::string::npos ? Language::lua : Language::other;
+    };
+    for (const auto& place : places) {
+        std::error_code ec;
+        if (fs::is_regular_file(place, ec)) return *of_file(place);
+        for (fs::recursive_directory_iterator it(place, ec), end; !ec && it != end; it.increment(ec))
+            if (it->path().extension() == ".t") return *of_file(it->path());
+    }
+    return Language::perl;
+}
+
 int offset_minutes(std::time_t t) {
     std::tm local{};
     localtime_r(&t, &local);
@@ -289,16 +319,30 @@ std::string lua_program(const std::vector<std::string>& command) {
     return "lua";
 }
 
-std::string why_no_locale(const std::string& name, const RunResult& localedef) {
+// The command that installs the files to build locales from.
+std::string how_to_get_locales() {
+    const std::string text = read_text("/etc/os-release");
+    auto on = [&](std::string_view system) {
+        std::istringstream lines(text);
+        for (std::string line; std::getline(lines, line);)
+            if ((line.rfind("ID=", 0) == 0 || line.rfind("ID_LIKE=", 0) == 0) && line.find(system) != std::string::npos) return true;
+        return false;
+    };
+    if (on("debian") || on("ubuntu")) return "Run: apt-get install locales";
+    if (on("fedora") || on("rhel")) return "Run: dnf install glibc-locale-source (or yum)";
+    if (on("suse")) return "Run: zypper install glibc-i18ndata";
+    return "Install the locale sources of glibc, for example the package locales or glibc-locale-source";
+}
+
+std::string why_no_locale(const std::string& name) {
     const std::string missing = "this system has no " + name + " locale";
 #ifdef __APPLE__
     return missing;  // its localedef comes without the files to build from
 #endif
-    if (!localedef.started) return missing;
+    if (!run_process({"localedef", "--version"}, {}, std::chrono::seconds(10)).started) return missing;
     const fs::path sources = "/usr/share/i18n";
     if (!fs::exists(sources / "locales/en_US"))
-        return missing + " and no files to build it from. Install locales (Debian, Ubuntu), "
-                         "glibc-locale-source (Fedora, RHEL) or glibc-i18ndata (openSUSE)";
+        return missing + " and no files to build it from. " + how_to_get_locales();
     if (fs::exists(sources / "charmaps/UTF-8.gz") && !run_process({"gzip", "--version"}, {}, std::chrono::seconds(10)).started)
         return missing + ", and localedef needs gzip to build it";
     return missing;
@@ -386,7 +430,8 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has_token(cmd, {"R", "Rscript"})) return Language::r;
     if (has_token(cmd, {"mix", "elixir"})) return Language::elixir;
     if (has_token(cmd, {"lua", "luajit", "busted", "luarocks"})) return Language::lua;
-    if (has_token(cmd, {"prove", "perl"})) return Language::perl;
+    if (has_token(cmd, {"prove"})) return language_of_test_scripts(cmd, dir);
+    if (has_token(cmd, {"perl"})) return Language::perl;
 
     auto has = [&](const char* f) { return fs::exists(dir / f); };
     if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return jvm;
@@ -408,8 +453,13 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     return Language::other;
 }
 
-Follows follows(Language lang, const fs::path& dir) {
-    if (lang == Language::dart && read_text(dir / "pubspec.yaml").find("flutter_test:") != std::string::npos)
+bool keeps_language(Language l) {
+    return l == Language::ruby || l == Language::elixir || l == Language::swift;
+}
+
+Follows follows(Language lang, const fs::path& dir, const std::vector<std::string>& command) {
+    if (lang == Language::dart && (has_token(command, {"flutter"}) ||
+                                   read_text(dir / "pubspec.yaml").find("flutter_test:") != std::string::npos))
         return {false, true, "Flutter tests always see en_US"};
     if (lang == Language::swift || lang == Language::dart)
         if (ignores_language(lang))
@@ -439,17 +489,39 @@ Follows follows(Language lang, const fs::path& dir) {
                           "jiff, time with local-offset, and sys-locale)"};
 }
 
+// localedef only writes where we point it, and needs no root for that.
+void LocaleStore::build(const std::string& source, const std::string& charmap, const fs::path& target) {
+    // Written under another name first, so a build that was cut short is not taken for a locale.
+    const fs::path unfinished = target.string() + ".part";
+    run_process({"nice", "localedef", "-i", source, "-f", charmap, unfinished.string()}, {}, std::chrono::seconds(60));
+    std::error_code ec;
+    if (fs::exists(unfinished / "LC_CTYPE")) fs::rename(unfinished, target, ec);
+}
+
+void LocaleStore::prepare(const std::vector<std::string>& names, const std::atomic<bool>& stop) {
+    std::vector<std::string> missing;
+    for (const auto& name : names)
+        if (!system_has(name + ".UTF-8")) missing.push_back(name);
+    fs::create_directories(dir_ / "locales");
+    std::atomic<size_t> next = 0;
+    auto work = [&] {
+        for (size_t i; (i = next++) < missing.size() && !stop && !interrupted();)
+            if (const fs::path target = dir_ / "locales" / (missing[i] + ".UTF-8"); !fs::exists(target)) build(missing[i], "UTF-8", target);
+    };
+    std::vector<std::thread> workers;
+    for (unsigned i = 0; i < std::clamp(std::thread::hardware_concurrency(), 1u, 8u); ++i) workers.emplace_back(work);
+    for (auto& w : workers) w.join();
+}
+
 const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
     if (auto it = known_.find(name); it != known_.end()) return it->second;
     Entry e;
     if (system_has(name + ".UTF-8")) {
         e.available = true;
     } else {
-        // localedef only writes where we point it, and needs no root for that.
         const fs::path dir = dir_ / "locales";
         fs::create_directories(dir);
-        const RunResult r = run_process({"localedef", "-i", name, "-f", "UTF-8", (dir / (name + ".UTF-8")).string()},
-                                        {}, std::chrono::seconds(60));
+        if (!fs::exists(dir / (name + ".UTF-8"))) build(name, "UTF-8", dir / (name + ".UTF-8"));
         if (fs::exists(dir / (name + ".UTF-8") / "LC_CTYPE")) {
             e.available = true;
             copy_system_locales();
@@ -457,7 +529,7 @@ const LocaleStore::Entry& LocaleStore::get(const std::string& name) {
             e.locpath = dir.string() + ":/usr/lib/locale";
             if (const std::string own = env_or_empty("LOCPATH"); !own.empty()) e.locpath += ":" + own;
         } else {
-            e.problem = why_no_locale(name, r);
+            e.problem = why_no_locale(name);
         }
     }
     return known_.emplace(name, e).first->second;
@@ -487,7 +559,7 @@ void LocaleStore::copy_system_locales() {
             const size_t at = source.find('@', dot);
             source.erase(dot, at == std::string::npos ? at : at - dot);
         }
-        run_process({"localedef", "-i", source, "-f", charmap, target.string()}, {}, std::chrono::seconds(60));
+        build(source, charmap, target);
         if (!fs::exists(target / "LC_CTYPE")) hidden_.push_back(name);
     }
 }
@@ -502,17 +574,12 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
         std::ofstream(dir / "rselsewhere.ini") << "date.timezone=\"" << c.zone << "\"\n";
         env["PHP_INI_SCAN_DIR"] = env_or_empty("PHP_INI_SCAN_DIR") + ":" + dir.string();
     }
-    if (parts.language) {
+    if (parts.language && !keeps_language(lang)) {
         const std::string name = c.posix_locale();
         env["LC_ALL"] = name + ".UTF-8";
         env["LANG"] = name + ".UTF-8";
         env["LANGUAGE"] = std::nullopt;
         const auto& entry = locales.get(name);
-        if (!entry.available && (lang == Language::ruby || lang == Language::elixir)) {
-            // With a locale that is not there, they take text for ASCII or Latin-1. No country does that.
-            for (const char* v : {"LC_ALL", "LANG", "LANGUAGE"}) env.erase(v);
-            return env;
-        }
         if (!entry.locpath.empty()) env["LOCPATH"] = entry.locpath;
 #ifdef __APPLE__
         const bool follows_locale = false;  // Java asks macOS itself
@@ -725,7 +792,50 @@ std::string sbt_problem(const std::vector<std::string>& cmd, const fs::path& dir
     return {};
 }
 
-bool sbt_server_running(const fs::path& dir) { return fs::exists(dir / "project/target/active.json"); }
+bool sbt_server_running(const fs::path& dir) {
+    // The file stays behind when sbt was killed, so ask the socket.
+    const std::string text = read_text(dir / "project/target/active.json");
+    const std::string mark = "local://";
+    const size_t at = text.find(mark);
+    if (at == std::string::npos) return !text.empty();
+    const std::string path = text.substr(at + mark.size(), text.find('"', at) - at - mark.size());
+    sockaddr_un address{};
+    if (path.size() >= sizeof address.sun_path) return true;
+    address.sun_family = AF_UNIX;
+    path.copy(address.sun_path, path.size());
+    const int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    const bool answers = s >= 0 && connect(s, reinterpret_cast<const sockaddr*>(&address), sizeof address) == 0;
+    if (s >= 0) close(s);
+    return answers;
+}
+
+Pinned pinned_by_build(const fs::path& dir) {
+    Pinned found;
+    auto look = [&](const std::string& text, const std::string& name) {
+        if (found.zone.empty() && text.find("user.timezone") != std::string::npos) found.zone = name;
+        if (found.language.empty() && (text.find("user.language") != std::string::npos || text.find("user.country") != std::string::npos))
+            found.language = name;
+    };
+    for (const char* variable : {"SBT_OPTS", "MAVEN_OPTS", "GRADLE_OPTS"}) look(env_or_empty(variable), variable);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        std::error_code entry_error;
+        if (it->is_directory(entry_error)) {
+            // The options of a module are at most a few folders down.
+            if (it.depth() >= 3 || name == "target" || name == "build" || name == "src" || name == "node_modules" || name == ".git")
+                it.disable_recursion_pending();
+            continue;
+        }
+        const std::string type = it->path().extension().string();
+        const std::string folder = it->path().parent_path().filename().string();
+        if (name == "pom.xml" || type == ".sbt" || type == ".gradle" || name == "build.gradle.kts" || name == "gradle.properties" ||
+            name == ".jvmopts" || name == ".sbtopts" || folder == ".mvn" || (folder == "project" && type == ".scala"))
+            look(read_text(it->path()), fs::relative(it->path(), dir, entry_error).string());
+    }
+    return found;
+}
 
 void set_self_path(std::string path) { g_self = std::move(path); }
 const std::string& self_path() { return g_self; }

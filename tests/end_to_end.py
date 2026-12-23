@@ -134,6 +134,13 @@ elif which == "java":
     assert "passed" in block(out, "France")
     out = run(fixtures / "java", "--only", "EG:zone", *cmd, code=0)
     run(fixtures / "java", "--countries", "BV", *cmd, code=0)
+    # Options in the build file win over ours, so that half was not checked.
+    keep, cwd = copied("java")
+    (cwd / "pom.xml").write_text("<argLine>-Duser.timezone=UTC</argLine>")
+    out = run(cwd, "--countries", "FR", *cmd, code=0)
+    assert "pom.xml fixes the time zone" in out and "language passed" in block(out, "France")
+    (cwd / "pom.xml").write_text("<argLine>-Duser.timezone=UTC -Duser.language=en</argLine>")
+    assert "NOT APPLIED" in block(run(cwd, "--countries", "FR", *cmd, code=3), "France")
 elif which == "cpp":
     with tempfile.TemporaryDirectory() as build:
         subprocess.run(["cmake", "-S", fixtures / "cpp", "-B", build], check=True, capture_output=True)
@@ -177,6 +184,15 @@ elif which == "go":
     assert "time zone passed" in block(out, "Türkiye") and "TestClean" not in out
     run(cwd, "--", *cmd, "-run", "Clean", code=0)
     assert "NOT APPLIED" in run(cwd, "--only", "TR:language", "--", *cmd, code=3)
+    # Fails only in the third run, so neither setting is the cause.
+    (cwd / "chance_test.go").write_text(
+        'package report\nimport ("os"; "testing")\nfunc TestChance(t *testing.T) {\n'
+        '\tb, _ := os.ReadFile("runs")\n\tos.WriteFile("runs", append(b, 120), 0o644)\n'
+        '\tif len(b) == 2 || len(b) == 4 {\n\t\tt.Fatal("chance")\n\t}\n}\n')
+    out = run(cwd, "--countries", "TR", "--", *cmd, "-run", "Clean|Chance", code=0)
+    assert "TestChance" not in out
+    (cwd / "chance_test.go").unlink()
+    (cwd / "runs").unlink()
     # Hidden behind another command, Go reuses its results and nothing is tested.
     (cwd / "Makefile").write_text("test:\n\tgo test .\n")
     assert "reused old test results" in run(cwd, "--countries", "NP", "--", "make", "test", code=4)
@@ -213,7 +229,7 @@ elif which == "ruby":
     run(fixtures / "ruby", *cmd, "-n", "test_clean", code=0)
     # A locale that is not there must not turn text into ASCII.
     code = "exit(Encoding.default_external == Encoding::UTF_8)"
-    assert "time zone passed" in run(fixtures, "--countries", "TR:fr", "--", "ruby", "-e", code, code=0)
+    assert "only the time zone checked" in run(fixtures, "--countries", "TR:fr", "--", "ruby", "-e", code, code=0)
 elif which == "swift":
     need("swift")
     keep, cwd = copied("swift")
@@ -251,6 +267,9 @@ elif which == "scala":
     run(cwd, "--", "sbt", "--server", "core/test", code=2)
     (cwd / "project/target/active.json").write_text("{}")
     assert "sbt server is running" in run(cwd, "--", "true", code=4)
+    # Left behind by an sbt that is gone.
+    (cwd / "project/target/active.json").write_text('{"uri":"local:///nowhere/sock"}')
+    run(cwd, "--countries", "TR", "--", "true", code=0)
 elif which == "r":
     need("Rscript")
     keep, cwd = copied("r")
@@ -273,7 +292,7 @@ elif which == "elixir":
     run(cwd, "--", "mix", "test", "--only", "clean", code=0)
     run(cwd, "--", "mix", "test", "--stale", code=2)
     code = "if :file.native_name_encoding() != :utf8, do: System.halt(1)"
-    assert "time zone passed" in run(cwd, "--countries", "TR:fr", "--", "elixir", "-e", code, code=0)
+    assert "only the time zone checked" in run(cwd, "--countries", "TR:fr", "--", "elixir", "-e", code, code=0)
 elif which == "lua":
     lua = next((n for n in ("lua", "lua5.4", "luajit") if shutil.which(n)), "lua")
     need(lua)
@@ -296,6 +315,20 @@ elif which == "perl":
         assert "t/report.t: epoch minute" in nepal(fixtures / "perl", out, "prove", "t", *verbose)
         assert "passed" in block(out, "United States") and "clean" not in out
     run(fixtures / "perl", "--", "prove", "t/clean.t", code=3 if mac else 0)
+    with tempfile.TemporaryDirectory() as tmp:
+        t = pathlib.Path(tmp) / "t"
+        t.mkdir()
+        zone = ["--only", "NP:zone", "--", "prove", "t"]
+        # Two tests of one name. The first always fails and must not hide the other.
+        (t / "a.t").write_text("use Test::More; my $m = (localtime 0)[1];\n"
+                               "ok(!($_ == 1 || $m && $_ == 3), 'value') for 1..3;\ndone_testing;\n")
+        assert "more failed tests than at home" in block(run(tmp, *zone, code=1), "Nepal")
+        # Nothing ran at home, so nothing was compared.
+        (t / "a.t").write_text("die 'no such module';\n")
+        assert "no such module" in run(tmp, *zone, code=4)
+        # prove starts what the first line of a test says.
+        (t / "a.t").write_text("#!/usr/bin/env sh\necho 1..1\necho ok 1 - a\n")
+        assert "(other)" in run(tmp, *zone, code=0)
 elif which == "dates":
     # What one test does on another date, whatever the language.
     with tempfile.TemporaryDirectory() as tmp:
@@ -448,7 +481,7 @@ elif which == "musl":  # started by hand and in CI, on Alpine
         assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
     if shutil.which("node"):  # Alpine's own package has English data only
         out = run(fixtures, "--countries", "TR,US", "--lang", "js", "--", "true", code=3)
-        assert "NOT APPLIED" in block(out, "Türkiye") and "passed" in block(out, "United States")
+        assert "NOT APPLIED" in block(out, "Türkiye") and "same exit code" in block(out, "United States")
     run(fixtures, "--only", "NP:zone", "--lang", "python", "--", "true", code=0)
 elif which == "jobs":
     def both(cwd, *args, code):
@@ -503,6 +536,18 @@ elif which == "usage":
     run(fixtures, code=2)
     run(fixtures, "--", "false", code=4)
     run(fixtures, "--", "no-such-program-here", code=4)
+    def error(*args, code=2):
+        p = subprocess.run([exe, *args], cwd=fixtures, env=env, capture_output=True, text=True, encoding="utf-8")
+        assert p.returncode == code, p
+        return p.stdout + p.stderr
+    assert "put -- before" in error("npm", "test")
+    assert "did you mean --countries?" in error("--country", "NP", "--", "true")
+    assert "Nepal is NP" in error("--countries", "nepal", "--", "true")
+    assert "takes no value" in error("--list=1") and "whole number" in error("--jobs=x", "--", "true")
+    assert "Leave out the quotes" in error("--", "npm test", code=4)
+    assert "the reason" in error("--", "sh", "-c", "echo the reason; exit 3", code=4)
+    out = run(fixtures, "--only=zone", "--countries=NP,US", "--lang=python", "--", "true", code=0)
+    assert "Nepal" in out and "NOT APPLIED" not in out
     run(fixtures, "--countries", "TR", "--tier", "quick", "--", "true", code=2)
     run(fixtures, "--only", "TR:zone", "--countries", "NP", "--", "true", code=2)
     # Two at once in one folder would read each other's test reports.
@@ -515,8 +560,9 @@ elif which == "usage":
     assert run(fixtures, "--tier", "world", "--list", code=0).count("\n") == 250
     assert "exit codes are compared" in run(fixtures, "--countries", "TR", "--", "true", code=0)
     # No system ships a French locale for Turkey, so this must never read as a pass.
-    out = run(fixtures, "--countries", "TR:fr", "--lang", "python", "--", "true", code=3)
+    out = run(fixtures, "--countries", "TR:fr,US:fr", "--lang", "python", "--", "true", code=3)
     assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
+    assert "for the same reason" in block(out, "United States") and "--only zone" in out
     before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
     run(fixtures, "--countries", "TR", "--", "true", code=0)
     assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
