@@ -12,3 +12,9 @@ foreach(case usage stable jobs python javascript java cpp csharp kotlin go rust 
            COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/end_to_end.py $<TARGET_FILE:rselsewhere> ${case})
   set_tests_properties(${case} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 endforeach()
+
+# The network is only used here, so a slow package server cannot stop the tests.
+add_test(NAME fetch-scala
+         COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/end_to_end.py $<TARGET_FILE:rselsewhere> fetch-scala)
+set_tests_properties(fetch-scala PROPERTIES FIXTURES_SETUP scala-packages TIMEOUT 1200)
+set_tests_properties(scala dates-scala PROPERTIES FIXTURES_REQUIRED scala-packages)
