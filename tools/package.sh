@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds dist/rselsewhere-VERSION-linux-x86_64.tar.gz. Needs docker.
+# For a release, .github/workflows/release.yml runs this and uploads the result.
 # The image has glibc 2.17, so the program starts on anything from 2014 on.
 set -eu
 cd "$(dirname "$0")/.."
-version=$(sed -n 's/^project(rselsewhere VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+version=$(sed -n 's/^project(rselsewhere VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)$(sed -n 's/^set(PRERELEASE "\(.*\)").*/\1/p' CMakeLists.txt)
 name=rselsewhere-$version-linux-x86_64
 mkdir -p "dist/$name/cpp"
 
