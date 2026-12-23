@@ -179,6 +179,21 @@ elif which == "java":
     assert "pom.xml fixes the time zone" in out and "language passed" in block(out, "France")
     (cwd / "pom.xml").write_text("<argLine>-Duser.timezone=UTC -Duser.language=en</argLine>")
     assert "NOT APPLIED" in block(run(cwd, "--countries", "FR", *cmd, code=3), "France")
+    # Mill keeps its reports and its options in places of its own.
+    with tempfile.TemporaryDirectory() as tmp:
+        mill = pathlib.Path(tmp) / "mill"
+        mill.write_text("#!/bin/sh\nd=out/foo/test/testForked.dest; mkdir -p $d; f=; s=0\n"
+                        "[ $(date +%z) = +0545 ] && f='<failure message=\"45\"/>' && s=1\n"
+                        "echo \"<testsuite><testcase classname='A' name='hour'>$f</testcase></testsuite>\" > $d/test-report.xml\nexit $s\n")
+        mill.chmod(0o755)
+        build = pathlib.Path(tmp) / "build.mill"
+        build.write_text("def scalaVersion = \"3.3.6\"\n")
+        out = run(tmp, "--only", "NP:zone", "--", "./mill", "foo.test", code=1)
+        assert "passed (Scala)" in out and "A.hour" in block(out, "Nepal")
+        build.write_text("def forkArgs = Seq(\"-Duser.timezone=UTC\")\n")
+        assert "build.mill fixes the time zone" in run(tmp, "--only", "NP:zone", "--", "./mill", "foo.test", code=1)
+        mill.write_text("#!/bin/sh\n")
+        assert "NOT APPLIED" in block(run(tmp, "--only", "NP:zone", "--", "./mill", "foo.test", code=3), "Nepal")
 elif which == "cpp":
     with tempfile.TemporaryDirectory() as build:
         subprocess.run(["cmake", "-S", fixtures / "cpp", "-B", build], check=True, capture_output=True)
@@ -332,6 +347,16 @@ elif which == "elixir":
     run(cwd, "--", "mix", "test", "--stale", code=2)
     code = "if :file.native_name_encoding() != :utf8, do: System.halt(1)"
     assert "only the time zone checked" in run(cwd, "--countries", "TR:fr", "--", "elixir", "-e", code, code=0)
+    # "slow" fails at random. Seen to fail at home as well, it is not the fault of a country, and of no later one.
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "fake.sh").write_text(
+            "n=$(($(cat n 2>/dev/null || echo 0) + 1)); echo $n > n\n"
+            "t() { printf '\\n  1) test %s (DemoTest)\\n     test/demo_test.exs:5\\n     no reply\\n     stacktrace:\\n' $1; }\n"
+            "bad=0; [ $n -lt 3 ] || { t slow; bad=1; }\n"
+            "[ $(date +%z) != +0545 ] || { t clock; bad=$((bad + 1)); }\n"
+            "printf '\\nResult: %s/2 passed\\n' $((2 - bad)); [ $bad = 0 ]\n")
+        out = run(tmp, "--countries", "NP,US", "--lang", "elixir", "--", "sh", "fake.sh", code=1)
+        assert "clock" in block(out, "Nepal") and "slow" not in out and "time zone passed" in block(out, "United States")
 elif which == "lua":
     lua = next((n for n in ("lua", "lua5.4", "luajit") if shutil.which(n)), "lua")
     need(lua)
@@ -365,6 +390,13 @@ elif which == "perl":
         # Nothing ran at home, so nothing was compared.
         (t / "a.t").write_text("die 'no such module';\n")
         assert "no such module" in run(tmp, *zone, code=4)
+        # What fails at home must not hide that the file dies elsewhere.
+        (t / "a.t").write_text("use Test::More; ok 0, 'known'; ok 1;\ndie 'no clock' if (localtime 0)[1];\ndone_testing;\n")
+        nepal_part = block(run(tmp, *zone, code=1), "Nepal")
+        assert "died with wait status" in nepal_part and "known" not in nepal_part
+        # A TODO test that passes is no failure.
+        (t / "a.t").write_text("use Test::More; ok 1;\nTODO: { local $TODO = 'later'; ok((localtime 0)[1], 'b') }\ndone_testing;\n")
+        run(tmp, *zone, code=0)
         # prove starts what the first line of a test says.
         (t / "a.t").write_text("#!/usr/bin/env sh\necho 1..1\necho ok 1 - a\n")
         assert "(other)" in run(tmp, *zone, code=0)
@@ -652,6 +684,28 @@ elif which == "usage":
     time.sleep(1)
     p.terminate()
     assert "waiting for the network" in p.communicate()[0] and p.returncode == 130
+    # Of a long build log, the line that names the cause.
+    log = "echo '[ERROR] Failed to execute goal resources: no such letter'; echo '[ERROR] a'; echo '[ERROR] b'; echo '[ERROR] c'; exit 1"
+    assert "exit code 1: [ERROR] Failed to execute goal" in run(fixtures, "--only", "NP:zone", "--", "sh", "-c", f"[ $(date +%z) != +0545 ] || {{ {log}; }}", code=1)
+    if sys.platform == "linux" and shutil.which("localedef"):
+        # A locale that is only half built is none.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = pathlib.Path(tmp) / "localedef"
+            fake.write_text("#!/bin/sh\nfor a; do t=$a; done\ncase $t in /*) mkdir -p $t; : > $t/LC_CTYPE;; esac\n")
+            fake.chmod(0o755)
+            p = subprocess.run([exe, "--only", "KG:language", "--lang", "python", "--", "true"], cwd=fixtures, capture_output=True,
+                               env={**env, "PATH": tmp + ":" + env["PATH"]}, text=True, encoding="utf-8")
+            assert "locale" in block(p.stdout, "Kyrgyzstan") and p.returncode == 3, p.stdout
+    # Nor may it leave behind what it started in a session of its own.
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "own.py").write_text(
+            "import subprocess\np = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
+            "open('pid', 'w').write(str(p.pid))\np.wait()\n")
+        run(tmp, "--timeout", "3", "--", sys.executable, "own.py", code=4)
+        time.sleep(1)
+        pid = (pathlib.Path(tmp) / "pid").read_text()
+        state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
+        assert not state or state.startswith("Z"), state
     out = run(fixtures, "--only=zone", "--countries=NP,US", "--lang=python", "--", "true", code=0)
     assert "Nepal" in out and "NOT APPLIED" not in out
     run(fixtures, "--countries", "TR", "--tier", "quick", "--", "true", code=2)
