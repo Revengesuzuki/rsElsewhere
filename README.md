@@ -39,7 +39,7 @@ rselsewhere -- npm test
 | Choose the language too, where a country has several | `--countries XX:fr` |
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
 | Try three countries at a time | `--jobs 3` |
-| Get the results as JSON | `--json FILE` |
+| Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
 | See what your machine can check | `--doctor` |
 
@@ -50,7 +50,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v0.4.0
+- uses: Revengesuzuki/rsElsewhere@v1.0.0
   with:
     command: npm test
 ```
@@ -65,8 +65,8 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-0.4.0-linux-x86_64.tar.gz
-sudo install rselsewhere-0.4.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-1.0.0-linux-x86_64.tar.gz
+sudo install rselsewhere-1.0.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -116,6 +116,15 @@ Before each country, rsElsewhere starts a small program in the same runtime and 
 Your command first runs twice with your own settings. Tests that already fail, or that change their mind between the two runs, are left out. When something fails elsewhere, two more runs change only the language and only the time zone, and that gives the `cause` line.
 
 A build file that forces its own locale on the tests can still hide a problem, because that happens after the check.
+
+## Tried on 30 projects
+
+Before 1.0 I ran it on 30 open-source projects in every language above, with the 12 default countries and no network. In 20 of them some tests failed only elsewhere. Sorted by cause:
+
+- In 10 projects the program itself was wrong: a date off by an hour or by centuries, a number cut at the decimal mark, a name that no longer matched, a crash. Three of these bugs were already fixed in a later version.
+- In the other cases the test assumed the settings of its author, or the behaviour is documented.
+
+Every cause was reproduced without rsElsewhere, with repeated runs at home and abroad. I picked projects whose code deals with dates, numbers or text, so this says nothing about software in general. Their names stay out until their maintainers have answered.
 
 ## Which countries
 
@@ -183,6 +192,16 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 </details>
 
 <details>
+<summary><b>What you can build on</b></summary>
+<br>
+
+Until 2.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
+
+The text on the screen, the Markdown summary, the output of `--doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
+
+</details>
+
+<details>
 <summary><b>Limits</b></summary>
 <br>
 
@@ -190,7 +209,9 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
 - macOS has fewer locales than Linux and no files to build more. Python, PHP, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, JavaScript, TypeScript and C# can check all 12. For Rust, only the time zone changes.
+- On macOS, Java prints `Picked up JAVA_TOOL_OPTIONS` in every other country. A test that expects an empty error output fails over it.
 - Alpine's C library has no other languages. Python, PHP, C and C++ tests can only check time zones there, with `--only XX:zone`.
+- Tests are recognised by name. If a name contains a date or a number that is printed differently abroad, the `cause` can be wrong, and a test that already fails at home shows up again.
 - Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
 - There is no Windows version.
 - It does not change the date, so leap day and New Year bugs stay hidden.

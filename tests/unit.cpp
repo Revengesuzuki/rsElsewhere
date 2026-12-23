@@ -63,6 +63,12 @@ static void consoles() {
 
     r = console("\x1b[31m  ● Cron › next\x1b[0m\n\n    Expected: \"14:40\"\n    Received: \"09:00\"\n  ● Console\nTests: 1 failed\n");
     CHECK(r.failures.size() == 1 && r.failures["Cron › next"] == "Expected: \"14:40\" Received: \"09:00\"");
+    // Tests outside describe(), and the same name in two files.
+    r = console("PASS test/c.test.ts\nFAIL test/a.test.ts (5.1 s)\n  ● Console\n  ● single\n\n    Expected: 1\n"
+                "FAIL unit test/b.test.ts\n  ● single\n  ● Dates › next\n"
+                "Summary of all failing tests\nFAIL a.test.ts\n  ● single\nTests:       3 failed, 1 passed, 4 total\n");
+    CHECK(r.failures.size() == 3 && r.failures["test/a.test.ts › single"] == "Expected: 1");
+    CHECK(r.failures.count("test/b.test.ts › single") && r.failures.count("test/b.test.ts › Dates › next") && r.ran == 4);
 
     r = console("50% tests passed, 1 tests failed out of 2\n\nThe following tests FAILED:\n\t  1 - reads decimal (Failed)\n\t 12 - b (SEGFAULT)\n");
     CHECK(r.failures.size() == 2 && r.failures.count("reads decimal"));
