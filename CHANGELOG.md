@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.2.2
+
+- Fixed: without sbt's JUnit reports, tests that ScalaTest cancels only elsewhere were not mentioned. The totals of ScalaTest, ZIO Test and uTest are now read from the console.
+- Fixed: without those reports, 2.2.1 no longer said which suite had failed. All failed suites are now listed.
+- When a Maven build breaks elsewhere, the report shows the end of Maven's message, where the reason is.
+- sbt 2 messages start with the message, not with the name of sbt's own exception.
+
 ## 2.2.1
 
 A second round of trying it on known projects. If you use `prove`, Mill or sbt, run it again: some cases read `passed` although a test had failed or been skipped.

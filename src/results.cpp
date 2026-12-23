@@ -791,10 +791,27 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
 // The names come from the XML that sbt writes. Without it, this at least tells whether anything ran.
 void parse_sbt(const std::vector<std::string_view>& lines, TestResults& into) {
     static const std::regex total(R"(^\[(?:info|error)\] (?:Passed|Failed|Error): Total \d+, Failed (\d+), Errors (\d+), Passed (\d+).*$)");
+    static const std::regex scalatest(R"(^(?:\[info\] )?Tests: succeeded (\d+), failed (\d+), canceled .*$)");
+    static const std::regex utest(R"(^(?:\[info\] )?Tests: \d+, Passed: (\d+), Failed: (\d+)$)");
+    static const std::regex zio(R"(^(?:\[info\] )?(\d+) tests passed\. (\d+) tests failed\. \d+ tests ignored\.$)");
+    static const std::regex suite(R"(^\[error\] \t([\w.$-]+)$)");
+    bool listing = false;
     std::smatch m;
     for (auto l : lines) {
         const std::string line(trim(l));
-        if (line.size() > 2000 || !std::regex_match(line, m, total)) continue;
+        if (line.size() > 2000) continue;
+        if (listing && std::regex_match(line, m, suite)) {
+            into.failures.emplace(full_name(m[1].str()), "");
+            continue;
+        }
+        listing = line == "[error] Failed tests:" || line == "[error] Error during tests:";
+        into.named |= listing;
+        if (std::regex_match(line, m, scalatest) || std::regex_match(line, m, utest) || std::regex_match(line, m, zio)) {
+            into.named = true;
+            into.add_ran(std::stol(m[1].str()) + std::stol(m[2].str()));
+            into.add_failed(std::stol(m[2].str()));
+        }
+        if (!std::regex_match(line, m, total)) continue;
         into.named = true;
         const long bad = std::stol(m[1].str()) + std::stol(m[2].str());
         into.add_ran(bad + std::stol(m[3].str()));  // the total can have skipped ones in it
@@ -883,6 +900,8 @@ bool parse_junit(std::string_view xml, TestResults& into) {
             if (detail.empty() && !tag->empty)
                 detail = element_text(xml.substr(pos, xml.find("</" + tag->name, pos) - pos));
             detail = without_color(detail);
+            constexpr std::string_view wrapper = "sbt.internal.worker1.PersistedException: ";  // sbt 2
+            if (starts(detail, wrapper)) detail.erase(0, wrapper.size());
             // Outside a test it is a file that could not be loaded.
             if (in_case) into.failures.emplace(test, one_line(detail));
             else into.failures.emplace(full_name("(outside any test) " + one_line(detail)), "");
@@ -1049,7 +1068,7 @@ void parse_console(std::string_view raw, TestResults& into) {
         {parse_elixir, {"Result: ", " failure"}},
         {parse_lua, {" success"}},
         {parse_perl, {"Files="}},
-        {parse_sbt, {": Total "}},
+        {parse_sbt, {": Total ", "Tests: succeeded ", ", Passed: ", " tests passed. ", "] Failed tests:"}},
     };
     for (const auto& [parse, words] : tools) {
         if (std::none_of(words.begin(), words.end(), [&](std::string_view w) { return text.find(w) != std::string::npos; })) continue;
