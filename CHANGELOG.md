@@ -5,6 +5,7 @@
 - Added `--dates`, which runs the tests on a leap day, at the end of a year or a month, on New Year, on a day without a midnight, or on any date you name. The clock of the computer stays as it is.
 - A failure on another date is tried again on an ordinary day, so a leap-day bug and a certificate that has run out are told apart.
 - The JSON report has a new list, `dates`, and the action a new input of that name.
+- Fixed: a test that fails at home and has a random number in its name was reported as a new failure.
 - Everything 1.0 promised still works. Without `--dates` nothing has changed.
 
 ## 1.1.0

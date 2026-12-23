@@ -188,7 +188,7 @@ Without the helper, rsElsewhere reports `time zone passed`. If your tests alread
 <summary><b>What it does to your machine</b></summary>
 <br>
 
-It sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched.
+It sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched. With `--dates`, a test that runs as root and tries to set the clock gets an error instead.
 
 If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install. With `--jobs`, the copies of your project are in that folder too.
 
@@ -254,6 +254,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
 - There is no Windows version.
 - A statically linked test program does not see another date. The report then says `NOT APPLIED`.
+- In C, `nftw()` and `fts_read()` still report the real time of a file on another date.
 - Databases and other servers that were already running keep the real date.
 - Build tools keep the real date too. In a later year some of them would throw away downloads that look old. Tests that run inside Maven (`forkCount=0`) therefore do not see another date, and the report says `NOT APPLIED`.
 - On another date, tests that download something can fail because certificates have run out by then. Install what they need first.

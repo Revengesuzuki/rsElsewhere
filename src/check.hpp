@@ -55,10 +55,15 @@ struct Baseline {
     bool named = false;
     std::map<std::string, std::string> failures;
     std::set<std::string> flaky;
+    // Failures whose name has another number in every run, with "#" for the numbers.
+    std::set<std::string> renamed;
     std::chrono::milliseconds elapsed{0};
     long ran = -1;
     long skipped = -1;
 };
+
+// "a/12/b7" -> "a/#/b#"
+std::string without_numbers(const std::string& name);
 
 // New failures in `run`: absent from the baseline and not flaky.
 std::map<std::string, std::string> new_failures(const Baseline& base, const TestResults& run, int exit_code);

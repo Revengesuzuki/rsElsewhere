@@ -24,21 +24,18 @@ constexpr unsigned char kClock[] = {
 };
 #endif
 
-using std::chrono::days;
-using std::chrono::sys_days;
-using std::chrono::weekday;
-using std::chrono::year_month_day;
-
-sys_days serial(const Day& d) {
-    return year_month_day{std::chrono::year{d.year}, std::chrono::month(static_cast<unsigned>(d.month)),
-                          std::chrono::day(static_cast<unsigned>(d.day))};
+// Days since 1970. The calendar of C++20 is missing in the compiler that builds the download.
+long serial(const Day& d) {
+    std::tm t{};
+    t.tm_year = d.year - 1900, t.tm_mon = d.month - 1, t.tm_mday = d.day;
+    return static_cast<long>(timegm(&t) / 86400);
 }
 
-void set_date(Day& d, sys_days to) {
-    const year_month_day ymd{to};
-    d.year = static_cast<int>(ymd.year());
-    d.month = static_cast<int>(static_cast<unsigned>(ymd.month()));
-    d.day = static_cast<int>(static_cast<unsigned>(ymd.day()));
+void set_date(Day& d, long to) {
+    const std::time_t at = static_cast<std::time_t>(to) * 86400;
+    std::tm t{};
+    gmtime_r(&at, &t);
+    d.year = t.tm_year + 1900, d.month = t.tm_mon + 1, d.day = t.tm_mday;
 }
 
 std::optional<Day> read_date(const std::string& s) {
@@ -51,7 +48,7 @@ std::optional<Day> read_date(const std::string& s) {
     if (s.size() != 10 || s[4] != '-' || s[7] != '-') return std::nullopt;
     if (!part(0, 4, d.year) || !part(5, 2, d.month) || !part(8, 2, d.day) || d.month < 1 || d.day < 1) return std::nullopt;
     // Some runtimes still count in 32 bits, and that ends in January 2038.
-    if (!year_month_day{sys_days{serial(d)}}.ok() || d.year < 1971 || d.year > 2037) return std::nullopt;
+    if (d.year < 1971 || d.year > 2037) return std::nullopt;
     Day same = d;
     set_date(same, serial(d));
     if (same.day != d.day || same.month != d.month) return std::nullopt;  // 30 February
@@ -63,7 +60,7 @@ std::optional<Day> read_date(const std::string& s) {
 // show more mistakes than others.
 std::optional<Day> named_day(const std::string& name, std::time_t now) {
     Day d{name, 0, 0, 0};
-    const sys_days today = std::chrono::floor<days>(std::chrono::system_clock::from_time_t(now));
+    const long today = static_cast<long>(now / 86400);
     if (name == "no-midnight") {
         const RunResult r = run_process({self_path(), "--self-no-midnight"}, {}, std::chrono::seconds(60));
         std::istringstream words(r.output);
@@ -74,9 +71,9 @@ std::optional<Day> named_day(const std::string& name, std::time_t now) {
         d.year = found->year, d.month = found->month, d.day = found->day, d.zone = zone;
         return d;
     }
-    for (sys_days t = today + days{1}; t < today + days{366 * 13}; t += days{1}) {
+    for (long t = today + 1; t < today + 366 * 13; ++t) {
         set_date(d, t);
-        const unsigned w = weekday{t}.iso_encoding();
+        const long w = (t + 3) % 7 + 1;  // Monday is 1, and 1 January 1970 was a Thursday
         if (name == "leap-day" ? d.month == 2 && d.day == 29
             : name == "month-end" ? d.month == 1 && d.day == 31
             : name == "year-end" ? d.month == 12 && d.day == 31 && w <= 3
@@ -114,7 +111,7 @@ Day ordinary_day(const Day& day) {
     Day out = day;
     out.name.clear();
     // Away from the nearest end of a month.
-    set_date(out, serial(day) + days{day.day <= 14 ? 14 : -14});
+    set_date(out, serial(day) + (day.day <= 14 ? 14 : -14));
     return out;
 }
 
@@ -217,10 +214,15 @@ std::string date_missed(Language lang, const std::string& seen) {
             case Language::csharp:
                 found = starts_with_one_of(name, {"dotnet", "testhost"}) || !starts_with_one_of(path, {"/usr/", "/bin/"});
                 break;
-            case Language::cpp: case Language::rust: case Language::swift:
-                // The test program is one of their own, not a tool of the system.
-                found = !starts_with_one_of(path, {"/usr/", "/bin/", "/lib", "/opt/", "/nix/"}) &&
-                        !starts_with_one_of(name, {"cargo", "rust", "ctest", "cmake", "swift", "lld", "llvm"});
+            // The test program is one of their own, not a tool of the system. A project can be
+            // called rust-something or live in /opt, so go by where the tools put it.
+            case Language::swift: found = path.find("/.build/") != std::string::npos || name.ends_with(".xctest"); break;
+            case Language::rust:
+                found = path.find("/deps/") != std::string::npos || path.find("/rustdoctest") != std::string::npos;
+                [[fallthrough]];
+            case Language::cpp:
+                found = found || (!starts_with_one_of(path, {"/usr/bin/", "/usr/lib", "/usr/local/bin/", "/bin/", "/lib", "/nix/"}) &&
+                                  name != "ctest" && name != "cmake" && !(lang == Language::rust && starts_with_one_of(name, {"cargo", "rust"})));
                 break;
             case Language::other: found = true; break;
         }
@@ -246,14 +248,14 @@ int self_no_midnight() {
     std::set<std::string> zones;
     for (const auto& c : all_countries())
         if (zone_exists(c.zone)) zones.insert(c.zone);
-    const sys_days today = std::chrono::floor<days>(std::chrono::system_clock::now());
+    const long today = static_cast<long>(std::time(nullptr) / 86400);
     std::string best_zone;
     Day best;
-    sys_days end = today + days{800};
+    long end = today + 800;
     for (const auto& zone : zones) {
         setenv("TZ", zone.c_str(), 1);
         tzset();
-        for (sys_days day = today + days{2}; day < end; day += days{1}) {
+        for (long day = today + 2; day < end; ++day) {
             Day d;
             set_date(d, day);
             std::tm t{};

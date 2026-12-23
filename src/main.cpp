@@ -214,16 +214,17 @@ std::string spec(const Country& c) {
 }
 
 void print_differences(const CountryReport& r, const Options& options, const Style& style) {
-    constexpr size_t kShown = 10;
     std::map<std::string, std::vector<const Difference*>> by_cause;
     for (const auto& d : r.differences) by_cause[d.cause].push_back(&d);
     for (const auto& [cause, tests] : by_cause) {
+        // These say something about the time zone and not about the day.
+        const size_t shown = r.day && cause == "time zone" ? 3 : 10;
         if (!cause.empty()) std::cout << "  cause: " << cause << "\n";
-        for (size_t i = 0; i < std::min(tests.size(), kShown); ++i) {
+        for (size_t i = 0; i < std::min(tests.size(), shown); ++i) {
             std::cout << "    " << one_line(tests[i]->test) << "\n";
             if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(tests[i]->detail) << "\n";
         }
-        if (tests.size() > kShown) std::cout << "    and " << tests.size() - kShown << " more\n";
+        if (tests.size() > shown) std::cout << "    and " << tests.size() - shown << " more\n";
 
         std::string which = r.day ? "--dates " + r.day->spec() : "--countries " + spec(r.country);
         if (cause == "language") which = "--only " + spec(r.country) + ":language";

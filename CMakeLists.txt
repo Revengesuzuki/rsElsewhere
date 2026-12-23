@@ -23,7 +23,9 @@ target_compile_options(rse PRIVATE -Wall -Wextra -Wpedantic)
 # The library that shows another date to the tests travels inside the program.
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$" AND CMAKE_SIZEOF_VOID_P EQUAL 8)
   add_library(rseclock MODULE src/clock.c)
-  target_compile_options(rseclock PRIVATE -O2 -Wall -Wextra -fvisibility=hidden)
+  # The last three keep it free of what only glibc has, so that programs built for musl can load it.
+  target_compile_options(rseclock PRIVATE -O2 -Wall -Wextra -fvisibility=hidden -ftls-model=initial-exec -fno-stack-protector
+    -U_FORTIFY_SOURCE)
   target_link_libraries(rseclock PRIVATE ${CMAKE_DL_LIBS} -s)
   include(CheckCSourceCompiles)
   check_c_source_compiles("#include <stdlib.h>

@@ -33,10 +33,20 @@ std::string cause_of(bool with_language, bool with_zone) {
     return "only with language and time zone together, or flaky";
 }
 
+std::string without_numbers(const std::string& name) {
+    std::string out;
+    for (char c : name) {
+        const bool digit = c >= '0' && c <= '9';
+        if (!digit) out += c;
+        else if (out.empty() || out.back() != '#') out += '#';
+    }
+    return out;
+}
+
 std::map<std::string, std::string> new_failures(const Baseline& base, const TestResults& run, int exit_code) {
     std::map<std::string, std::string> out;
     for (const auto& [name, detail] : run.failures)
-        if (!base.failures.count(name) && !base.flaky.count(name)) out.emplace(name, detail);
+        if (!base.failures.count(name) && !base.flaky.count(name) && !base.renamed.count(without_numbers(name))) out.emplace(name, detail);
 
     // The command broke without naming a test, for example at build time.
     if (exit_code != 0 && run.failures.empty())
@@ -166,6 +176,11 @@ Baseline Checker::baseline() {
     base.named = a.tests.named && b.tests.named;
     base.ran = std::min(a.tests.ran, b.tests.ran);
     base.skipped = std::max(a.tests.skipped, b.tests.skipped);
+    std::set<std::string> only_first;
+    for (const auto& [name, detail] : a.tests.failures)
+        if (!b.tests.failures.count(name)) only_first.insert(without_numbers(name));
+    for (const auto& [name, detail] : b.tests.failures)
+        if (!a.tests.failures.count(name) && only_first.count(without_numbers(name))) base.renamed.insert(without_numbers(name));
     for (const auto& [name, detail] : a.tests.failures)
         (b.tests.failures.count(name) ? (void)base.failures.emplace(name, detail) : (void)base.flaky.insert(name));
     for (const auto& [name, detail] : b.tests.failures)

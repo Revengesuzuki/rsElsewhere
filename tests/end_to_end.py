@@ -105,6 +105,13 @@ if which == "python":
         r = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
         assert r["schema_version"] == 1 and r["exit_code"] == 3 and r["home"]["tests_run"] == 2
         assert r["countries"][0]["result"] == "incomplete" and r["countries"][0]["tests_run"] == 1
+        # It fails everywhere, under another name each time.
+        (pathlib.Path(tmp) / "n.py").write_text(
+            "import random, unittest\n"
+            "class T(unittest.TestCase): pass\n"
+            "setattr(T, f'test_{random.randrange(10**9)}', lambda self: self.fail())\n"
+            "unittest.main()\n")
+        run(tmp, "--only", "NP:zone", "--", sys.executable, "n.py", code=0)
         # "-" leaves nothing but JSON on stdout.
         json.loads(subprocess.run([exe, *cmd, "-", "--", sys.executable, "t.py"], cwd=tmp, env=env,
                                   stdout=subprocess.PIPE).stdout)

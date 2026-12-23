@@ -419,6 +419,10 @@ void dates() {
     CHECK(date_missed(Language::python, "/usr/bin/dash\n/usr/bin/python3.13\n").empty());
     CHECK(!date_missed(Language::python, "/usr/bin/dash\n").empty() && !date_missed(Language::other, "").empty());
     CHECK(!date_missed(Language::cpp, "/usr/bin/ctest\n").empty() && date_missed(Language::cpp, "/home/a/build/t\n").empty());
+    CHECK(date_missed(Language::rust, "/tmp/rustdoctestAb/rust_out\n").empty() && date_missed(Language::rust, "/a/target/debug/deps/rust_x-1\n").empty());
+    CHECK(!date_missed(Language::rust, "/root/.cargo/bin/rustup\n").empty());
+    CHECK(date_missed(Language::swift, "/a/.build/debug/swift-logPackageTests.xctest\n").empty());
+    CHECK(!date_missed(Language::swift, "/tmp/TemporaryDirectory.a/swift-log-manifest\n").empty());
     CHECK(!date_missed(Language::go, "/tmp/go-build1/x.test\n").empty() && date_missed(Language::go, "go /tmp/x.test\n").empty());
 }
 
