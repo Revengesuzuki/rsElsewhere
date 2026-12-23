@@ -141,8 +141,9 @@ constexpr const char* kLuaProbe =
     "return ((a.yday-b.yday)*24+a.hour-b.hour)*60+a.min-b.min end "
     "print(string.format('probe %s %s %d %d',l or 'C',r or '-',f(1799971200),f(1815609600)))";
 
+// Perl keeps LC_NUMERIC at "C" outside "use locale", so ask for one category and not for all.
 constexpr const char* kPerlProbe =
-    "use POSIX qw(setlocale LC_ALL);my $n=setlocale(LC_ALL,'')||'C';"
+    "use POSIX qw(setlocale LC_ALL LC_TIME);setlocale(LC_ALL,'');my $n=setlocale(LC_TIME)||'C';"
     "$n='no-locales' if setlocale(LC_ALL,'xx_XX.UTF-8');"
     "my($l,$r)=split /_/,$n=~s/[.@].*//r;"
     "sub f{my@a=localtime$_[0];my@b=gmtime$_[0];(($a[7]-$b[7])*24+$a[2]-$b[2])*60+$a[1]-$b[1]}"
