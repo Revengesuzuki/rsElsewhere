@@ -119,7 +119,7 @@ jobs:
           persist-credentials: false
       - run: |
           docker run --rm -v "$PWD:/src:ro" alpine sh -euc '
-            apk add -q g++ cmake make python3 tzdata php nodejs perl lua5.4 R
+            apk add -q g++ cmake make python3 tzdata php nodejs perl perl-utils lua5.4 R
             cmake -S /src -B /tmp/build
             cmake --build /tmp/build -j4
             /tmp/build/tests/unit
