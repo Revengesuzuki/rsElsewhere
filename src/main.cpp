@@ -46,6 +46,8 @@ Options:
   --dates A,B        special days: leap-day, year-end, new-year, month-end,
                      no-midnight, all of them (all), or a date like 2028-02-29.
                      Without --countries or --tier, only these are tried
+  --places A,B       another computer: temp-with-space, one-cpu, or all.
+                     Alone, like --dates, it leaves the countries out
   --lang NAME        java, kotlin, scala, js, python, cpp, csharp, go, rust, php,
                      ruby, swift, dart, r, elixir, lua, perl or other;
                      detected by default
@@ -64,7 +66,7 @@ Options:
 
 Exit codes: 0 no difference, 1 differences found, 2 wrong usage, 3 some countries
 could not be checked fully, 4 the tests already fail at home, 5 internal error,
-130 stopped. With both 1 and 3 it is 1. Dates count like countries.
+130 stopped. With both 1 and 3 it is 1. Dates and places count like countries.
 )";
 
 struct UsageError : std::runtime_error {
@@ -102,7 +104,7 @@ int positive(const std::string& s, const char* problem) {
     return n;
 }
 
-const std::vector<std::string> kOptions = {"--countries", "--tier", "--only", "--lang", "--jobs", "--junit", "--logs", "--json",
+const std::vector<std::string> kOptions = {"--countries", "--tier", "--only", "--dates", "--places", "--lang", "--jobs", "--junit", "--logs", "--json",
                                            "--summary", "--sets-locale", "--timeout", "--no-cause", "--list", "--doctor",
                                            "--version", "--help"};
 
@@ -187,6 +189,16 @@ Arguments parse(int argc, char** argv) {
             } catch (const std::invalid_argument& e) {
                 throw UsageError(e.what());
             }
+        } else if (arg == "--places") {
+            const auto& known = place_names();
+            std::string all = value(arg) + ",";
+            for (size_t p = 0, c; (c = all.find(',', p)) != std::string::npos; p = c + 1) {
+                const std::string name = all.substr(p, c - p);
+                if (name == "all") a.options.places = known;
+                else if (std::find(known.begin(), known.end(), name) != known.end()) a.options.places.push_back(name);
+                else if (!name.empty()) throw UsageError("--places takes temp-with-space, one-cpu or all");
+            }
+            if (a.options.places.empty()) throw UsageError("--places takes temp-with-space, one-cpu or all");
         } else if (arg == "--lang") {
             std::string name = value(arg);
             a.options.language = parse_language(name);
@@ -222,7 +234,7 @@ Arguments parse(int argc, char** argv) {
         }
         if (joined) throw UsageError(arg + " takes no value");
     }
-    if (a.options.countries.empty() && (a.options.days.empty() || !chosen.empty() || !(a.options.parts.language && a.options.parts.zone))) a.options.countries = countries_in(tier);
+    if (a.options.countries.empty() && ((a.options.days.empty() && a.options.places.empty()) || !chosen.empty() || !(a.options.parts.language && a.options.parts.zone))) a.options.countries = countries_in(tier);
     return a;
 }
 
@@ -277,7 +289,7 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
         }
         if (tests.size() > shown) std::cout << "    and " << tests.size() - shown << " more\n";
 
-        std::string which = r.day ? "--dates " + r.day->spec() : "--countries " + spec(r.country);
+        std::string which = r.day ? "--dates " + r.day->spec() : !r.place.empty() ? "--places " + r.place : "--countries " + spec(r.country);
         if (cause == "language") which = "--only " + spec(r.country) + ":language";
         if (cause == "time zone" && !r.day) which = "--only " + spec(r.country) + ":zone";
         if (options.sets_locale) which += " --sets-locale";
@@ -285,6 +297,11 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
         for (const auto& path : options.junit) which += " --junit " + quoted({path.string()});
         std::cout << "    reproduce: rselsewhere " << which << " -- " << quoted(options.command) << "\n";
     }
+}
+
+std::string failed_once(const CountryReport& r, const Style& style) {
+    if (r.once.empty()) return "";
+    return style.dim(", " + std::to_string(r.once.size()) + " failed once and passed when tried again");
 }
 
 std::string duration(std::chrono::milliseconds time) {
@@ -433,7 +450,7 @@ int check(const Options& options) {
     const bool unreachable = everything && !follows.language && !follows.zone;
     if (unreachable) {
         std::cout << "NOT APPLIED to any country: " << follows.note << "\n";
-        if (options.days.empty()) return finish(kIncomplete);
+        if (options.days.empty() && options.places.empty()) return finish(kIncomplete);
     }
     if (everything && !follows.note.empty())
         std::cout << style.dim("  Only the " + std::string(follows.zone ? "time zone" : "language") + " is checked: " +
@@ -458,20 +475,24 @@ int check(const Options& options) {
     std::string last_reason;
     const size_t countries = unreachable ? 0 : options.countries.size();
     if (unreachable) skipped = static_cast<int>(options.countries.size());
-    for (size_t i = 0; i < countries + options.days.size(); ++i) {
-        const Day* day = i < countries ? nullptr : &options.days[i - countries];
-        std::cout << pad(day ? day->label() : label(options.countries[i]), column) << std::flush;
+    const size_t dates = countries + options.days.size();
+    for (size_t i = 0; i < dates + options.places.size(); ++i) {
+        const Day* day = i < countries || i >= dates ? nullptr : &options.days[i - countries];
+        const std::string* place = i < dates ? nullptr : &options.places[i - dates];
+        std::string shown = place ? *place : day ? day->label() : label(options.countries[i]);
+        if (place) std::replace(shown.begin(), shown.end(), '-', ' ');
+        std::cout << pad(shown, column) << std::flush;
         // What went wrong in a copy may be the crowd's fault, so it is tried again alone.
-        const bool tried = !day && early[i];
-        const CountryReport r = day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
-        only_crowded += !day && checker.copies() && !tried && r.outcome == Outcome::same;
+        const bool tried = !day && !place && early[i];
+        const CountryReport r = place ? checker.check_place(*place, base) : day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
+        only_crowded += !day && !place && checker.copies() && !tried && r.outcome == Outcome::same;
         if (interrupted()) return std::cout << "stopped\n", kStopped;
         reports.push_back(r);
         switch (r.outcome) {
             case Outcome::same:
                 if (checker.language() == Language::other) std::cout << "no difference seen\n";
-                else if (!base.named) std::cout << "same exit code" << (r.only.empty() ? "" : ", only the " + r.only + " checked") << "\n";
-                else std::cout << (r.only.empty() ? "" : r.only + " ") << "passed\n";
+                else if (!base.named) std::cout << "same exit code" << (r.only.empty() ? "" : ", only the " + r.only + " checked") << failed_once(r, style) << "\n";
+                else std::cout << (r.only.empty() ? "" : r.only + " ") << "passed" << failed_once(r, style) << "\n";
                 break;
             case Outcome::incomplete:
                 ++incomplete;
@@ -490,13 +511,13 @@ int check(const Options& options) {
             case Outcome::differs:
                 ++differs;
                 std::cout << style.red(std::to_string(r.differences.size()) + " failed only here")
-                          << style.dim(r.missing.empty() ? "" : ", " + r.missing) << "\n";
+                          << style.dim(r.missing.empty() ? "" : ", " + r.missing) << failed_once(r, style) << "\n";
                 print_differences(r, options, style);
                 break;
         }
         std::cout << std::flush;
     }
-    std::cout << "\n" << options.countries.size() + options.days.size() - skipped << " checked, " << differs << " with differences";
+    std::cout << "\n" << options.countries.size() + options.days.size() + options.places.size() - skipped << " checked, " << differs << " with differences";
     if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";

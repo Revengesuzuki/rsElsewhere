@@ -40,6 +40,7 @@ rselsewhere -- npm test
 | Check 35 countries, or all 250 | `--tier standard`, `--tier world` |
 | Check only the time zones, or only the languages | `--only zone`, `--only language` |
 | Try [special days](#special-days) and no countries | `--dates all` |
+| Try [another computer](#another-computer) and no countries | `--places all` |
 | Try three countries at a time | `--jobs 3` |
 | Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
@@ -69,17 +70,32 @@ If a test fails, it runs again two weeks away, on an ordinary day. That separate
 
 Changing the date needs Linux on x86_64 or ARM64. On macOS only Go tests can do it, and the others are reported as `NOT APPLIED`.
 
+## Another computer
+
+```sh
+rselsewhere --places all -- npm test
+```
+
+| Name | What changes | A mistake it shows |
+|---|---|---|
+| `temp-with-space` | The temporary folder has a space in its name. Tests often build their home folders and projects in there. | A path goes into a command without quotes, or a pattern ends at the first space. |
+| `one-cpu` | The tests and everything they start get a single processor (Linux). | `cpus - 1` workers are none at all. |
+
+A failure counts only if it comes back on a second try. For the folder, one more run in a temporary folder without a space shows whether the space is to blame.
+
+Before adding these I tried eight such changes by hand on about 50 open-source projects. The space found three bugs in programs and eleven tests that assumed too much, the single processor one of each, and neither raised a false alarm. The other six found too little or misled, and the [roadmap](ROADMAP.md) says why they are not here.
+
 ## In GitHub Actions
 
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.1.0
+- uses: Revengesuzuki/rsElsewhere@v2.2.0
   with:
     command: npm test
 ```
 
-The step fails when the exit code is not 0, and the result of every country goes into the job summary. It builds rsElsewhere first, on Linux and macOS runners. `countries`, `dates`, `jobs`, `working-directory` and `options` are optional.
+The step fails when the exit code is not 0, and the result of every country goes into the job summary. It builds rsElsewhere first, on Linux and macOS runners. `countries`, `dates`, `places`, `jobs`, `working-directory` and `options` are optional.
 
 ## Install
 
@@ -89,16 +105,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.1.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.2.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.1.0-linux-x86_64.tar.gz
-sudo install rselsewhere-2.1.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.2.0-linux-x86_64.tar.gz
+sudo install rselsewhere-2.2.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.1.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.2.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -240,7 +256,7 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 <summary><b>What you can build on</b></summary>
 <br>
 
-Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
+Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
 
 The text on the screen, the Markdown summary, the output of `--doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
 
@@ -263,6 +279,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - Tests are recognised by name. If a name contains a date or a number that is printed differently abroad, the `cause` can be wrong, and a test that already fails at home shows up again.
 - Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
 - There is no Windows version.
+- Java does not take its temporary folder from the environment, so `temp-with-space` is `NOT APPLIED` to Java, Kotlin and Scala. The same goes for tests that write no temporary files.
 - A statically linked test program does not see another date. The report then says `NOT APPLIED`.
 - In C, `nftw()` and `fts_read()` still report the real time of a file on another date.
 - Databases and other servers that were already running keep the real date.

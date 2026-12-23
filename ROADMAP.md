@@ -10,6 +10,20 @@
 | 1.1 | Swift, Dart, Scala, R, Elixir, Lua and Perl, each measured first and with a planted bug and a clean test. Done. |
 | 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. Done on Linux, and for Go on macOS. |
 | 2.1 | The field test again for the seven languages of 1.1, and what a first-time user stumbles over. Done. |
+| 2.2 | Other things that change on somebody else's computer, but only those that found real bugs when measured first: a space in the temporary folder, and a single processor. Done. |
+
+## Measured and left out
+
+For 2.2 each of these ran by hand on 45 to 53 open-source projects.
+
+| Change | What came out |
+|---|---|
+| The project in a folder with a space | One bug in a program, four tests that assumed too much. But a copy can keep running the original: a virtual environment, an absolute link or a built Rust program remembers the old path, and then everything passes without being tested. |
+| Letters outside ASCII in that folder | Nothing that a space did not show, apart from two tests. |
+| An empty home folder, or one with a space | One test. The bugs with such a home turned up in `temp-with-space`, where tests make their own. |
+| A temporary folder behind a link | Two tests, no program. |
+| 64 processors on a small computer | Only false alarms: tests ran out of time or memory. |
+| Tests in another order | Four tests in 48 projects, never the program, and many test tools take the order only from the command line. |
 
 Windows has no version yet because most runtimes there read the language from system settings instead of the environment. Changing those would affect your whole computer, which rsElsewhere will not do.
 

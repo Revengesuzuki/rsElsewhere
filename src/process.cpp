@@ -123,8 +123,31 @@ void install_signal_handlers() {
 
 bool interrupted() { return g_stop != 0; }
 
+#ifdef __linux__
+int usable_cpus() {
+    cpu_set_t set;
+    return sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 0;
+}
+
+// Runs between fork and exec.
+static bool keep_one_cpu() {
+    cpu_set_t set, one;
+    if (sched_getaffinity(0, sizeof set, &set) != 0) return false;
+    CPU_ZERO(&one);
+    for (int i = 0; i < CPU_SETSIZE; ++i) {
+        if (!CPU_ISSET(i, &set)) continue;
+        CPU_SET(i, &one);
+        break;
+    }
+    return sched_setaffinity(0, sizeof one, &one) == 0;
+}
+#else
+int usable_cpus() { return 0; }
+static bool keep_one_cpu() { return false; }
+#endif
+
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
-                      std::chrono::milliseconds timeout, const Place* place) {
+                      std::chrono::milliseconds timeout, const Place* place, bool one_cpu) {
     using clock = std::chrono::steady_clock;
     RunResult result;
     const auto changed = env.find("PATH");
@@ -165,6 +188,7 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
         if (entry && !entry->enter()) _exit(125);
+        if (one_cpu && !keep_one_cpu()) _exit(125);
         // A background process group must not read the terminal.
         int null = open("/dev/null", O_RDONLY);
         if (null >= 0) dup2(null, STDIN_FILENO);

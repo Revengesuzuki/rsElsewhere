@@ -15,6 +15,9 @@ inputs:
   dates:
     description: Special days to try, such as "all", or dates like 2028-02-29. Alone, it replaces the countries
     default: ""
+  places:
+    description: Other computers to try, "all" or one of temp-with-space and one-cpu. Alone, it replaces the countries
+    default: ""
   jobs:
     description: How many countries to try at a time, each in its own copy of the project
     default: "1"
@@ -40,12 +43,14 @@ runs:
         RSE_COMMAND: ${{ inputs.command }}
         RSE_COUNTRIES: ${{ inputs.countries }}
         RSE_DATES: ${{ inputs.dates }}
+        RSE_PLACES: ${{ inputs.places }}
         RSE_JOBS: ${{ inputs.jobs }}
         RSE_OPTIONS: ${{ inputs.options }}
       run: |
         read -ra options <<< "$RSE_OPTIONS"
         if [ -n "$RSE_COUNTRIES" ]; then options+=(--countries "$RSE_COUNTRIES"); fi
         if [ -n "$RSE_DATES" ]; then options+=(--dates "$RSE_DATES"); fi
+        if [ -n "$RSE_PLACES" ]; then options+=(--places "$RSE_PLACES"); fi
         options+=(--jobs "$RSE_JOBS" --summary "$GITHUB_STEP_SUMMARY")
 
         # A test name could look like a workflow command.
@@ -54,7 +59,7 @@ runs:
         code=0
         # The tests run many times, so they must not write to the files of this job.
         env -u GITHUB_STEP_SUMMARY -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
-          -u RSE_COMMAND -u RSE_COUNTRIES -u RSE_DATES -u RSE_JOBS -u RSE_OPTIONS \
+          -u RSE_COMMAND -u RSE_COUNTRIES -u RSE_DATES -u RSE_PLACES -u RSE_JOBS -u RSE_OPTIONS \
           "$RUNNER_TEMP/rselsewhere/rselsewhere" "${options[@]}" \
           -- bash -eo pipefail -c "$RSE_COMMAND" || code=$?
         echo "::$token::"
