@@ -699,13 +699,11 @@ elif which == "usage":
     # Nor may it leave behind what it started in a session of its own.
     with tempfile.TemporaryDirectory() as tmp:
         (pathlib.Path(tmp) / "own.py").write_text(
-            "import subprocess\np = subprocess.Popen(['sleep', '60'], start_new_session=True)\n"
-            "open('pid', 'w').write(str(p.pid))\np.wait()\n")
+            "import subprocess\nopen('started', 'w').close()\n"
+            "subprocess.Popen(['sh', '-c', 'sleep 9; echo > survived'], start_new_session=True).wait()\n")
         run(tmp, "--timeout", "3", "--", sys.executable, "own.py", code=4)
-        time.sleep(1)
-        pid = (pathlib.Path(tmp) / "pid").read_text()
-        state = subprocess.run(["ps", "-o", "stat=", "-p", pid], capture_output=True, text=True).stdout.strip()
-        assert not state or state.startswith("Z"), state
+        time.sleep(9)
+        assert sorted(os.listdir(tmp)) == ["own.py", "started"]
     out = run(fixtures, "--only=zone", "--countries=NP,US", "--lang=python", "--", "true", code=0)
     assert "Nepal" in out and "NOT APPLIED" not in out
     run(fixtures, "--countries", "TR", "--tier", "quick", "--", "true", code=2)
