@@ -9,9 +9,11 @@
 | `command` | list of strings | Your test command |
 | `language` | string | The language whose settings were changed, such as `"Python"`, or `"other"` |
 | `home` | object | The two runs with your own settings |
-| `countries` | list of objects | One per country, in the order they were asked for. Empty when the tests fail at home or no setting can reach them |
+| `countries` | list of objects | One per country, in the order they were asked for. Empty when the tests fail at home, when no setting can reach them, or when only dates were asked for |
+| `dates` | list of objects | One per date, in the order they were asked for. Empty without `--dates` |
 | `hidden_locales` | list of strings | Installed locales the tests could not see during the run |
-| `summary` | object | How many countries had each `result` |
+| `summary` | object | How many countries had each `result`. Dates are not counted here |
+| `dates_summary` | object | The same for dates |
 | `exit_code` | number | The exit code of the program |
 
 `home`:
@@ -39,3 +41,14 @@ Each entry of `countries`:
 | `differences` | list of objects | Tests that failed only there |
 
 Each entry of `differences` has the full name of the `test`, the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`.
+
+Each entry of `dates`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string or null | `leap-day`, `year-end`, `new-year`, `month-end` or `no-midnight`. Null for a date you gave yourself |
+| `date` | string | The day the tests saw, like `2028-02-29` |
+| `time_zone` | string or null | The time zone that was set, or null for that of the computer |
+| `result`, `reason`, `tests_run`, `differences` | | As for a country |
+
+The `cause` of a difference here is `this_date_or_flaky`, `any_date` (it also fails on an ordinary day two weeks away), `time_zone`, or null.

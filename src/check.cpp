@@ -1,7 +1,9 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <ctime>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <thread>
 
@@ -9,6 +11,20 @@ namespace fs = std::filesystem;
 using namespace std::chrono_literals;
 
 namespace rse {
+namespace {
+
+std::string read_file(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+template <class Cause>
+CountryReport add_differences(CountryReport& report, const std::map<std::string, std::string>& found, Cause cause) {
+    for (const auto& [test, detail] : found) report.differences.push_back({test, detail, cause(test)});
+    return report;
+}
+
+}  // namespace
 
 std::string cause_of(bool with_language, bool with_zone) {
     if (with_language && with_zone) return "language or time zone, each on its own";
@@ -66,7 +82,8 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         append("PYTEST_ADDOPTS", "--junitxml=" + xml.string());
         reports.push_back(xml);
         // tox drops every variable it does not know, TZ and LC_ALL included.
-        append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR", ";");
+        append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR,LD_PRELOAD,RSELSEWHERE_CLOCK,"
+               "RSELSEWHERE_CLOCK_SEEN,ASAN_OPTIONS", ";");
     }
     if (language_ == Language::csharp) {
         // MSBuild reads these as properties. The console output is translated, the report is not.
@@ -77,6 +94,16 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         reports.push_back(dir);
     }
 
+    if (copy >= 0 || env.count("RSELSEWHERE_CLOCK")) {
+        // Servers of build tools live on after the run and would keep its folder or its date.
+        if (runs_on_jvm(language_)) append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
+        if (language_ == Language::csharp) {
+            env["MSBUILDDISABLENODEREUSE"] = "1";
+            env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
+            env["UseSharedCompilation"] = "false";
+        }
+    }
+
     auto command = options_.command;
     fs::path dir = dir_;
     const Place* place = nullptr;
@@ -85,13 +112,6 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         env = copies_->env(i, env);
         if (runs_on_jvm(language_)) {
             append("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + *env["TMPDIR"]);  // Java ignores TMPDIR
-            // A daemon started earlier lives outside the copy and would build the original.
-            append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
-        }
-        if (language_ == Language::csharp) {  // the same goes for the servers of .NET
-            env["MSBUILDDISABLENODEREUSE"] = "1";
-            env["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-            env["UseSharedCompilation"] = "false";
         }
         command = copies_->command(i, command);
         dir = copies_->inside(i, dir_);
@@ -99,7 +119,7 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         place = &copies_->place(i);
     }
 
-    const auto since = fs::file_time_type::clock::now();
+    const auto since = fs::file_time_type::clock::now();  // files keep the real time, also on another date
     Run r;
     r.process = run_process(command, env, timeout, place);
     r.tests = collect_results(dir, since, reports, r.process.output);
@@ -244,6 +264,77 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
     return reports;
 }
 
+std::map<std::string, std::string> Checker::failures(const Run& r, const Baseline& base, CountryReport* first) const {
+    if (first) {
+        first->ran = r.tests.ran;
+        if (r.process.exit_code == 0 || r.tests.named) first->missing = missing_tests(base, r.tests);
+    }
+    auto found = new_failures(base, r.tests, r.process.exit_code);
+    if (r.process.timed_out) found.emplace("(the command itself)", "timed out");
+    return found;
+}
+
+Checker::Run Checker::run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why) {
+    const auto at = noon(day);
+    if (!at) {
+        why = "cannot work out when noon is on " + day.spec();
+        return {};
+    }
+    const fs::path seen = scratch_.path() / ("seen-" + std::to_string(++runs_));
+    EnvChanges env = clock_env(language_, options_.command, clock_offset(*at), seen, scratch_.path(), why);
+    if (!why.empty()) return {};
+    if (!day.zone.empty()) env.merge(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_));
+    why = probe_date(language_, options_.command, day.date(), day.zone.empty() ? std::nullopt : std::optional(at->offset),
+                     env, scratch_.path());
+    if (!why.empty()) return {};
+    std::error_code ec;
+    fs::remove(seen, ec);  // the check above wrote to it
+    Run r = run(env, limit(base), log_name);
+    if (reused_results(r.process.output)) why = "old test results were reused";
+    else why = date_missed(language_, read_file(seen));
+    return r;
+}
+
+CountryReport Checker::check(const Day& day, const Baseline& base) {
+    CountryReport report;
+    report.country.name = day.label();
+    report.country.zone = day.zone;
+    report.day = day;
+    report.reason = dates_unsupported(language_);
+    std::map<std::string, std::string> found;
+    if (report.reason.empty()) found = failures(run_on(day, base, day.date(), report.reason), base, &report);
+    if (interrupted()) return report;
+    if (!report.reason.empty()) {
+        report.outcome = Outcome::not_applied;
+        return report;
+    }
+    if (found.empty()) {
+        if (!report.missing.empty()) report.outcome = Outcome::incomplete;
+        return report;
+    }
+    report.outcome = Outcome::differs;
+
+    // The same tests in the same zone today, then on an ordinary day.
+    std::map<std::string, std::string> with_zone, on_ordinary;
+    const Day ordinary = ordinary_day(day);
+    if (options_.find_cause) {
+        std::string why;
+        if (!day.zone.empty())
+            with_zone = failures(run(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_),
+                                     limit(base), day.date() + "-zone"), base, nullptr);
+        if (!interrupted()) {
+            const Run r = run_on(ordinary, base, day.date() + "-ordinary", why);
+            if (why.empty()) on_ordinary = failures(r, base, nullptr);
+        }
+        if (interrupted() || !why.empty()) return add_differences(report, found, [](const std::string&) { return ""; });
+    }
+    return add_differences(report, found, [&](const std::string& test) -> std::string {
+        if (!options_.find_cause) return "";
+        if (with_zone.count(test)) return "time zone";
+        return on_ordinary.count(test) ? "any other date, such as " + ordinary.date() : "this date, or flaky";
+    });
+}
+
 CountryReport Checker::check(const Country& country, const Baseline& base) {
     CountryReport report;
     report.country = country;
@@ -256,19 +347,13 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     }
 
     bool reused = false;
-    auto failures = [&](Parts parts, const std::string& suffix) {
-        Run r = run(settings_env(language_, country, parts, locales_), limit(base), country.code + suffix);
+    auto fails_with = [&](Parts parts, const std::string& suffix) {
+        const Run r = run(settings_env(language_, country, parts, locales_), limit(base), country.code + suffix);
         reused |= reused_results(r.process.output);
-        if (suffix.empty()) {
-            report.ran = r.tests.ran;
-            if (r.process.exit_code == 0 || r.tests.named) report.missing = missing_tests(base, r.tests);
-        }
-        auto found = new_failures(base, r.tests, r.process.exit_code);
-        if (r.process.timed_out) found.emplace("(the command itself)", "timed out");
-        return found;
+        return failures(r, base, suffix.empty() ? &report : nullptr);
     };
 
-    const auto found = failures(options_.parts, "");
+    const auto found = fails_with(options_.parts, "");
     if (interrupted()) return report;
     if (found.empty()) {
         judge_clean(report, reused);
@@ -279,8 +364,8 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     std::map<std::string, std::string> with_language, with_zone;
     const bool both = options_.parts.language && options_.parts.zone;
     if (both && options_.find_cause) {
-        with_language = failures({true, false}, "-language");
-        if (!interrupted()) with_zone = failures({false, true}, "-zone");
+        with_language = fails_with({true, false}, "-language");
+        if (!interrupted()) with_zone = fails_with({false, true}, "-zone");
     }
     for (const auto& [test, detail] : found) {
         std::string cause;

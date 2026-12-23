@@ -19,6 +19,7 @@ std::string_view language_name(Language l);
 std::optional<Language> parse_language(std::string_view s);
 
 bool runs_on_jvm(Language l);
+bool zone_exists(const std::string& zone);
 
 // Looks at the command first, then at the files next to it.
 Language detect_language(const std::vector<std::string>& command, const std::filesystem::path& dir);
@@ -87,8 +88,13 @@ bool sbt_server_running(const std::filesystem::path& dir);
 // Commands whose server would build in the original folder for every copy.
 std::string server_problem(const std::vector<std::string>& command);
 
+// The same for the date alone. `offset` is what the time zone must be ahead of UTC then.
+std::string probe_date(Language lang, const std::vector<std::string>& command, const std::string& date,
+                       std::optional<int> offset, const EnvChanges& env, const std::filesystem::path& scratch);
+
 // Body of the hidden --self-probe option.
 int self_probe();
 void set_self_path(std::string path);
+const std::string& self_path();
 
 }  // namespace rse

@@ -13,7 +13,7 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist/$name:/out" quay.io/pypa/manylin
     cmake --build /tmp/build -j4
     /tmp/build/tests/unit
     install -s -m 755 /tmp/build/rselsewhere /out/
-    needs=$(objdump -T /out/rselsewhere | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1)
+    needs=$(objdump -T /out/rselsewhere /tmp/build/librseclock.so | grep -o "GLIBC_[0-9.]*" | sort -Vu | tail -1)
     echo "needs $needs"
     [ "$(printf "%s\nGLIBC_2.17\n" "$needs" | sort -V | tail -1)" = GLIBC_2.17 ]'
 

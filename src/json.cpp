@@ -1,5 +1,6 @@
 #include "json.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace rse {
@@ -49,6 +50,8 @@ const char* result(Outcome o) {
 
 std::string cause(const std::string& c) {
     if (c.empty()) return "null";
+    if (c.rfind("this date", 0) == 0) return "\"this_date_or_flaky\"";
+    if (c.rfind("any other date", 0) == 0) return "\"any_date\"";
     if (c == cause_of(true, false)) return "\"language\"";
     if (c == cause_of(false, true)) return "\"time_zone\"";
     return c == cause_of(true, true) ? "\"either\"" : "\"together_or_flaky\"";
@@ -82,14 +85,26 @@ std::string json_string(std::string_view s) {
 }
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
-                        const std::vector<CountryReport>& countries, const std::vector<std::string>& hidden_locales,
+                        const std::vector<CountryReport>& reports, const std::vector<std::string>& hidden_locales,
                         int exit_code, std::string_view version) {
     auto name = [](const auto& s) { return json_string(s); };
     std::vector<std::string> failing;
     for (const auto& [test, detail] : base.failures) failing.push_back(test);
-    int count[4] = {};
-    for (const auto& r : countries) ++count[static_cast<int>(r.outcome)];
-    auto total = [&](Outcome o) { return std::to_string(count[static_cast<int>(o)]); };
+    std::vector<CountryReport> countries, dates;
+    for (const auto& r : reports) (r.day ? dates : countries).push_back(r);
+    auto differences = [](const CountryReport& r) {
+        return array(r.differences, [](const Difference& d) {
+            return "\n        {\"test\": " + json_string(d.test) + ", \"cause\": " + cause(d.cause) +
+                   ", \"detail\": " + text(d.detail) + "}";
+        });
+    };
+    auto totals = [](const std::vector<CountryReport>& list) {
+        std::string line;
+        for (Outcome o : {Outcome::same, Outcome::differs, Outcome::incomplete, Outcome::not_applied})
+            line += (line.empty() ? "{" : ", ") + json_string(result(o)) + ": " +
+                    std::to_string(std::count_if(list.begin(), list.end(), [&](const auto& r) { return r.outcome == o; }));
+        return line + "}";
+    };
 
     std::string out = "{\n  \"schema_version\": " + std::to_string(kJsonSchema) + ",\n";
     out += "  \"rselsewhere\": " + json_string(version) + ",\n";
@@ -116,15 +131,25 @@ std::string json_report(const Options& options, Language language, Parts checked
         out += "      \"checked\": " + parts(applied && checked.language, applied && checked.zone) + ",\n";
         out += "      \"reason\": " + text(r.reason.empty() ? r.missing : r.reason) + ",\n";
         out += "      \"tests_run\": " + number(applied ? r.ran : -1) + ",\n";
-        out += "      \"differences\": " + array(r.differences, [](const Difference& d) {
-            return "\n        {\"test\": " + json_string(d.test) + ", \"cause\": " + cause(d.cause) +
-                   ", \"detail\": " + text(d.detail) + "}";
-        }) + "\n    }";
+        out += "      \"differences\": " + differences(r) + "\n    }";
     }
     out += countries.empty() ? "],\n" : "\n  ],\n";
+    out += "  \"dates\": [";
+    for (size_t i = 0; i < dates.size(); ++i) {
+        const CountryReport& r = dates[i];
+        out += i ? ",\n    {\n" : "\n    {\n";
+        out += "      \"name\": " + text(r.day->name) + ",\n";
+        out += "      \"date\": " + json_string(r.day->date()) + ",\n";
+        out += "      \"time_zone\": " + text(r.day->zone) + ",\n";
+        out += std::string("      \"result\": \"") + result(r.outcome) + "\",\n";
+        out += "      \"reason\": " + text(r.reason.empty() ? r.missing : r.reason) + ",\n";
+        out += "      \"tests_run\": " + number(r.outcome != Outcome::not_applied ? r.ran : -1) + ",\n";
+        out += "      \"differences\": " + differences(r) + "\n    }";
+    }
+    out += dates.empty() ? "],\n" : "\n  ],\n";
     out += "  \"hidden_locales\": " + array(hidden_locales, name) + ",\n";
-    out += "  \"summary\": {\"same\": " + total(Outcome::same) + ", \"differs\": " + total(Outcome::differs) +
-           ", \"incomplete\": " + total(Outcome::incomplete) + ", \"not_applied\": " + total(Outcome::not_applied) + "},\n";
+    out += "  \"summary\": " + totals(countries) + ",\n";
+    out += "  \"dates_summary\": " + totals(dates) + ",\n";
     return out + "  \"exit_code\": " + std::to_string(exit_code) + "\n}\n";
 }
 

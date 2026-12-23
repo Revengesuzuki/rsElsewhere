@@ -29,7 +29,9 @@ public class RsProbe {
         Locale l = Locale.getDefault();
         TimeZone z = TimeZone.getDefault();
         System.out.println("probe " + or(l.getLanguage()) + " " + or(l.getCountry()) + " "
-            + z.getOffset(1799971200000L) / 60000 + " " + z.getOffset(1815609600000L) / 60000);
+            + z.getOffset(1799971200000L) / 60000 + " " + z.getOffset(1815609600000L) / 60000 + " "
+            + new java.text.SimpleDateFormat("yyyy-MM-dd ", Locale.ROOT).format(new Date())
+            + z.getOffset(System.currentTimeMillis()) / 60000);
     }
 }
 )";
@@ -39,8 +41,10 @@ constexpr const char* kJsProbe =
     "const o=Intl.DateTimeFormat().resolvedOptions(),"
     "l=Intl.NumberFormat.supportedLocalesOf('fr').length||/^en/.test(o.locale)?new Intl.Locale(o.locale)"
     ":{language:'english-only'},"
-    "f=s=>-new Date(s*1000).getTimezoneOffset();"
-    "console.log('probe',l.language,l.region||'-',f(1799971200),f(1815609600))";
+    "f=s=>-new Date(s*1000).getTimezoneOffset(),"
+    "d=new Date(),p=n=>String(n).padStart(2,'0');"
+    "console.log('probe',l.language,l.region||'-',f(1799971200),f(1815609600),"
+    "d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate()),-d.getTimezoneOffset())";
 
 // musl accepts any locale name and then ignores it, so also try one that cannot exist.
 constexpr const char* kFakeLocale = "xx_XX.UTF-8";
@@ -53,7 +57,7 @@ constexpr const char* kPythonProbe =
     "except locale.Error: pass\n"
     "p=(n.split('.')[0].split('@')[0]+'_-').split('_')\n"
     "f=lambda s:int(d.datetime.fromtimestamp(s,d.timezone.utc).astimezone().utcoffset().total_seconds()//60)\n"
-    "print('probe',p[0],p[1],f(1799971200),f(1815609600))\n";
+    "print('probe',p[0],p[1],f(1799971200),f(1815609600),d.date.today(),f(d.datetime.now().timestamp()))\n";
 
 constexpr const char* kCsharpProbe = R"(using System;
 using System.Globalization;
@@ -62,7 +66,7 @@ if (name[0] is not ("" or "en") && !Array.Exists(CultureInfo.GetCultures(Culture
     name = new[] { "english-only" };
 int Offset(long s) => (int)TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeSeconds(s)).TotalMinutes;
 Console.WriteLine(FormattableString.Invariant(
-    $"probe {(name[0] == "" ? "-" : name[0])} {(name.Length > 1 ? name[^1] : "-")} {Offset(1799971200)} {Offset(1815609600)}"));
+    $"probe {(name[0] == "" ? "-" : name[0])} {(name.Length > 1 ? name[^1] : "-")} {Offset(1799971200)} {Offset(1815609600)} {DateTime.Now:yyyy-MM-dd} {Offset(DateTimeOffset.UtcNow.ToUnixTimeSeconds())}"));
 )";
 
 // Targets whatever SDK is installed and needs no packages, so nothing is downloaded.
@@ -89,7 +93,10 @@ func offset(s int64) int {
 	return o / 60
 }
 
-func main() { fmt.Println("probe - -", offset(1799971200), offset(1815609600)) }
+func main() {
+	now := time.Now()
+	fmt.Println("probe - -", offset(1799971200), offset(1815609600), now.Format("2006-01-02"), offset(now.Unix()))
+}
 )";
 
 // intl reads the environment by itself, everything else needs setlocale().
@@ -99,21 +106,26 @@ constexpr const char* kPhpProbe =
     "if(setlocale(LC_ALL,'xx_XX.UTF-8'))$n='no-locales';"
     "$p=explode('_',preg_replace('/[.@].*/','',$n));"
     "echo 'probe ',$p[0],' ',count($p)>1?end($p):'-',' ',intdiv((int)date('Z',1799971200),60),"
-    "' ',intdiv((int)date('Z',1815609600),60),\"\\n\";";
+    "' ',intdiv((int)date('Z',1815609600),60),date(' Y-m-d '),intdiv((int)date('Z'),60),\"\\n\";";
 
 constexpr const char* kRubyProbe =
-    "f=->(s){Time.at(s).utc_offset/60};puts \"probe - - #{f[1799971200]} #{f[1815609600]}\"";
+    "f=->(s){Time.at(s).utc_offset/60};t=Time.now;"
+    "puts \"probe - - #{f[1799971200]} #{f[1815609600]} #{t.strftime('%Y-%m-%d')} #{f[t]}\"";
 
 constexpr const char* kSwiftProbe = R"(import Foundation
 func offset(_ s: Double) -> Int { TimeZone.current.secondsFromGMT(for: Date(timeIntervalSince1970: s)) / 60 }
-print("probe - -", offset(1799971200), offset(1815609600))
+let now = Date(), format = DateFormatter()
+format.locale = Locale(identifier: "en_US_POSIX")
+format.dateFormat = "yyyy-MM-dd"
+print("probe - -", offset(1799971200), offset(1815609600), format.string(from: now), offset(now.timeIntervalSince1970))
 )";
 
 constexpr const char* kDartProbe = R"(import 'dart:io';
 void main() {
   final p = Platform.localeName.split(RegExp('[.@]')).first.split(RegExp('[_-]'));
   int offset(int s) => DateTime.fromMillisecondsSinceEpoch(s * 1000).timeZoneOffset.inMinutes;
-  print('probe ${p.first} ${p.length > 1 ? p.last : '-'} ${offset(1799971200)} ${offset(1815609600)}');
+  print('probe ${p.first} ${p.length > 1 ? p.last : '-'} ${offset(1799971200)} ${offset(1815609600)} '
+      '${DateTime.now().toIso8601String().substring(0, 10)} ${DateTime.now().timeZoneOffset.inMinutes}');
 }
 )";
 
@@ -124,34 +136,40 @@ constexpr const char* kRProbe =
     "p<-c(strsplit(sub('[.@].*','',n),'_')[[1]],'-');"
     "f<-function(s){z<-format(as.POSIXct(s,origin='1970-01-01'),'%z');m<-as.integer(substring(z,2));"
     "(if(startsWith(z,'-'))-1L else 1L)*(m%/%100L*60L+m%%100L)};"
-    "cat('\nprobe',p[1],p[2],f(1799971200),f(1815609600),'\n')";
+    "cat('\nprobe',p[1],p[2],f(1799971200),f(1815609600),format(Sys.time(),'%Y-%m-%d'),f(Sys.time()),'\n')";
 
 constexpr const char* kElixirProbe =
     "f = fn s -> u = :calendar.gregorian_seconds_to_datetime(s + 62167219200); "
     "l = :calendar.universal_time_to_local_time(u); "
     "div(:calendar.datetime_to_gregorian_seconds(l) - s - 62167219200, 60) end; "
-    "IO.puts(\"probe - - #{f.(1799971200)} #{f.(1815609600)}\")";
+    "{{y, m, d}, _} = :calendar.local_time(); two = fn n -> String.pad_leading(\"#{n}\", 2, \"0\") end; "
+    "IO.puts(\"probe - - #{f.(1799971200)} #{f.(1815609600)} #{y}-#{two.(m)}-#{two.(d)} #{f.(System.os_time(:second))}\")";
 
-// Both dates are in the middle of a month, so the day of the year never wraps.
+// The day of the year wraps on New Year, so the year goes first.
 constexpr const char* kLuaProbe =
     "local n=os.setlocale('') or 'C' "
     "local l,r=n:match('^(%a+)_(%a+)') "
     "if os.setlocale('xx_XX.UTF-8') then l,r='no-locales','-' end "
     "local function f(s) local a,b=os.date('*t',s),os.date('!*t',s) "
-    "return ((a.yday-b.yday)*24+a.hour-b.hour)*60+a.min-b.min end "
-    "print(string.format('probe %s %s %d %d',l or 'C',r or '-',f(1799971200),f(1815609600)))";
+    "local y=a.year-b.year y=y~=0 and y or a.yday-b.yday "
+    "return (y*24+a.hour-b.hour)*60+a.min-b.min end "
+    "print(string.format('probe %s %s %d %d %s %d',l or 'C',r or '-',f(1799971200),f(1815609600),"
+    "os.date('%Y-%m-%d'),f(os.time())))";
 
 // Perl keeps LC_NUMERIC at "C" outside "use locale", so ask for one category and not for all.
 constexpr const char* kPerlProbe =
     "use POSIX qw(setlocale LC_ALL LC_TIME);setlocale(LC_ALL,'');my $n=setlocale(LC_TIME)||'C';"
     "$n='no-locales' if setlocale(LC_ALL,'xx_XX.UTF-8');"
     "my($l,$r)=split /_/,$n=~s/[.@].*//r;"
-    "sub f{my@a=localtime$_[0];my@b=gmtime$_[0];(($a[7]-$b[7])*24+$a[2]-$b[2])*60+$a[1]-$b[1]}"
-    "print join(' ','probe',$l,$r||'-',f(1799971200),f(1815609600)),\"\\n\";";
+    "sub f{my@a=localtime$_[0];my@b=gmtime$_[0];((($a[5]<=>$b[5]||$a[7]-$b[7]))*24+$a[2]-$b[2])*60+$a[1]-$b[1]}"
+    "my@t=localtime;print join(' ','probe',$l,$r||'-',f(1799971200),f(1815609600),"
+    "sprintf('%d-%02d-%02d',$t[5]+1900,$t[4]+1,$t[3]),f(time)),\"\\n\";";
 
 struct Seen {
     std::string language, region;
     int winter = 0, summer = 0;
+    std::string today;  // these two are for --dates
+    int now = 0;
 };
 
 std::optional<Seen> parse_probe(const std::string& output) {
@@ -163,6 +181,7 @@ std::optional<Seen> parse_probe(const std::string& output) {
         std::string tag;
         Seen s;
         if (!(words >> tag >> s.language >> s.region >> s.winter >> s.summer) || tag != "probe") continue;
+        words >> s.today >> s.now;
         // Java before 17 still answers with the old codes.
         if (s.language == "iw") s.language = "he";
         if (s.language == "in") s.language = "id";
@@ -261,11 +280,6 @@ int offset_minutes(std::time_t t) {
     return static_cast<int>(local.tm_gmtoff / 60);
 }
 
-bool zone_exists(const std::string& zone) {
-    std::string dir = env_or_empty("TZDIR");
-    return fs::exists(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone);
-}
-
 // Debian only installs "lua5.4", others only "lua" or "luajit".
 std::string lua_program(const std::vector<std::string>& command) {
     if (!command.empty() && base_name(command[0]).rfind("lua", 0) == 0 && base_name(command[0]) != "luarocks")
@@ -298,6 +312,11 @@ bool system_has(const std::string& name) {
 }
 
 }  // namespace
+
+bool zone_exists(const std::string& zone) {
+    std::string dir = env_or_empty("TZDIR");
+    return fs::exists(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone);
+}
 
 std::string_view language_name(Language l) {
     switch (l) {
@@ -511,22 +530,9 @@ EnvChanges settings_env(Language lang, const Country& c, Parts parts, LocaleStor
     return env;
 }
 
-std::string probe(Language lang, const std::vector<std::string>& command, const Country& c, Parts parts,
-                  const EnvChanges& env, LocaleStore& locales) {
-    const fs::path& scratch = locales.scratch();
-    if (parts.zone && !zone_exists(c.zone)) return "no time zone data for " + c.zone;
-
-    // Each test binary reads the variables itself; follows() has looked at Cargo.lock.
-    if (lang == Language::rust) return {};
-
-    // These read the C library's locales. Ask the library itself: a PHP built with GNU
-    // gettext says a missing locale was set.
-    const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
-                           lang == Language::r || lang == Language::lua || lang == Language::perl ||
-                           lang == Language::other;
-    if (parts.language && c_library)
-        if (const auto& entry = locales.get(c.posix_locale()); !entry.available) return entry.problem;
-
+// The small program that says what this runtime sees. Fills `problem` when it cannot be built.
+static std::vector<std::string> probe_command(Language lang, const std::vector<std::string>& command,
+                                              const fs::path& scratch, std::string& problem) {
     std::vector<std::string> argv;
     if (runs_on_jvm(lang)) {
         fs::path source = scratch / "RsProbe.java";
@@ -550,7 +556,7 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
             run_process({"dotnet", "build", (project / "probe.csproj").string(), "-o", (project / "out").string(),
                          "-nodeReuse:false"}, {{"DOTNET_CLI_TELEMETRY_OPTOUT", "1"}}, std::chrono::seconds(180));
         }
-        if (!fs::exists(built)) return "could not run a check with dotnet";
+        if (!fs::exists(built)) return problem = "could not run a check with dotnet", argv;
         argv = {"dotnet", built.string()};
     } else if (lang == Language::go) {
         fs::path source = scratch / "probe.go";
@@ -566,7 +572,7 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
             std::ofstream(source) << kSwiftProbe;
             run_process({"swiftc", source.string(), "-o", built.string()}, {}, std::chrono::seconds(180));
         }
-        if (!fs::exists(built)) return "could not run a check with swiftc";
+        if (!fs::exists(built)) return problem = "could not run a check with swiftc", argv;
         argv = {built.string()};
     } else if (lang == Language::dart) {
         const fs::path source = scratch / "probe.dart";
@@ -583,7 +589,27 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
     } else {
         argv = {g_self, "--self-probe"};
     }
+    return argv;
+}
 
+std::string probe(Language lang, const std::vector<std::string>& command, const Country& c, Parts parts,
+                  const EnvChanges& env, LocaleStore& locales) {
+    if (parts.zone && !zone_exists(c.zone)) return "no time zone data for " + c.zone;
+
+    // Each test binary reads the variables itself; follows() has looked at Cargo.lock.
+    if (lang == Language::rust) return {};
+
+    // These read the C library's locales. Ask the library itself: a PHP built with GNU
+    // gettext says a missing locale was set.
+    const bool c_library = lang == Language::python || lang == Language::cpp || lang == Language::php ||
+                           lang == Language::r || lang == Language::lua || lang == Language::perl ||
+                           lang == Language::other;
+    if (parts.language && c_library)
+        if (const auto& entry = locales.get(c.posix_locale()); !entry.available) return entry.problem;
+
+    std::string problem;
+    const auto argv = probe_command(lang, command, locales.scratch(), problem);
+    if (!problem.empty()) return problem;
     auto seen = run_probe(argv, env);
     if (!seen) return "could not run a check with " + base_name(argv[0]);
     if (ignores_language(lang)) parts.language = false;
@@ -599,6 +625,20 @@ std::string probe(Language lang, const std::vector<std::string>& command, const 
         if (!want || want->winter != seen->winter || want->summer != seen->summer)
             return base_name(argv[0]) + " did not switch to " + c.zone;
     }
+    return {};
+}
+
+std::string probe_date(Language lang, const std::vector<std::string>& command, const std::string& date,
+                       std::optional<int> offset, const EnvChanges& env, const fs::path& scratch) {
+    if (lang == Language::rust) return {};  // needs a crate to know the local date, so only the tests can tell
+    std::string problem;
+    const auto argv = probe_command(lang, command, scratch, problem);
+    if (!problem.empty()) return problem;
+    const std::string program = argv[0] == g_self ? "a C program" : base_name(argv[0]);
+    const auto seen = run_probe(argv, env);
+    if (!seen) return "could not run a check with " + program;
+    if (seen->today != date) return program + " still sees " + seen->today + " instead of " + date;
+    if (offset && seen->now != *offset) return program + " has other rules for this time zone on " + date;
     return {};
 }
 
@@ -688,6 +728,7 @@ std::string sbt_problem(const std::vector<std::string>& cmd, const fs::path& dir
 bool sbt_server_running(const fs::path& dir) { return fs::exists(dir / "project/target/active.json"); }
 
 void set_self_path(std::string path) { g_self = std::move(path); }
+const std::string& self_path() { return g_self; }
 
 int self_probe() {
     const char* set = std::setlocale(LC_ALL, "");
@@ -697,8 +738,11 @@ int self_probe() {
     size_t cut = name.find('_');
     std::string lang = name.substr(0, cut);
     std::string region = cut == std::string::npos ? "-" : name.substr(cut + 1);
-    std::printf("probe %s %s %d %d\n", lang.c_str(), region.c_str(), offset_minutes(kWinter),
-                offset_minutes(kSummer));
+    const std::time_t now = std::time(nullptr);
+    std::tm t{};
+    localtime_r(&now, &t);
+    std::printf("probe %s %s %d %d %d-%02d-%02d %d\n", lang.c_str(), region.c_str(), offset_minutes(kWinter),
+                offset_minutes(kSummer), t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, offset_minutes(now));
     return 0;
 }
 

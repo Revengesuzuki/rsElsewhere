@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0
+
+- Added `--dates`, which runs the tests on a leap day, at the end of a year or a month, on New Year, on a day without a midnight, or on any date you name. The clock of the computer stays as it is.
+- A failure on another date is tried again on an ordinary day, so a leap-day bug and a certificate that has run out are told apart.
+- The JSON report has a new list, `dates`, and the action a new input of that name.
+- Everything 1.0 promised still works. Without `--dates` nothing has changed.
+
 ## 1.1.0
 
 - Added Scala, R, Perl, Dart, Lua, Elixir and Swift. Dart and Lua follow the system language only if the code asks for it, Elixir and Swift never do.

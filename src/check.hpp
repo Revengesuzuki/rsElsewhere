@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "copies.hpp"
+#include "dates.hpp"
 #include "results.hpp"
 #include "settings.hpp"
 
@@ -17,6 +18,7 @@ namespace rse {
 struct Options {
     std::vector<std::string> command;
     std::vector<Country> countries;
+    std::vector<Day> days;
     Parts parts;
     std::optional<Language> language;
     std::vector<std::filesystem::path> junit;
@@ -38,6 +40,7 @@ struct Difference {
 
 struct CountryReport {
     Country country;
+    std::optional<Day> day;  // set when a date was tried and not a country
     Outcome outcome = Outcome::same;
     std::string reason;  // why a setting was not applied
     std::string only;    // "time zone" when that is all this language can show
@@ -73,6 +76,7 @@ public:
     Follows follows() const { return rse::follows(language_, dir_); }
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
+    CountryReport check(const Day& day, const Baseline& base);
 
     // Copies the project for options.jobs runs at a time. Returns why it cannot, or empty.
     std::string prepare_copies();
@@ -102,6 +106,10 @@ private:
     };
     // `copy` is the number of a copy, or -1 for the original folder.
     Run run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy = -1);
+    // One run on another date. Fills in `why` when the tests did not see it.
+    Run run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why);
+    // Remembers in the report what the first run said about the tests that ran.
+    std::map<std::string, std::string> failures(const Run& r, const Baseline& base, CountryReport* first) const;
     // Why the settings do not reach the tests, or empty.
     std::string unreached(const Country& country, const EnvChanges& env);
     // Fills in the result of a run without new failures.

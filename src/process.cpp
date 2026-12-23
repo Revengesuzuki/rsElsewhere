@@ -45,9 +45,8 @@ std::vector<char*> pointers(std::vector<std::string>& strings) {
 }
 
 // execvpe is a GNU extension, so look the program up ourselves.
-std::string find_program(const std::string& name) {
+std::string find_program(const std::string& name, std::string path) {
     if (name.find('/') != std::string::npos) return name;
-    std::string path = env_or_empty("PATH");
     for (size_t start = 0; start <= path.size();) {
         size_t end = path.find(':', start);
         if (end == std::string::npos) end = path.size();
@@ -128,7 +127,9 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
                       std::chrono::milliseconds timeout, const Place* place) {
     using clock = std::chrono::steady_clock;
     RunResult result;
-    const std::string program = argv.empty() ? "" : find_program(argv[0]);
+    const auto changed = env.find("PATH");
+    const std::string path = changed != env.end() && changed->second ? *changed->second : env_or_empty("PATH");
+    const std::string program = argv.empty() ? "" : find_program(argv[0], path);
     if (program.empty()) {
         result.started = false;
         result.exit_code = 127;
