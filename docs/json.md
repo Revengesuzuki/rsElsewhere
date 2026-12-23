@@ -9,11 +9,12 @@
 | `command` | list of strings | Your test command |
 | `language` | string | The language whose settings were changed, such as `"Python"`, or `"other"` |
 | `home` | object | The two runs with your own settings |
-| `countries` | list of objects | One per country, in the order they were asked for. Empty when the tests fail at home, when no setting can reach them, or when only dates were asked for |
+| `countries` | list of objects | One per country, in the order they were asked for. Empty when the tests fail at home, when no setting can reach them, or when only dates or places were asked for |
 | `dates` | list of objects | One per date, in the order they were asked for. Empty without `--dates` |
+| `places` | list of objects | One per place, in the order they were asked for. Empty without `--places` |
 | `hidden_locales` | list of strings | Installed locales the tests could not see during the run |
 | `summary` | object | How many countries had each `result`. Dates are not counted here |
-| `dates_summary` | object | The same for dates |
+| `dates_summary`, `places_summary` | object | The same for dates and for places |
 | `exit_code` | number | The exit code of the program |
 
 `home`:
@@ -52,3 +53,13 @@ Each entry of `dates`:
 | `result`, `reason`, `tests_run`, `differences` | | As for a country |
 
 The `cause` of a difference here is `this_date_or_flaky`, `any_date` (it also fails on an ordinary day two weeks away), `time_zone`, or null.
+
+Each entry of `places`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | `temp-with-space` or `one-cpu` |
+| `result`, `reason`, `tests_run`, `differences` | | As for a country |
+| `failed_once` | list of strings | Tests that failed at first and passed when tried again. They are not differences |
+
+The `cause` of a difference here is `space`, `any_temp_folder` (it also fails in a temporary folder without a space), `one_cpu`, or null.

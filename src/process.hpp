@@ -32,8 +32,12 @@ struct Place {
 
 // Runs argv in its own process group. The parent's environment never changes.
 // With a place, whatever the command leaves behind is stopped as well.
+// one_cpu keeps it and everything it starts on a single processor (Linux).
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
-                      std::chrono::milliseconds timeout, const Place* place = nullptr);
+                      std::chrono::milliseconds timeout, const Place* place = nullptr, bool one_cpu = false);
+
+// How many processors a program started here may use, or 0 when that cannot be limited.
+int usable_cpus();
 
 // Ctrl-C, SIGTERM and SIGHUP stop the running child, then let us clean up.
 void install_signal_handlers();

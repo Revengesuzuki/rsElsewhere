@@ -403,6 +403,65 @@ elif which == "dates":
             assert "NOT APPLIED" in run(tmp, "--dates", "leap-day", "--lang", lang, "--", "/bin/true", code=3)
     for wrong in "2027-02-29", "2027-13-01", "1960-01-01", "someday", "2027-01-01@No/Where", "2027-01-01@../x", "":
         run(fixtures, "--dates", wrong, "--", "true", code=2)
+elif which in ("places-python", "places-javascript"):
+    if which == "places-python":
+        cmd = [sys.executable, "test_places.py"]
+        clean = [*cmd, "Places.test_clean"]
+    else:
+        need("node")
+        cmd = ["node", "--test"]
+        clean = [*cmd, "--test-name-pattern=clean"]
+    cpus = len(os.sched_getaffinity(0)) if sys.platform == "linux" else 0
+    assert cpus != 1, "this needs a computer with two processors"
+    out = run(fixtures / "places", "--places", "all", *(["--lang", "python"] if "python" in which else []), "--", *cmd, code=1)
+    space, one = block(out, "temp with space"), block(out, "one cpu")
+    assert "copy" in space and "pool" not in space and "cause: the space" in space
+    assert "copy" not in one and ("pool" in one and "cause: one processor" in one if cpus else "NOT APPLIED" in one)
+    assert "clean" not in out.lower().replace(which, "")
+    run(fixtures / "places", "--places", "all", "--", *clean, code=0 if cpus else 3)
+elif which == "places":
+    with tempfile.TemporaryDirectory() as tmp:
+        t = pathlib.Path(tmp) / "t.py"
+
+        def unittests(body):
+            t.write_text("import os, pathlib, tempfile, unittest\nclass T(unittest.TestCase):\n" + body + "unittest.main()\n")
+
+        cmd = ["--places", "temp-with-space", "--json", "r.json", "--", sys.executable, "t.py"]
+        # Not the space but the author's own folder.
+        unittests("    def test_home(self):\n"
+                  "        with tempfile.TemporaryDirectory() as f: self.assertFalse('rselsewhere-' in f)\n")
+        assert "cause: any other temporary folder" in run(tmp, *cmd, code=1)
+        r = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
+        assert r["countries"] == r["dates"] == [] and r["places_summary"]["differs"] == 1
+        assert r["places"][0]["differences"][0]["cause"] == "any_temp_folder"
+        # Fails the first time only.
+        unittests("    def test_once(self):\n"
+                  "        with tempfile.TemporaryDirectory() as f:\n"
+                  "            seen = pathlib.Path('seen'); first = ' ' in f and not seen.exists()\n"
+                  "            if first: seen.touch()\n"
+                  "            self.assertFalse(first)\n")
+        assert "passed, 1 failed once and passed when tried again" in run(tmp, *cmd, code=0)
+        r = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))
+        assert r["places"][0]["result"] == "same" and len(r["places"][0]["failed_once"]) == 1
+        # Tests that write no temporary file show nothing.
+        unittests("    def test_a(self): pass\n")
+        out = run(tmp, *cmd, code=3)
+        assert "NOT APPLIED" in out and "passed" not in block(out, "temp with space")
+        # What a script without quotes writes next to the folder goes away with it.
+        before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
+        run(tmp, "--places", "temp-with-space", "--", "sh", "-c", "echo x > $TMPDIR/x; mktemp -p \"$TMPDIR\" >/dev/null", code=0)
+        assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
+    assert "NOT APPLIED" in run(fixtures, "--places", "temp-with-space", "--lang", "java", "--", "true", code=3)
+    if sys.platform == "linux" and shutil.which("taskset"):
+        out = subprocess.run(["taskset", "-c", str(min(os.sched_getaffinity(0))), exe, "--places", "one-cpu", "--", "true"],
+                             cwd=fixtures, env=env, capture_output=True, text=True)
+        assert out.returncode == 3 and "only one processor here anyway" in out.stdout
+    # The other options go together with it, and nothing changes without it.
+    out = run(fixtures / "places", "--only", "NP:zone", "--dates", "2027-06-15", "--places", "temp-with-space", "--", sys.executable,
+              "test_places.py", "Places.test_clean", code=0 if not mac else 3)
+    assert "3 checked" in out or mac
+    for wrong in "space", "", ",":
+        run(fixtures, "--places", wrong, "--", "true", code=2)
 elif which == "dates-python":
     f = fixtures / "dates/python"
     dates(f, sys.executable, "test_dates.py", clean=[sys.executable, "test_dates.py", "Dates.test_clean"])
@@ -496,7 +555,7 @@ elif which == "stable":
         assert country["result"] == "differs" and country["checked"] == ["time_zone"]
         assert country["differences"][0].keys() >= {"test", "cause", "detail"}
         assert r["summary"].keys() == {"same", "differs", "incomplete", "not_applied"}
-        assert r["dates"] == []
+        assert r["dates"] == r["places"] == []
         run(tmp, "--dates", "leap-day,2027-06-15@Asia/Tokyo", "--json", "r.json", *cmd, code=1 if not mac else 3)
         found = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))["dates"]
         assert found[0].keys() >= {"name", "date", "time_zone", "result", "reason", "tests_run", "differences"}
@@ -509,7 +568,7 @@ elif which == "stable":
     for flag in "--version", "--help":
         run(fixtures, flag, code=0)
     action = (fixtures.parent.parent / "action.yml").read_text()
-    for name in "command", "countries", "dates", "jobs", "options", "working-directory":
+    for name in "command", "countries", "dates", "places", "jobs", "options", "working-directory":
         assert f"\n  {name}:\n" in action
     helper = (fixtures.parent.parent / "cpp/rselsewhere.cmake").read_text()
     assert "function(rselsewhere_test" in helper and "STREAMS" in helper

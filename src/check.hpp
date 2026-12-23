@@ -19,6 +19,7 @@ struct Options {
     std::vector<std::string> command;
     std::vector<Country> countries;
     std::vector<Day> days;
+    std::vector<std::string> places;  // out of place_names()
     Parts parts;
     std::optional<Language> language;
     std::string lang_given;    // as typed after --lang
@@ -42,6 +43,8 @@ struct Difference {
 struct CountryReport {
     Country country;
     std::optional<Day> day;  // set when a date was tried and not a country
+    std::string place;       // the same for a place
+    std::vector<std::string> once;  // failed at first, but not when tried again
     Outcome outcome = Outcome::same;
     std::string reason;  // why a setting was not applied
     std::string only;    // "time zone" when that is all this language can show
@@ -75,6 +78,9 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
 
 // "3 of 120 tests did not run here", or empty.
 std::string missing_tests(const Baseline& base, const TestResults& run);
+// Other things that change when the tests run on another computer.
+const std::vector<std::string>& place_names();
+
 std::string last_lines(const std::string& text, size_t count);
 std::string cause_of(bool with_language, bool with_zone);
 
@@ -88,6 +94,7 @@ public:
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
     CountryReport check(const Day& day, const Baseline& base);
+    CountryReport check_place(const std::string& place, const Baseline& base);
 
     // Copies the project for options.jobs runs at a time. Returns why it cannot, or empty.
     std::string prepare_copies();
@@ -119,7 +126,9 @@ private:
         TestResults tests;
     };
     // `copy` is the number of a copy, or -1 for the original folder.
-    Run run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy = -1);
+    Run run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy = -1, bool one_cpu = false);
+    // One run with a temporary folder of this name. Fills in `why` when nothing was written there.
+    Run run_with_temp(const std::string& name, const Baseline& base, const std::string& log_name, std::string& why);
     Baseline home_runs();
     // One run on another date. Fills in `why` when the tests did not see it.
     Run run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why);

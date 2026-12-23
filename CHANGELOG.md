@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.2.0
+
+- Added `--places`, which runs the tests as if on another computer: with a space in the name of the temporary folder (`temp-with-space`) or with a single processor (`one-cpu`). Without it nothing has changed.
+- The JSON report has new fields, `places` and `places_summary`, and the action a new input `places`.
+
 ## 2.1.0
 
 Tried on known projects in the seven languages that 1.1 added. If you compared a project that already has failing tests, or that uses tinytest, RUnit or testthat, run it again: some of these could read `passed` although a test had failed.

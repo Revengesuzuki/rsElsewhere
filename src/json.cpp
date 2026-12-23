@@ -52,6 +52,9 @@ std::string cause(const std::string& c) {
     if (c.empty()) return "null";
     if (c.rfind("this date", 0) == 0) return "\"this_date_or_flaky\"";
     if (c.rfind("any other date", 0) == 0) return "\"any_date\"";
+    if (c.rfind("the space", 0) == 0) return "\"space\"";
+    if (c.rfind("any other temporary", 0) == 0) return "\"any_temp_folder\"";
+    if (c == "one processor") return "\"one_cpu\"";
     if (c == cause_of(true, false)) return "\"language\"";
     if (c == cause_of(false, true)) return "\"time_zone\"";
     return c == cause_of(true, true) ? "\"either\"" : "\"together_or_flaky\"";
@@ -90,8 +93,8 @@ std::string json_report(const Options& options, Language language, Parts checked
     auto name = [](const auto& s) { return json_string(s); };
     std::vector<std::string> failing;
     for (const auto& [test, detail] : base.failures) failing.push_back(test);
-    std::vector<CountryReport> countries, dates;
-    for (const auto& r : reports) (r.day ? dates : countries).push_back(r);
+    std::vector<CountryReport> countries, dates, places;
+    for (const auto& r : reports) (r.day ? dates : r.place.empty() ? countries : places).push_back(r);
     auto differences = [](const CountryReport& r) {
         return array(r.differences, [](const Difference& d) {
             return "\n        {\"test\": " + json_string(d.test) + ", \"cause\": " + cause(d.cause) +
@@ -147,9 +150,22 @@ std::string json_report(const Options& options, Language language, Parts checked
         out += "      \"differences\": " + differences(r) + "\n    }";
     }
     out += dates.empty() ? "],\n" : "\n  ],\n";
+    out += "  \"places\": [";
+    for (size_t i = 0; i < places.size(); ++i) {
+        const CountryReport& r = places[i];
+        out += i ? ",\n    {\n" : "\n    {\n";
+        out += "      \"name\": " + json_string(r.place) + ",\n";
+        out += std::string("      \"result\": \"") + result(r.outcome) + "\",\n";
+        out += "      \"reason\": " + text(r.reason.empty() ? r.missing : r.reason) + ",\n";
+        out += "      \"tests_run\": " + number(r.outcome != Outcome::not_applied ? r.ran : -1) + ",\n";
+        out += "      \"failed_once\": " + array(r.once, name) + ",\n";
+        out += "      \"differences\": " + differences(r) + "\n    }";
+    }
+    out += places.empty() ? "],\n" : "\n  ],\n";
     out += "  \"hidden_locales\": " + array(hidden_locales, name) + ",\n";
     out += "  \"summary\": " + totals(countries) + ",\n";
     out += "  \"dates_summary\": " + totals(dates) + ",\n";
+    out += "  \"places_summary\": " + totals(places) + ",\n";
     return out + "  \"exit_code\": " + std::to_string(exit_code) + "\n}\n";
 }
 

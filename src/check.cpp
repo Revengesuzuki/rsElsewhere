@@ -95,7 +95,7 @@ Checker::Checker(const Options& options)
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
 }
 
-Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy) {
+Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy, bool one_cpu) {
     env["RSELSEWHERE"] = marker().string();  // cpp/rselsewhere.hpp creates this file
     auto append = [&](const char* name, const std::string& text, const char* between = " ") {
         const auto set = env.find(name);
@@ -123,8 +123,8 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         reports.push_back(dir);
     }
 
-    if (copy >= 0 || env.count("RSELSEWHERE_CLOCK")) {
-        // Servers of build tools live on after the run and would keep its folder or its date.
+    if (copy >= 0 || one_cpu || env.count("RSELSEWHERE_CLOCK") || env.count("TMPDIR")) {
+        // Servers of build tools live on after the run and would keep its folder, its date or its processor.
         if (runs_on_jvm(language_)) append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
         if (language_ == Language::csharp) {
             env["MSBUILDDISABLENODEREUSE"] = "1";
@@ -150,7 +150,7 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
 
     const auto since = fs::file_time_type::clock::now();  // files keep the real time, also on another date
     Run r;
-    r.process = run_process(command, env, timeout, place);
+    r.process = run_process(command, env, timeout, place, one_cpu);
     r.tests = collect_results(dir, since, reports, r.process.output);
     if (options_.logs) std::ofstream(*options_.logs / (log_name + ".log"), std::ios::binary) << r.process.output;
     return r;
@@ -414,6 +414,78 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
         if (!options_.find_cause) return "";
         if (with_zone.count(test)) return "time zone";
         return on_ordinary.count(test) ? "any other date, such as " + ordinary.date() : "this date, or flaky";
+    });
+}
+
+const std::vector<std::string>& place_names() {
+    static const std::vector<std::string> names = {"temp-with-space", "one-cpu"};
+    return names;
+}
+
+Checker::Run Checker::run_with_temp(const std::string& name, const Baseline& base, const std::string& log_name, std::string& why) {
+    // A script without quotes writes next to the folder, so nothing else may be there.
+    const fs::path folder = scratch_.path() / ("temp-" + std::to_string(++runs_)) / name;
+    fs::create_directories(folder);
+    const auto long_ago = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    fs::last_write_time(folder, long_ago);
+    EnvChanges env;
+    for (const char* v : {"TMPDIR", "TMP", "TEMP"}) env[v] = folder.string();
+    Run r = run(env, limit(base), log_name);
+    std::error_code ec;
+    if (reused_results(r.process.output)) why = "old test results were reused";
+    else if (fs::last_write_time(folder, ec) <= long_ago + std::chrono::seconds(1) && !ec)
+        why = "nothing was written to the temporary folder, so there is nothing to see";
+    return r;
+}
+
+CountryReport Checker::check_place(const std::string& place, const Baseline& base) {
+    CountryReport report;
+    report.place = place;
+    report.country.name = place;
+    std::replace(report.country.name.begin(), report.country.name.end(), '-', ' ');
+    const bool one_cpu = place == "one-cpu";
+
+    if (one_cpu && usable_cpus() == 0) report.reason = "only Linux can keep the tests on one processor";
+    else if (one_cpu && usable_cpus() == 1) report.reason = "the tests have only one processor here anyway";
+    else if (!one_cpu && runs_on_jvm(language_)) report.reason = "Java does not take its temporary folder from the environment";
+    auto attempt = [&](const std::string& suffix, CountryReport* first) {
+        const Run r = one_cpu ? run({}, limit(base), place + suffix, -1, true)
+                              : run_with_temp("with space", base, place + suffix, report.reason);
+        if (one_cpu && reused_results(r.process.output)) report.reason = "old test results were reused";
+        return failures(r, base, first);
+    };
+    std::map<std::string, std::string> found;
+    if (report.reason.empty()) found = attempt("", &report);
+    if (interrupted()) return report;
+    if (!report.reason.empty()) {
+        report.outcome = Outcome::not_applied;
+        return report;
+    }
+
+    std::map<std::string, std::string> plain;
+    if (!found.empty() && options_.find_cause) {
+        // One processor and a busy computer both upset tests that watch the time.
+        const auto again = attempt("-again", nullptr);
+        report.reason.clear();  // the first run did count
+        if (interrupted()) return report;
+        std::erase_if(found, [&](const auto& f) {
+            if (again.count(f.first)) return false;
+            report.once.push_back(f.first);
+            return true;
+        });
+        std::string ignored;
+        if (!found.empty() && !one_cpu)
+            plain = failures(run_with_temp("with-space", base, place + "-plain", ignored), base, nullptr);
+    }
+    if (found.empty()) {
+        if (!report.missing.empty()) report.outcome = Outcome::incomplete;
+        return report;
+    }
+    report.outcome = Outcome::differs;
+    return add_differences(report, found, [&](const std::string& test) -> std::string {
+        if (!options_.find_cause || interrupted()) return "";
+        if (one_cpu) return "one processor";
+        return plain.count(test) ? "any other temporary folder" : "the space in the name of the temporary folder";
     });
 }
 
