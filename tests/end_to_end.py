@@ -471,9 +471,12 @@ elif which == "check":
         assert "No file in your project was changed" in out
         assert not list(packages.rglob("hook*.pyc")) and not (project / "src/ran").exists()
         # The same environment outside the project cannot be copied. Then the report says so.
-        bind = subprocess.run(["unshare", *([] if os.geteuid() == 0 else ["-Ur"]), "-m", "mount", "--bind", tmp, tmp],
-                              capture_output=True) if shutil.which("unshare") else None
-        allowed = bool(bind) and bind.returncode == 0
+        # Only rselsewhere itself can tell whether it may mount: the system can allow that for one program alone.
+        (tmp / "knows").mkdir()
+        (tmp / "knows/path").write_text(str(tmp / "knows"))
+        allowed = subprocess.run([exe, "check", "--only", "NP:zone", "--", sys.executable, "-c", "pass"],
+                                 cwd=tmp / "knows", env=env, capture_output=True).returncode == 0
+        assert not (mac and allowed)
         shutil.move(project / "v", tmp / "v")
         out = run(project, "check", "--only", "NP:zone", "--", str(tmp / "v/bin/python"), "-c", "pass", code=0)
         assert ("with a link to its folder" in out) != allowed
