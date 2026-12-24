@@ -153,7 +153,7 @@ jobs:
             cmake -S /src -B /tmp/build
             cmake --build /tmp/build -j4
             /tmp/build/tests/unit
-            for t in musl dates dates-python dates-javascript dates-perl dates-lua dates-cpp places places-python; do
+            for t in musl check threads dates dates-python dates-javascript dates-perl dates-lua dates-cpp places places-python; do
               python3 /src/tests/end_to_end.py /tmp/build/rselsewhere $t
             done'
 
