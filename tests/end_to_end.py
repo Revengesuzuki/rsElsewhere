@@ -475,8 +475,9 @@ elif which == "check":
         assert "NP\ttest_fixed\n" in known.read_text() and "NP\ttest_zone" in known.read_text()
         # A full run knows. git may have changed the ends of the lines.
         known.write_bytes(known.read_bytes().replace(b"NP\ttest_fixed\n", b"US\ttest_fixed\n").replace(b"\n", b"\r\n"))
-        run(project, "check", "--countries", "US", "--save-known", str(known), "--known", str(known), *cmd, code=0)
-        assert "test_fixed" not in known.read_text() and "NP\ttest_zone" in known.read_text()
+        musl = bool(list(pathlib.Path("/lib").glob("ld-musl-*")))  # has no languages, so nothing is known there
+        run(project, "check", "--countries", "US", "--save-known", str(known), "--known", str(known), *cmd, code=3 if musl else 0)
+        assert ("test_fixed" in known.read_text()) == musl and "NP\ttest_zone" in known.read_text()
         # A failure without a name would hide all others, so it is not saved.
         run(project, "check", "--only", "NP:zone", "--save-known", str(known), "--lang", "python", "--",
             sys.executable, "-c", "import sys, time; sys.exit(time.timezone != 0)", code=1)
