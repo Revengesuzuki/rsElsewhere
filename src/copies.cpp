@@ -171,6 +171,42 @@ std::string file_mentioning(const fs::path& root, const std::vector<std::string>
     return {};
 }
 
+TreeState tree_state(const fs::path& root) {
+    TreeState out;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        struct stat s {};
+        if (it->path().filename() == ".git") {
+            it.disable_recursion_pending();
+            continue;
+        }
+        if (lstat(it->path().c_str(), &s) != 0) continue;
+#ifdef __APPLE__
+        const timespec time = s.st_mtimespec;
+#else
+        const timespec time = s.st_mtim;
+#endif
+        // The time of a folder says no more than the files in it.
+        out[it->path().lexically_relative(root).string()] =
+            S_ISDIR(s.st_mode) ? std::to_string(s.st_mode)
+                               : std::to_string(s.st_mode) + " " + std::to_string(s.st_size) + " " + std::to_string(time.tv_sec) + "." + std::to_string(time.tv_nsec);
+        if (interrupted()) break;
+    }
+    return out;
+}
+
+std::pair<size_t, std::string> changed_files(const TreeState& before, const TreeState& after) {
+    std::pair<size_t, std::string> out{0, ""};
+    auto note = [&](const std::string& name) {
+        if (!out.first++) out.second = name;
+    };
+    for (const auto& [name, state] : before)
+        if (const auto now = after.find(name); now == after.end() || now->second != state) note(name);
+    for (const auto& [name, state] : after)
+        if (!before.count(name)) note(name);
+    return out;
+}
+
 Copies::Copies(const fs::path& dir, const fs::path& scratch, int count)
     : root_(project_root(dir)) {
     if (within(scratch, root_)) {
@@ -251,7 +287,7 @@ std::vector<std::string> Copies::command(size_t i, std::vector<std::string> comm
     return command;
 }
 
-EnvChanges Copies::env(size_t i, EnvChanges changes) const {
+EnvChanges Copies::env(size_t i, EnvChanges changes, bool own_temp) const {
     if (!places_[i].mounted) {
         for (char** e = environ; *e; ++e) {
             const std::string entry = *e;
@@ -262,7 +298,7 @@ EnvChanges Copies::env(size_t i, EnvChanges changes) const {
         }
         changes["PWD"] = places_[i].cwd.string();
     }
-    changes["TMPDIR"] = temps_[i].string();
+    if (own_temp) changes["TMPDIR"] = temps_[i].string();
     return changes;
 }
 

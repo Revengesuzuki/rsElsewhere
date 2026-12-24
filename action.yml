@@ -21,6 +21,9 @@ inputs:
   jobs:
     description: How many countries to try at a time, each in its own copy of the project
     default: "1"
+  known:
+    description: A file written by --save-known. The differences in it do not fail the step
+    default: ""
   options:
     description: More rselsewhere options, for example "--tier standard --json report.json"
     default: ""
@@ -44,6 +47,7 @@ runs:
         RSE_COUNTRIES: ${{ inputs.countries }}
         RSE_DATES: ${{ inputs.dates }}
         RSE_PLACES: ${{ inputs.places }}
+        RSE_KNOWN: ${{ inputs.known }}
         RSE_JOBS: ${{ inputs.jobs }}
         RSE_OPTIONS: ${{ inputs.options }}
       run: |
@@ -51,6 +55,7 @@ runs:
         if [ -n "$RSE_COUNTRIES" ]; then options+=(--countries "$RSE_COUNTRIES"); fi
         if [ -n "$RSE_DATES" ]; then options+=(--dates "$RSE_DATES"); fi
         if [ -n "$RSE_PLACES" ]; then options+=(--places "$RSE_PLACES"); fi
+        if [ -n "$RSE_KNOWN" ]; then options+=(--known "$RSE_KNOWN"); fi
         options+=(--jobs "$RSE_JOBS" --summary "$GITHUB_STEP_SUMMARY")
 
         # A test name could look like a workflow command.
@@ -59,7 +64,7 @@ runs:
         code=0
         # The tests run many times, so they must not write to the files of this job.
         env -u GITHUB_STEP_SUMMARY -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE \
-          -u RSE_COMMAND -u RSE_COUNTRIES -u RSE_DATES -u RSE_PLACES -u RSE_JOBS -u RSE_OPTIONS \
+          -u RSE_COMMAND -u RSE_COUNTRIES -u RSE_DATES -u RSE_PLACES -u RSE_KNOWN -u RSE_JOBS -u RSE_OPTIONS \
           "$RUNNER_TEMP/rselsewhere/rselsewhere" "${options[@]}" \
           -- bash -eo pipefail -c "$RSE_COMMAND" || code=$?
         echo "::$token::"

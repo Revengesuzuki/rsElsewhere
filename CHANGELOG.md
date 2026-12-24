@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.0
+
+Commands that worked in 2.3 do the same as before. Everything here is new and has to be asked for.
+
+- Added `rselsewhere check`. It runs the tests in a copy, so they cannot change your project, and compares your files at the end. `--here` goes back to the project itself, and `--copy` gives the same protection without `check`.
+- `check` finds the test command by itself. It never picks one of several.
+- Added `--save-known FILE` and `--known FILE`. Differences in the file are shown as known and do not count for the exit code.
+- Added `rselsewhere list`, `doctor`, `help` and `version` as short forms of the options.
+- The JSON report says in `known` which differences those are, and the action has a new input `known`.
+
 ## 2.3.0
 
 - Added `clock-back` to `--dates`: the night on which the clocks go from 2:00 back to 1:00, so that an hour comes twice. It is part of `--dates all`, which can therefore show failures that 2.2 did not.

@@ -400,6 +400,70 @@ elif which == "perl":
         # prove starts what the first line of a test says.
         (t / "a.t").write_text("#!/usr/bin/env sh\necho 1..1\necho ok 1 - a\n")
         assert "(other)" in run(tmp, *zone, code=0)
+elif which == "check":
+    # The tests run in a copy, and what is known does not fail the run.
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp).resolve()
+        project = tmp / "a project"
+        project.mkdir()
+        (project / "old.txt").write_text("old")
+        (project / "test_a.py").write_text(
+            "import os, pathlib, time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_zone(self): self.assertEqual(time.timezone, 0)\n"
+            "    def test_write(self):\n"
+            "        pathlib.Path('made.txt').write_text('x'); pathlib.Path('old.txt').write_text('new'); os.remove('test_a.py')\n"
+            "        pathlib.Path('test_a.py').write_text(open(__file__).read() if os.path.exists(__file__) else SOURCE)\n"
+            "SOURCE = open(__file__).read()\n"
+            "unittest.main()\n")
+        cmd = ["--", sys.executable, "test_a.py"]
+        out = run(project, "check", "--only", "NP:zone", *cmd, code=1)
+        assert "test_zone" in out and "No file in your project was changed" in out
+        assert sorted(p.name for p in project.iterdir()) == ["old.txt", "test_a.py"] and (project / "old.txt").read_text() == "old"
+        # A test that knows another way in is noticed.
+        way = tmp / "way.py"
+        way.write_text(f"import pathlib; pathlib.Path({str(tmp)!r}, 'a pro' + 'ject', 'late.txt').write_text('x'); print('ok 1 - a')\n")
+        if mac:
+            assert "1 file in your project changed" in run(project, "check", "--only", "NP:zone", "--lang", "python", "--", sys.executable, str(way), code=0)
+            (project / "late.txt").unlink()
+        # Known differences.
+        known = tmp / "known.txt"
+        run(project, "check", "--only", "NP:zone", "--save-known", str(known), *cmd, code=0)
+        assert "NP\ttest_zone" in known.read_text()
+        out = run(project, "check", "--countries", "NP,US", "--known", str(known), "--json", str(tmp / "r.json"), "--only", "zone", *cmd, code=1)
+        assert "1 failed only here, known" in block(out, "Nepal") and "test_zone" in block(out, "United States")
+        found = json.loads((tmp / "r.json").read_text(encoding="utf-8"))["countries"]
+        assert [c["differences"][0]["known"] for c in found] == [True, False]
+        known.write_text(known.read_text() + "NP\ttest_fixed\n")
+        assert "1 known difference did not come back" in run(project, "check", "--only", "NP:zone", "--known", str(known), *cmd, code=0)
+        run(project, "check", "--only", "NP:zone", "--save-known", str(known), *cmd, code=0)
+        assert "test_fixed" not in known.read_text()
+        # A failure without a name would hide all others, so it is not saved.
+        run(project, "check", "--only", "NP:zone", "--save-known", str(known), "--lang", "python", "--",
+            sys.executable, "-c", "import sys, time; sys.exit(time.timezone != 0)", code=1)
+        run(project, "check", "--save-known", str(project / "old.txt"), *cmd, code=2)
+        assert (project / "old.txt").read_text() == "old"
+        # Our own check of the runtime writes nothing either. Python compiles what a .pth file imports.
+        if not mac:
+            subprocess.run([sys.executable, "-m", "venv", "--without-pip", project / "v"], check=True)
+            packages = next((project / "v").rglob("site-packages"))
+            (packages / "hook.pth").write_text("import hook\n")
+            (packages / "hook.py").write_text("")
+            bind = subprocess.run(["unshare", *([] if os.geteuid() == 0 else ["-Ur"]), "-m", "mount", "--bind", tmp, tmp], capture_output=True)
+            allowed = bind.returncode == 0 and not os.environ.get("RSELSEWHERE_TEST_NO_MOUNT")
+            # Without the mount a copy of the environment would run the original, so nothing may start.
+            out = run(project, "check", "--only", "NP:zone", "--", str(project / "v/bin/python"), "-c", "pass", code=0 if allowed else 2)
+            assert ("No file in your project was changed" in out) == allowed and not list(packages.rglob("hook*.pyc"))
+        # Finding the command.
+        run(project, "check", code=2)
+        (project / "package.json").write_text('{"name": "x", "scripts": {"build": "x", "test": "node --test"}}')
+        (project / "go.mod").write_text("module x\n")
+        out = subprocess.run([exe, "check"], cwd=project, env=env, capture_output=True, text=True).stderr
+        assert "check -- npm test" in out and "check -- go test -count=1 -v ./..." in out
+        assert list(project.rglob("*.xml")) == []
+        for word in "list", "help", "version":
+            run(project, word, code=0)
+        assert run(project, "list", "--tier", "standard", code=0) == run(project, "--tier", "standard", "--list", code=0)
 elif which == "dates":
     # What one test does on another date, whatever the language.
     with tempfile.TemporaryDirectory() as tmp:

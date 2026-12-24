@@ -174,6 +174,7 @@ struct Entry {
 };
 
 std::mutex g_fork;
+const Place* g_usual_place = nullptr;
 
 }  // namespace
 
@@ -181,6 +182,8 @@ std::string env_or_empty(const char* name) {
     const char* v = std::getenv(name);
     return v ? v : "";
 }
+
+void set_usual_place(const Place* place) { g_usual_place = place; }
 
 void install_signal_handlers() {
     struct sigaction sa {};
@@ -219,6 +222,7 @@ static bool keep_one_cpu() { return false; }
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
                       std::chrono::milliseconds timeout, const Place* place, bool one_cpu) {
     using clock = std::chrono::steady_clock;
+    if (!place) place = g_usual_place;
     RunResult result;
     const auto changed = env.find("PATH");
     const std::string path = changed != env.end() && changed->second ? *changed->second : env_or_empty("PATH");

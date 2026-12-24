@@ -1,7 +1,9 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "process.hpp"
@@ -25,6 +27,12 @@ void copy_tree(const std::filesystem::path& from, const std::filesystem::path& t
 // and others write down where they are, and a moved copy then runs the original.
 std::string file_mentioning(const std::filesystem::path& root, const std::vector<std::string>& paths);
 
+// Size, time and mode of every file below a folder, apart from .git. Tells whether somebody touched them.
+using TreeState = std::map<std::string, std::string>;
+TreeState tree_state(const std::filesystem::path& root);
+// How many files differ, and the name of one of them.
+std::pair<size_t, std::string> changed_files(const TreeState& before, const TreeState& after);
+
 // One copy of the project per job.
 class Copies {
 public:
@@ -40,7 +48,9 @@ public:
     bool covers(const std::filesystem::path& original) const;
     // The command and variables for copy i.
     std::vector<std::string> command(size_t i, std::vector<std::string> command) const;
-    EnvChanges env(size_t i, EnvChanges changes) const;
+    // Several at a time also need a temporary folder each.
+    EnvChanges env(size_t i, EnvChanges changes, bool own_temp) const;
+    const std::filesystem::path& root() const { return root_; }
 
 private:
     std::string moved(size_t i, std::string text) const;

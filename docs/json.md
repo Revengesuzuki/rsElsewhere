@@ -41,7 +41,7 @@ Each entry of `countries`:
 | `tests_run` | number or null | Tests that ran there |
 | `differences` | list of objects | Tests that failed only there |
 
-Each entry of `differences` has the full name of the `test` (or, in parentheses, what went wrong when no test could be named), the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`.
+Each entry of `differences` has the full name of the `test` (or, in parentheses, what went wrong when no test could be named), the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`. `known` is true for a difference listed in the file given with `--known`. If all are, `result` is still `differs`, but they do not count for the exit code.
 
 Each entry of `dates`:
 

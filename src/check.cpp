@@ -55,7 +55,7 @@ std::string cause_of(bool with_language, bool with_zone) {
     return "only with language and time zone together, or flaky";
 }
 
-const std::string kCommandItself = "(the command itself)";
+const std::string kCommandItself = "(the command itself)", kMoreFailed = "(more failed tests than at home)";
 
 std::string without_numbers(const std::string& name) {
     std::string out;
@@ -77,7 +77,7 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
     // Two tests can share a name, and some failures have none. The tool still counts them.
     const long known = base.failed + static_cast<long>(base.flaky.size());
     if (out.empty() && base.failed >= 0 && run.failed > known)
-        out.emplace("(more failed tests than at home)", std::to_string(run.failed) + " here, " + std::to_string(base.failed) + " at home");
+        out.emplace(kMoreFailed, std::to_string(run.failed) + " here, " + std::to_string(base.failed) + " at home");
     // The same names and as many failures, but other tests: two can share a name.
     if (out.empty() && base.flaky.empty())
         for (const auto& [file, failed] : run.numbers) {
@@ -119,6 +119,7 @@ Parts Checker::checked() const {
 Checker::Checker(const Options& options)
     : options_(options),
       dir_(fs::current_path()),
+      work_(dir_),
       language_(options.language.value_or(detect_language(options.command, dir_))),
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
@@ -153,6 +154,8 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         reports.push_back(dir);
     }
 
+    const bool crowd = copy >= 0;  // several at a time
+    if (isolated_ && !crowd) copy = 0;
     if (copy >= 0 || one_cpu || env.count("RSELSEWHERE_CLOCK") || env.count("TMPDIR")) {
         // Servers of build tools live on after the run and would keep its folder, its date or its processor.
         if (runs_on_jvm(language_)) append("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
@@ -168,8 +171,8 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
     const Place* place = nullptr;
     if (copy >= 0) {
         const auto i = static_cast<size_t>(copy);
-        env = copies_->env(i, env);
-        if (runs_on_jvm(language_)) {
+        env = copies_->env(i, env, crowd);
+        if (crowd && runs_on_jvm(language_)) {
             append("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + *env["TMPDIR"]);  // Java ignores TMPDIR
         }
         command = copies_->command(i, command);
@@ -250,7 +253,7 @@ Baseline Checker::home_runs() {
                                                                   : "Add --rerun-tasks (Gradle) or -count=1 (Go)");
         return base;
     }
-    if (language_ == Language::scala && !direct && sbt_server_running(dir_)) {
+    if (language_ == Language::scala && !direct && sbt_server_running(work_)) {
         base.problem = "an sbt server is running here and keeps the settings of its first run. "
                        "Stop it with sbt shutdown and use sbt --server";
         return base;
@@ -289,7 +292,7 @@ Baseline Checker::home_runs() {
 std::string Checker::unreached(const Country& country, const EnvChanges& env) {
     std::string why = probe(language_, options_.command, country, options_.parts, env, locales_);
     if (why.empty() && language_ == Language::csharp && options_.parts.language)
-        if (std::string project = invariant_dotnet_project(dir_); !project.empty())
+        if (std::string project = invariant_dotnet_project(work_); !project.empty())
             why = project + " is built with InvariantGlobalization, so no language reaches it";
     return why;
 }
@@ -309,7 +312,24 @@ void Checker::judge_clean(CountryReport& report, bool reused) const {
     else if (!report.missing.empty()) report.outcome = Outcome::incomplete;
 }
 
+std::string Checker::isolate() {
+    if (std::string why = server_problem(options_.command); !why.empty()) return why;
+    copies_.emplace(dir_, scratch_.path(), std::max(1, std::min(options_.jobs, static_cast<int>(options_.countries.size()))));
+    if (!copies_->problem().empty()) return copies_->problem();
+    if (interrupted()) return {};
+    if (fs::is_regular_file(copies_->root() / ".git")) return "this is a linked git worktree, and its history is kept in another folder";
+    work_ = copies_->inside(0, dir_);
+    isolated_ = true;
+    set_usual_place(&copies_->place(0));
+    return {};
+}
+
 std::string Checker::prepare_copies() {
+    if (isolated_) {
+        for (const auto& report : options_.junit)
+            if (!copies_->covers(report)) return "all copies would write the same " + report.string();
+        return {};
+    }
     if (std::string why = server_problem(options_.command); !why.empty()) return why;
     const int jobs = std::min(options_.jobs, static_cast<int>(options_.countries.size()));
     copies_.emplace(dir_, scratch_.path(), jobs);

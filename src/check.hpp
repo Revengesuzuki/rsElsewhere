@@ -27,6 +27,8 @@ struct Options {
     std::optional<std::filesystem::path> logs;
     std::chrono::seconds timeout{0};  // 0: ten times the normal run, at least a minute
     bool find_cause = true;
+    bool in_copy = false;      // never run in the project itself
+    std::string known, save_known;  // files with differences that are known
     bool sets_locale = false;  // the user vouches for setlocale() in the tests
     int jobs = 1;              // countries at a time, each in its own copy
     std::string summary;       // file that gets a Markdown report at its end
@@ -38,6 +40,7 @@ enum class Outcome { same, differs, incomplete, not_applied };
 
 struct Difference {
     std::string test, detail, cause;
+    bool known = false;
 };
 
 struct CountryReport {
@@ -74,7 +77,7 @@ struct Baseline {
 std::string without_numbers(const std::string& name);
 
 // New failures in `run`: absent from the baseline and not flaky.
-extern const std::string kCommandItself;
+extern const std::string kCommandItself, kMoreFailed;
 std::map<std::string, std::string> new_failures(const Baseline& base, const TestResults& run, int exit_code);
 
 // "3 of 120 tests did not run here", or empty.
@@ -88,14 +91,21 @@ std::string cause_of(bool with_language, bool with_zone);
 class Checker {
 public:
     explicit Checker(const Options& options);
+    ~Checker() { set_usual_place(nullptr); }
+    Checker(const Checker&) = delete;
+    Checker& operator=(const Checker&) = delete;
 
     Language language() const { return language_; }
     // Ask after the baseline: cargo may only write Cargo.lock then.
-    Follows follows() const { return rse::follows(language_, dir_, options_.command); }
+    Follows follows() const { return rse::follows(language_, work_, options_.command); }
     Baseline baseline();
     CountryReport check(const Country& country, const Baseline& base);
     CountryReport check(const Day& day, const Baseline& base);
     CountryReport check_place(const std::string& place, const Baseline& base);
+
+    // With options.in_copy: makes the copy all tests run in. Returns why it cannot, or empty.
+    std::string isolate();
+    const std::filesystem::path& project() const { return copies_->root(); }
 
     // Copies the project for options.jobs runs at a time. Returns why it cannot, or empty.
     std::string prepare_copies();
@@ -103,7 +113,7 @@ public:
     // left empty need check(), alone in the original folder.
     std::vector<std::optional<CountryReport>> check_in_copies(const Baseline& base,
                                                               const std::function<void(size_t)>& finished);
-    size_t copies() const { return copies_ ? copies_->size() : 0; }
+    size_t copies() const { return copies_ && options_.jobs > 1 ? copies_->size() : 0; }
 
     const std::vector<std::string>& hidden_locales() const { return locales_.hidden(); }
 
@@ -144,6 +154,8 @@ private:
 
     const Options& options_;
     std::filesystem::path dir_;
+    std::filesystem::path work_;  // where the tests leave their files: dir_ or the same folder in the copy
+    bool isolated_ = false;
     Language language_;
     Pinned pinned_;
     TempDir scratch_;

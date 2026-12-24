@@ -1,5 +1,6 @@
 #include "summary.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <map>
 
@@ -21,13 +22,17 @@ std::string result(const CountryReport& r, Language language, bool named) {
         case Outcome::not_applied: return "**NOT APPLIED**: " + markdown_text(r.reason);
         case Outcome::differs: break;
     }
-    return "**" + std::to_string(r.differences.size()) + " failed only here**" +
+    const auto known = static_cast<size_t>(std::count_if(r.differences.begin(), r.differences.end(), [](const auto& d) { return d.known; }));
+    if (known == r.differences.size()) return std::to_string(known) + " failed only here, all of them known";
+    return "**" + std::to_string(r.differences.size()) + " failed only here**" + (known ? ", " + std::to_string(known) + " of them known" : "") +
            (r.missing.empty() ? "" : ", " + markdown_text(r.missing));
 }
 
 std::string failures(const CountryReport& r) {
     std::map<std::string, std::vector<const Difference*>> by_cause;
-    for (const auto& d : r.differences) by_cause[d.cause].push_back(&d);
+    for (const auto& d : r.differences)
+        if (!d.known) by_cause[d.cause].push_back(&d);
+    if (by_cause.empty()) return {};
     std::string out = "\n<details><summary>" + markdown_text(r.country.name) + "</summary>\n";
     for (const auto& [cause, tests] : by_cause) {
         out += cause.empty() ? "\n" : "\nCause: " + cause + "\n\n";
