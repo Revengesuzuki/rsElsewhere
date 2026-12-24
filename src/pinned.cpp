@@ -451,9 +451,12 @@ private:
             else if ((w == "-f" || w == "--file" || w == "--makefile") && i + 1 < words.size()) file = words[++i];
             else if (w[0] != '-' && w.find('=') == std::string::npos && w.find_first_not_of("0123456789") != std::string::npos) targets.push_back(w);
         }
+        // Names as they stand in the folder. macOS would also find "Makefile" as "makefile".
+        std::set<std::string> there;
         std::error_code ec;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) there.insert(it->path().filename().string());
         for (const char* name : {"GNUmakefile", "makefile", "Makefile"})
-            if (file.empty() && fs::exists(dir / name, ec)) file = name;
+            if (file.empty() && there.count(name)) file = name;
         if (file.empty()) return;
         Makefile parsed;
         read_makefile(dir / file, dir, parsed, 0);
