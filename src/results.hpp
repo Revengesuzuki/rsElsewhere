@@ -19,6 +19,11 @@ struct TestResults {
     // For prove: a file and how many tests it ran -> the numbers of those that failed.
     std::map<std::string, std::set<std::string>> numbers;
 
+    // One command can start several test tools. How many tests each of them ran and how many failed, if it says so.
+    std::map<std::string, long> ran_by, failed_by;
+    // What the console names when `failures` comes from report files. Mostly the same tests under other names.
+    std::map<std::string, std::string> beside;
+
     void add_failed(long n) { failed = (failed < 0 ? 0 : failed) + (n > 0 ? n : 0); }
     void add_ran(long n) { ran = (ran < 0 ? 0 : ran) + (n > 0 ? n : 0); }
 };

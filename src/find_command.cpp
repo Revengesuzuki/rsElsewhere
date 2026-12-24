@@ -36,11 +36,13 @@ bool has_test(const fs::path& dir, const char* pattern) {
     return false;
 }
 
-// What "npm test" would run, or empty. Reads the pairs of strings after "scripts".
-std::string test_script(const std::string& package) {
+}  // namespace
+
+std::map<std::string, std::string> package_scripts(const std::string& package) {
+    std::map<std::string, std::string> out;
     static const std::regex scripts(R"re("scripts"\s*:\s*\{)re");
     std::smatch found;
-    if (!std::regex_search(package, found, scripts)) return {};
+    if (!std::regex_search(package, found, scripts)) return out;
     std::string key;
     bool value = false;
     for (size_t i = static_cast<size_t>(found.position() + found.length()); i < package.size() && package[i] != '}'; ++i) {
@@ -53,12 +55,10 @@ std::string test_script(const std::string& package) {
             if (i < package.size()) text += package[i];
         }
         if (!value) key = text;
-        else if (key == "test") return text;
+        else out.emplace(key, text);
     }
-    return {};
+    return out;
 }
-
-}  // namespace
 
 std::vector<FoundCommand> find_commands(const fs::path& dir) {
     std::vector<FoundCommand> out;
@@ -99,7 +99,7 @@ std::vector<FoundCommand> find_commands(const fs::path& dir) {
         else if (has("Rakefile") && has_test(dir / "test", R"(\.rb$)")) add({"bundle", "exec", "rake", "test"}, "Gemfile");
     }
     if (has("package.json")) {
-        const std::string script = test_script(read_text(dir / "package.json"));
+        const std::string script = package_scripts(read_text(dir / "package.json"))["test"];
         if (!script.empty() && script.find("no test specified") == std::string::npos) {
             const char* tool = has("pnpm-lock.yaml") ? "pnpm" : has("yarn.lock") ? "yarn" : "npm";
             add({tool, "test"}, "package.json");

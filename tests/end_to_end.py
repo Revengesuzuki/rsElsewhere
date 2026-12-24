@@ -187,6 +187,10 @@ elif which == "python":
             twice = f"'{sys.executable}' -m pytest -q test_a.py; '{sys.executable}' -m pytest -q test_b.py"
             out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "sh", "-c", twice, code=1)
             assert "more failed tests than at home" in block(out, "Nepal")
+            # The names come from the report of pytest. The other tool has one more failure.
+            other = "echo 1..2; echo not ok 1 - a; [ $(date +%z) = +0545 ] && echo not ok 2 - b || echo ok 2 - b; "
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "sh", "-c", other + f"'{sys.executable}' -m pytest -q test_b.py", code=1)
+            assert "\n    b\n" in block(out, "Nepal")
     # A locale we build must not hide the ones the system already has.
     have = subprocess.run(["locale", "-a"], stdout=subprocess.PIPE, text=True).stdout.split()
     named = next((n for n in have if n.lower() == "en_us.utf8"), None)
@@ -198,6 +202,13 @@ elif which == "javascript":
     out = run(fixtures / "javascript", "--countries", "TR,NP", "--", "node", "--test", code=1)
     assert "price" in block(out, "Türkiye") and "epoch hour" not in block(out, "Türkiye")
     assert "epoch hour" in block(out, "Nepal") and "clean" not in out
+    # A script of package.json puts its own time zone over ours, here two scripts away.
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy(fixtures / "javascript/report.test.js", tmp)
+        (pathlib.Path(tmp) / "package.json").write_text('{"scripts": {"test": "npm run inner", "inner": "TZ=UTC node --test", "free": "node --test"}}')
+        out = run(tmp, "--only", "NP:zone", "--", "npm", "test", code=3)
+        assert "package.json fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+        assert "epoch hour" in block(run(tmp, "--only", "NP:zone", "--", "npm", "run", "free", code=1), "Nepal")
     # Turborepo prints what the test said the last time.
     with tempfile.TemporaryDirectory() as tmp:
         (pathlib.Path(tmp) / "fake.sh").write_text(

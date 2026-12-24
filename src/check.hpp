@@ -71,6 +71,8 @@ struct Baseline {
     long skipped = -1;
     long failed = -1;              // as the test tool counts them
     std::map<std::string, std::set<std::string>> numbers;
+    std::map<std::string, long> ran_by, failed_by;  // see TestResults
+    std::set<std::string> beside;        // with "#" for the numbers
     int exit_codes[2] = {0, 0};
 };
 
@@ -170,6 +172,7 @@ private:
     bool isolated_ = false;
     Language language_;
     Pinned pinned_;
+    std::vector<std::string> runtime_;  // what a script starts the tests with, if the command does not say it
     TempDir scratch_;
     LocaleStore locales_;
     std::optional<Copies> copies_;  // inside scratch_

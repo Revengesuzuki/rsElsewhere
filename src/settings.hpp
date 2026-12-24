@@ -87,6 +87,9 @@ std::string caching_problem(const std::vector<std::string>& command);
 // Commands that start the tests somewhere our settings do not reach.
 std::string container_problem(const std::vector<std::string>& command);
 
+// Bazel starts the tests with variables of its own and shows old results.
+std::string bazel_problem(const std::vector<std::string>& command, const std::filesystem::path& dir);
+
 // sbt can hand the tests to a server that still has the settings of its first run.
 std::string sbt_problem(const std::vector<std::string>& command, const std::filesystem::path& dir);
 // The same for a command that hides sbt. Ask after the tests ran.
@@ -95,10 +98,14 @@ bool sbt_server_running(const std::filesystem::path& dir);
 // The build file that fixes the language or the time zone of a JVM, or empty.
 struct Pinned {
     std::string language, zone;
+    bool bun = false;  // for pinned_by_scripts(): "bun test" runs the tests, and not Node.js
 };
 Pinned pinned_by_build(const std::filesystem::path& dir);
 // The same for "TZ=UTC npm test" and, if the tests run in Java, for -Duser.timezone in the command.
 Pinned pinned_by_command(const std::vector<std::string>& command, bool jvm);
+
+// The same for the scripts of package.json that the command runs, as in "test": "TZ=UTC jest".
+Pinned pinned_by_scripts(const std::vector<std::string>& command, const std::filesystem::path& dir);
 
 // sudo hands on TZ, LC_ALL and LANG, but not the other variables some languages need. Says which one is lost, or empty.
 std::string lost_to_sudo(const std::vector<std::string>& command, const EnvChanges& env);
