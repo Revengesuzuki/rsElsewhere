@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.4.5
+
+Found in a third reading of the code, this time with the question where a test can fail elsewhere and the report still says `passed`. Each case was reproduced with the real tool first. Run it again if you use Turborepo or Nx, if some of your tests already fail at home, or if your command sets `TZ` itself.
+
+- Fixed: Turborepo and Nx print the old output of a test task without running it, and every country read `same exit code`. rsElsewhere now stops and says how to turn the cache off. The same goes for `gotestsum` without `-count=1`.
+- Fixed: `TZ=UTC npm test`, `env -u TZ`, or `-Duser.timezone` in the command won over the country without a word. That half now counts as not checked, and `env -i` is refused.
+- Fixed: with `sudo` in the command, PHP never got the time zone, and languages that needed a locale built by rsElsewhere never got theirs. This is now `NOT APPLIED`, and `sudo -E` works.
+- Fixed: `pytest --lf`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` ran only the tests that fail at home. They are refused, as `mix test --failed` was before.
+
+These went unnoticed when another test already fails at home:
+
+- Go without `-v`: a package that ended in the middle, through `log.Fatal`, `os.Exit` or a panic in the background.
+- Vitest: errors outside any test.
+- unittest: a test marked as an expected failure that passes only elsewhere.
+- GoogleTest: a failure in `TearDownTestSuite`.
+- TAP: a failed test without a name, or with the name of another one, as `tape` gives them.
+- pytest started twice by one command, for example by tox: a failure in any run but the last.
+- A command that exits with 0 at home although a test fails, and with an error elsewhere.
+- With `--jobs`: another exit code than at home, such as that of a crash. Without `--jobs` it was missed only if fewer tests failed there.
+
+Also fixed: a test that ends a GoogleTest program early and with exit code 0 now makes the country `INCOMPLETE`.
+
 ## 2.4.4
 
 Found in a second reading of the code. If you run your tests in a container through `sudo`, `env` or a shell script in the command, run rsElsewhere again inside the container: it could read `passed` although no setting had arrived.
