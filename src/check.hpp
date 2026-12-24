@@ -83,6 +83,9 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
 
 // "3 of 120 tests did not run here", or empty.
 std::string missing_tests(const Baseline& base, const TestResults& run);
+
+// "exit code 134, at home 1" when tests fail at home too and the number of failures does not explain the other code, or empty.
+std::string other_exit_code(const Baseline& base, const TestResults& run, int exit_code);
 // Other things that change when the tests run on another computer.
 const std::vector<std::string>& place_names();
 
