@@ -16,4 +16,6 @@ After a change in how results are read, also run `python3 tests/planted/run.py b
 
 To add a language or a test tool, include a small project under `tests/fixtures` with one planted bug that must be found and one clean test that must not be reported. Copy console output for `tests/unit.cpp` from a real run.
 
+What you send in comes under the license of the file it changes, which is written at its top. Code from somewhere else needs a license that is compatible with GPL-3.0.
+
 Please do not name a bug in someone else's project here before its maintainers have answered.

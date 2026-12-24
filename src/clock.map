@@ -1,2 +1,5 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: Apache-2.0
+
 # The sanitizers of clang ask for exactly this version.
 GLIBC_2.3.2 { global: pthread_cond_timedwait; };

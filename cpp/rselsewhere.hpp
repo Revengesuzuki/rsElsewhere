@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: Apache-2.0
+
 // Include this in one source file of a C or C++ test program.
 //
 // A test program starts in the neutral "C" locale. Desktop programs do not: GTK

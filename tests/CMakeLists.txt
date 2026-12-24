@@ -1,3 +1,7 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
 add_executable(unit unit.cpp)
 target_link_libraries(unit PRIVATE rse)
 add_test(NAME unit COMMAND unit)

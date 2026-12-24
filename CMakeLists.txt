@@ -1,5 +1,9 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 2.4.7 LANGUAGES C CXX)
+project(rselsewhere VERSION 2.5.0 LANGUAGES C CXX)
 set(PRERELEASE "")  # empty for a release
 
 if(WIN32)

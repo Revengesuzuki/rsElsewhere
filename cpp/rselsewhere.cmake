@@ -1,3 +1,6 @@
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: Apache-2.0
+
 # include(path/to/rselsewhere.cmake)
 # rselsewhere_test(my_tests)            C library functions only
 # rselsewhere_test(my_tests STREAMS)    std::cout, std::stringstream and friends too

@@ -1,3 +1,6 @@
+// Copyright (C) 2026 Revengesuzuki
+// SPDX-License-Identifier: Apache-2.0
+
 // Loaded into the test command with LD_PRELOAD. Adds a fixed number of seconds to
 // the date a program reads, and to nothing else: the system clock is never set and
 // timers keep their speed. Linux with 64-bit time only.

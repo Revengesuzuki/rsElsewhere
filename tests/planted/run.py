@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
 """Plants mistakes that show up only elsewhere, most of them next to a test that fails everywhere.
 
     python3 tests/planted/run.py build/rselsewhere [group ...]

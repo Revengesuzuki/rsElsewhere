@@ -1,0 +1,13 @@
+rsElsewhere
+Copyright (C) 2026 Revengesuzuki
+https://github.com/Revengesuzuki/rsElsewhere
+
+Licensed under the GNU General Public License, version 3 or later.
+
+Additional terms under section 7 of the GPL, for the material written by Revengesuzuki:
+- 7(b): Copies and modified versions must preserve the copyright notice above, including the author's name and the project link, in the source and in any Appropriate Legal Notices they display.
+- 7(c): Modified versions must be marked as changed and must not be presented as the original rsElsewhere.
+
+Exception: the files in cpp/, src/clock.c and src/clock.map become part of other people's test programs. They are licensed under the Apache License, version 2.0, and the additional terms above do not apply to them. The text of that license is in LICENSES/Apache-2.0.txt.
+
+The country data comes from Unicode CLDR and has its own license, UNICODE-LICENSE.txt. It is in data/ in the source and next to this file in the download.
