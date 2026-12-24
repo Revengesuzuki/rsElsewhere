@@ -1,6 +1,12 @@
 # include(path/to/rselsewhere.cmake)
 # rselsewhere_test(my_tests)            C library functions only
 # rselsewhere_test(my_tests STREAMS)    std::cout, std::stringstream and friends too
+
+# CMake skips .cpp files without a word when a project is C only.
+get_property(_RSELSEWHERE_LANGUAGES GLOBAL PROPERTY ENABLED_LANGUAGES)
+if(NOT "CXX" IN_LIST _RSELSEWHERE_LANGUAGES)
+  enable_language(CXX)
+endif()
 set(_RSELSEWHERE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 
 function(rselsewhere_test target)

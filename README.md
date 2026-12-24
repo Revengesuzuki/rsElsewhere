@@ -48,7 +48,7 @@ To choose the command yourself, put it after `--`: `rselsewhere check -- npm tes
 | Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
 
-The exit code is 0 when nothing differs, 1 when something does, 3 when some countries could not be checked fully, and 4 when your tests fail before any setting is changed. `rselsewhere --help` lists the rest.
+The exit code is 0 when nothing differs, 1 when something does, 3 when some countries could not be checked fully, and 4 when your tests fail before any setting is changed. `rselsewhere help` lists the rest.
 
 ## Command line
 
@@ -62,7 +62,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 
 **Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
 
-Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. If any other file contains it, `check` stops.
+Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. If any other file contains it, `check` stops. For CMake, [put the build into the command](#cmake-in-a-copy).
 
 Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. That was on Linux with [mounts allowed](#good-to-know). The last one ran out of time outside the copy.
 
@@ -82,7 +82,7 @@ The file has one test per line. Known differences are still counted in the repor
 ## Special days
 
 ```sh
-rselsewhere --dates all -- npm test
+rselsewhere check --dates all
 ```
 
 | Name | The next such day | A mistake it shows |
@@ -105,7 +105,7 @@ Changing the date needs Linux on x86_64 or ARM64. On macOS only Go tests can do 
 ## Another computer
 
 ```sh
-rselsewhere --places all -- npm test
+rselsewhere check --places all
 ```
 
 | Name | What changes | A mistake it shows |
@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.4.1
+- uses: Revengesuzuki/rsElsewhere@v2.4.2
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.4.1-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.4.2-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.4.1-linux-x86_64.tar.gz
-sudo install rselsewhere-2.4.1-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.4.2-linux-x86_64.tar.gz
+sudo install rselsewhere-2.4.2-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.4.1-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.4.2-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -163,7 +163,7 @@ Without the last line, run it as `build/rselsewhere`.
 
 ### Allow mounts on Ubuntu
 
-Since 24.04, Ubuntu does not let a program of an ordinary user mount anything unless it has an AppArmor profile. `check` works without one, but your build tool has to start from scratch, and projects built with CMake are not possible. If that is in your way and rsElsewhere is in `/usr/local/bin`, add this profile:
+Since 24.04, Ubuntu does not let a program of an ordinary user mount anything unless it has an AppArmor profile. `check` works without one, but your build tool has to start from scratch, and with CMake you have to [put the build into the command](#cmake-in-a-copy). If that is in your way and rsElsewhere is in `/usr/local/bin`, add this profile:
 
 ```sh
 sudo tee /etc/apparmor.d/rselsewhere <<'END'
@@ -235,7 +235,7 @@ For 2.3 I ran 61 such projects in that repeated hour. In 12 of them some tests f
 
 <img align="right" width="130" src="docs/images/countries.webp" alt="A suitcase with blank travel stickers">
 
-I compared 250 countries and territories by decimal mark, digits, thousands separator, calendar, date order, clock, letter case and text direction, using the most likely language of each. The 12 that run by default contain every value that appears anywhere in the list. `rselsewhere --list` prints them.
+I compared 250 countries and territories by decimal mark, digits, thousands separator, calendar, date order, clock, letter case and text direction, using the most likely language of each. The 12 that run by default contain every value that appears anywhere in the list. `rselsewhere list` prints them.
 
 `--tier standard` has one country for each distinct combination. `--tier world` is best left for the night. The full table is in [data/countries.csv](data/countries.csv).
 
@@ -245,16 +245,26 @@ I compared 250 countries and territories by decimal mark, digits, thousands sepa
 
 A C++ test program starts in the neutral "C" locale and ignores the system language. Desktop programs behave differently: GTK calls `setlocale()` at start-up, and from then on `strtod("1.5")` stops at the dot in every country that writes a decimal comma.
 
-To test under those conditions, add the helper to your test target:
+To test under those conditions, add the helper to your test target. It is in the `cpp` folder of this repository and of the download:
 
 ```cmake
-include(path/to/rsElsewhere/cpp/rselsewhere.cmake)
+include(path/to/cpp/rselsewhere.cmake)
 rselsewhere_test(my_tests)
 ```
 
-Without CMake, include [cpp/rselsewhere.hpp](cpp/rselsewhere.hpp) in one source file of the test program. It does nothing unless rsElsewhere is running. Add `STREAMS` after the target name to change `std::cout` and `std::stringstream` as well.
+Without CMake, include [cpp/rselsewhere.hpp](cpp/rselsewhere.hpp) in one C++17 source file of the test program. If your command is a program or `make test`, add `--lang cpp`, because nothing in it names the language. The helper does nothing unless rsElsewhere is running. Add `STREAMS` after the target name to change `std::cout` and `std::stringstream` as well.
 
 Without the helper, rsElsewhere reports `time zone passed`. If your tests already call `setlocale(LC_ALL, "")`, you do not need it: add `--sets-locale` instead.
+
+### CMake in a copy
+
+A build folder of CMake cannot be moved, and `ctest` does not build. On macOS, and on Ubuntu without [the profile](#allow-mounts-on-ubuntu), `check` therefore stops when it finds one. Let the command build, with the options you use:
+
+```sh
+rselsewhere check -- sh -c 'cmake -B build && cmake --build build && ctest --test-dir build'
+```
+
+The copy then starts without the old build folder and is compiled once, before the first test run. A folder you build in the root of the project itself cannot be left out that way.
 
 ## Good to know
 
@@ -292,13 +302,13 @@ In C#, test names come from the TRX report, which `dotnet test` is asked for thr
 
 PHP ignores the `TZ` variable. rsElsewhere sets `date.timezone` through an extra ini folder that exists only during the run. A framework that sets its own time zone at start-up still wins.
 
-Lua starts like C++ and ignores the system language until something calls `os.setlocale("")`. To test your library the way a desktop program would run it, let Lua run that line first: `LUA_INIT='os.setlocale("")' rselsewhere --sets-locale -- busted`. This also reaches Lua programs that your tests start.
+Lua starts like C++ and ignores the system language until something calls `os.setlocale("")`. To test your library the way a desktop program would run it, let Lua run that line first, with `export LUA_INIT='os.setlocale("")'` and then `rselsewhere check --sets-locale`. This also reaches Lua programs that your tests start.
 
 R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report then says `NOT APPLIED`. testthat counts expectations and not tests, so for R only skipped tests are compared. It also sorts in the C locale and keeps messages in English, so wrong sort orders and translations stay hidden.
 
 sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough. Mill needs nothing special, except that `testCached` is refused.
 
-tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through.
+tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through. `check` would start pytest directly, so name tox if you want it: `rselsewhere check -- tox`.
 
 </details>
 
@@ -310,7 +320,7 @@ Until 3.0, these keep working the way they do now: the options, the exit codes, 
 
 `--dates all` and `--places all` take in whatever a later version adds. Name the days if new ones must not appear.
 
-The text on the screen, the Markdown summary, the output of `--doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
+The text on the screen, the Markdown summary, the output of `rselsewhere doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
 
 </details>
 
@@ -319,7 +329,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 <br>
 
 - `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill.
-- On macOS, and on Ubuntu without [the profile](#allow-mounts-on-ubuntu), `check` stops when a file it cannot correct contains the path of the project. That is always so after a build with CMake. I tried 29 built projects on Linux without mounts: 5 were stopped, 4 of them built with CMake, and the other 24 ran as many tests with the same result as in their own folder. Version 2.4 had stopped 20. For the rest, use a fresh clone and add `--here`.
+- On macOS, and on Ubuntu without [the profile](#allow-mounts-on-ubuntu), `check` stops when a file it cannot correct contains the path of the project. I tried 29 built projects on Linux without mounts, 4 of them [with CMake in the command](#cmake-in-a-copy). One was stopped, and the other 28 gave the same result as in their own folder. Version 2.4.0 had stopped 20. If yours is stopped, use a fresh clone and add `--here`.
 - There, a virtual environment outside the project that has it installed with `pip install -e` still leads to the original files. `check` says so.
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
