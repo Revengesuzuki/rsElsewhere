@@ -14,7 +14,9 @@
 #endif
 
 #include "check.hpp"
+#include "find_command.hpp"
 #include "json.hpp"
+#include "known.hpp"
 #include "summary.hpp"
 
 #ifndef RSE_VERSION
@@ -28,15 +30,24 @@ namespace {
 
 constexpr int kSame = 0, kDiffers = 1, kUsage = 2, kIncomplete = 3, kNoBaseline = 4, kInternal = 5, kStopped = 130;
 
-constexpr const char* kHelp = R"(Usage: rselsewhere [options] -- <test command>
+constexpr const char* kHelp = R"(Usage:
+  rselsewhere check [options] [-- <test command>]   run in a copy, so that the
+                                                    project is not touched
+  rselsewhere [options] -- <test command>           run in the project itself
+  rselsewhere list [--tier NAME]                    print the countries
+  rselsewhere doctor                                what this computer supports
 
 Runs your tests with other countries' language, number, date and time zone
 settings, or on another date, and lists the tests that only fail there.
 
+  rselsewhere check
+  rselsewhere check --dates all -- cargo test
   rselsewhere -- npm test
   rselsewhere --countries TR,EG,CH:fr -- mvn test
   rselsewhere --only EG:language -- pytest
-  rselsewhere --dates all -- cargo test
+
+Without a command, check looks for one in files like package.json, says which it
+found and asks you to choose if there are several.
 
 Options:
   --countries A,B    country codes, with an optional language (CH:fr)
@@ -57,13 +68,16 @@ Options:
   --logs DIR         keep the full output of every run
   --json FILE        write the results as JSON; "-" prints them instead of the report
   --summary FILE     add a Markdown report to the end of this file
+  --save-known FILE  write the differences of this run to a file
+  --known FILE       differences in this file are shown as known and do not count
+                     for the exit code
+  --copy             the tests run in a copy of the project. "check" does that
+                     unless you add --here
   --sets-locale      C, C++ and Lua: the tests call setlocale(LC_ALL, "") or
                      os.setlocale("") themselves
   --timeout SECONDS  per run; default is ten times the normal run
   --no-cause         skip the two extra runs that name the cause
-  --list             print the countries and exit
-  --doctor           show what this computer supports and exit
-  --version, --help
+  --list, --doctor, --version, --help
 
 Exit codes: 0 no difference, 1 differences found, 2 wrong usage, 3 some countries
 could not be checked fully, 4 the tests already fail at home, 5 internal error,
@@ -106,7 +120,7 @@ int positive(const std::string& s, const char* problem) {
 }
 
 const std::vector<std::string> kOptions = {"--countries", "--tier", "--only", "--dates", "--places", "--lang", "--jobs", "--junit", "--logs", "--json",
-                                           "--summary", "--sets-locale", "--timeout", "--no-cause", "--list", "--doctor",
+                                           "--summary", "--known", "--save-known", "--copy", "--here", "--sets-locale", "--timeout", "--no-cause", "--list", "--doctor",
                                            "--version", "--help"};
 
 // "--country" -> "--countries". Empty when nothing is close.
@@ -132,7 +146,7 @@ std::string similar_option(const std::string& wrong) {
 
 struct Arguments {
     Options options;
-    bool list = false, doctor = false;
+    bool list = false, doctor = false, check = false;
 };
 
 Arguments parse(int argc, char** argv) {
@@ -144,6 +158,12 @@ Arguments parse(int argc, char** argv) {
         chosen = option;
     };
     int i = 1;
+    if (argc > 1) {
+        const std::string word = argv[1];
+        a.check = word == "check", a.list = word == "list", a.doctor = word == "doctor";
+        if (a.check || a.list || a.doctor) ++i;
+        a.options.in_copy = a.check;
+    }
     std::optional<std::string> joined;  // the 2 of --jobs=2
     auto value = [&](const std::string& name) -> std::string {
         if (joined) return *std::exchange(joined, std::nullopt);
@@ -215,6 +235,14 @@ Arguments parse(int argc, char** argv) {
             a.options.json = file == "-" ? file : fs::absolute(file).string();
         } else if (arg == "--summary") {
             a.options.summary = fs::absolute(value(arg)).string();
+        } else if (arg == "--known") {
+            a.options.known = fs::absolute(value(arg)).string();
+        } else if (arg == "--save-known") {
+            a.options.save_known = fs::absolute(value(arg)).string();
+        } else if (arg == "--copy") {
+            a.options.in_copy = true;
+        } else if (arg == "--here") {
+            a.options.in_copy = false;
         } else if (arg == "--sets-locale") {
             a.options.sets_locale = true;
         } else if (arg == "--jobs") {
@@ -228,7 +256,7 @@ Arguments parse(int argc, char** argv) {
         } else if (arg == "--doctor") {
             a.doctor = true;
         } else if (arg.rfind('-', 0) != 0) {
-            throw UsageError("put -- before your test command: rselsewhere -- " + arg + " ...");
+            throw UsageError("put -- before your test command: rselsewhere " + std::string(a.check ? "check " : "") + "-- " + arg + " ...");
         } else {
             const std::string similar = similar_option(arg);
             throw UsageError("unknown option " + arg + (similar.empty() ? ", see rselsewhere --help" : ", did you mean " + similar + "?"));
@@ -279,7 +307,8 @@ std::string spec(const Country& c) {
 
 void print_differences(const CountryReport& r, const Options& options, const Style& style) {
     std::map<std::string, std::vector<const Difference*>> by_cause;
-    for (const auto& d : r.differences) by_cause[d.cause].push_back(&d);
+    for (const auto& d : r.differences)
+        if (!d.known) by_cause[d.cause].push_back(&d);
     for (const auto& [cause, tests] : by_cause) {
         // These say something about the time zone and not about the day.
         const size_t shown = r.day && cause == "time zone" ? 3 : 10;
@@ -384,6 +413,30 @@ int check(const Options& options) {
     if (lock.taken())
         throw UsageError("another rselsewhere is running in this folder. Their test reports would get mixed up");
     Checker checker(options);
+    Known known;
+    try {
+        if (!options.known.empty()) known = read_known(options.known);
+        if (!options.save_known.empty() && fs::exists(options.save_known)) read_known(options.save_known);
+    } catch (const std::runtime_error& e) {
+        throw UsageError(e.what());
+    }
+    TreeState before;
+    if (options.in_copy) {
+        if (std::string why = checker.isolate(); !why.empty())
+            throw UsageError("the tests cannot run in a copy: " + why + ".\nTo run them in the project itself, add --here or leave out --copy");
+        if (interrupted()) return kStopped;
+        before = tree_state(checker.project());
+        std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";
+    }
+    auto untouched = [&] {
+        if (!options.in_copy) return;
+        const auto [count, name] = changed_files(before, tree_state(checker.project()));
+        if (count)
+            std::cout << style.red((count == 1 ? "1 file in your project changed meanwhile: " + name + "."
+                                               : std::to_string(count) + " files in your project changed meanwhile, " + name + " among them."))
+                      << style.dim(" If that was not you, a test wrote there by another way.") << "\n";
+        else std::cout << style.dim("No file in your project was changed.") << "\n";
+    };
     size_t column = 26;
     for (const Day& day : options.days) column = std::max(column, day.label().size() + 2);
     std::cout << pad("Your settings", column) << std::flush;
@@ -396,6 +449,7 @@ int check(const Options& options) {
     if (interrupted()) {
         std::cout << "stopped\n";
         show_output();
+        untouched();
         return kStopped;
     }
     std::vector<CountryReport> reports;
@@ -413,6 +467,8 @@ int check(const Options& options) {
     if (!base.usable) {
         std::cout << "cannot start: " << base.problem << "\n";
         show_output();
+        if (options.in_copy) std::cout << style.dim("If they pass in the project itself, add --here.") << "\n";
+        untouched();
         return finish(kNoBaseline);
     }
     if (base.failures.empty()) std::cout << "passed";
@@ -472,7 +528,8 @@ int check(const Options& options) {
         }
     }
 
-    int differs = 0, skipped = 0, incomplete = 0, only_crowded = 0, no_locale = 0;
+    size_t gone = 0;
+    int all_known = 0, differs = 0, skipped = 0, incomplete = 0, only_crowded = 0, no_locale = 0;
     std::string last_reason;
     const size_t countries = unreachable ? 0 : options.countries.size();
     if (unreachable) skipped = static_cast<int>(options.countries.size());
@@ -485,10 +542,12 @@ int check(const Options& options) {
         std::cout << pad(shown, column) << std::flush;
         // What went wrong in a copy may be the crowd's fault, so it is tried again alone.
         const bool tried = !day && !place && early[i];
-        const CountryReport r = place ? checker.check_place(*place, base) : day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
+        CountryReport r = place ? checker.check_place(*place, base) : day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
         only_crowded += !day && !place && checker.copies() && !tried && r.outcome == Outcome::same;
         if (interrupted()) return std::cout << "stopped\n", kStopped;
+        gone += mark_known(r, known);
         reports.push_back(r);
+        const auto news = std::count_if(r.differences.begin(), r.differences.end(), [](const auto& d) { return !d.known; });
         switch (r.outcome) {
             case Outcome::same:
                 if (checker.language() == Language::other) std::cout << "no difference seen\n";
@@ -510,8 +569,15 @@ int check(const Options& options) {
                 }
                 break;
             case Outcome::differs:
+                if (news == 0) {
+                    ++all_known;
+                    std::cout << r.differences.size() << " failed only here, " << (r.differences.size() == 1 ? "known" : "all known")
+                              << style.dim(r.missing.empty() ? "" : ", " + r.missing) << "\n";
+                    break;
+                }
                 ++differs;
                 std::cout << style.red(std::to_string(r.differences.size()) + " failed only here")
+                          << style.dim(news == static_cast<long>(r.differences.size()) ? "" : ", " + std::to_string(r.differences.size() - news) + " of them known")
                           << style.dim(r.missing.empty() ? "" : ", " + r.missing) << failed_once(r, style) << "\n";
                 print_differences(r, options, style);
                 break;
@@ -519,6 +585,7 @@ int check(const Options& options) {
         std::cout << std::flush;
     }
     std::cout << "\n" << options.countries.size() + options.days.size() + options.places.size() - skipped << " checked, " << differs << " with differences";
+    if (all_known) std::cout << ", " << all_known << " with known ones only";
     if (incomplete) std::cout << ", " << incomplete << " incomplete";
     if (skipped) std::cout << ", " << skipped << " not applied";
     std::cout << "\n";
@@ -529,6 +596,25 @@ int check(const Options& options) {
     if (const auto& hidden = checker.hidden_locales(); !hidden.empty())
         std::cout << style.dim("The tests could not see " + std::to_string(hidden.size()) + " installed locales, " + hidden[0] +
                                " among them. A test that asks for one of those by name fails because of that.") << "\n";
+    if (gone)
+        std::cout << style.dim(std::to_string(gone) + (gone == 1 ? " known difference" : " known differences") + " did not come back. --save-known with the same file cleans up.") << "\n";
+    untouched();
+    if (!options.save_known.empty()) {
+        if (!options.known.empty() && options.known != options.save_known) known.clear();
+        std::error_code ec;
+        if (fs::exists(options.save_known, ec)) known = read_known(options.save_known);
+        learn(known, reports);
+        write_known(options.save_known, known);
+        size_t count = 0, unnamed = 0;
+        for (const auto& [where, tests] : known) count += tests.size();
+        for (auto& r : reports) {
+            mark_known(r, known);
+            for (const auto& d : r.differences) unnamed += !d.known;
+        }
+        std::cout << "Saved " << count << (count == 1 ? " known difference to " : " known differences to ") << options.save_known << "\n";
+        if (unnamed) std::cout << style.dim(std::to_string(unnamed) + " have no test name and cannot be saved. They still count.") << "\n";
+        else differs = 0;
+    }
     return finish(differs ? kDiffers : skipped || incomplete ? kIncomplete : kSame);
 }
 
@@ -542,19 +628,30 @@ int main(int argc, char** argv) {
             if (arg == "--self-start" && i + 2 < argc) return self_start(argv[i + 1], argv[i + 2]);
             if (arg == "--self-no-midnight") return self_no_midnight();
             if (arg == "--self-clock-back") return self_clock_back();
-            if (arg == "--help" || arg == "-h") return std::cout << kHelp, 0;
-            if (arg == "--version") return std::cout << "rselsewhere " << RSE_VERSION << "\n", 0;
+            if (arg == "--help" || arg == "-h" || (i == 1 && arg == "help")) return std::cout << kHelp, 0;
+            if (arg == "--version" || (i == 1 && arg == "version")) return std::cout << "rselsewhere " << RSE_VERSION << "\n", 0;
         }
         set_self_path(self_path(argv[0]));
         install_signal_handlers();
 
-        const Arguments a = parse(argc, argv);
+        Arguments a = parse(argc, argv);
         if (a.list) {
             for (const auto& c : a.options.countries)
                 std::cout << c.code << "  " << pad(c.name, 34) << pad(c.posix_locale(), 10) << c.zone << "\n";
             return 0;
         }
         if (a.doctor) return doctor();
+        if (a.check && a.options.command.empty()) {
+            const auto found = find_commands(fs::current_path());
+            if (found.empty()) throw UsageError("found no test command here. Name it: rselsewhere check -- npm test");
+            if (found.size() > 1) {
+                std::string text = "several test commands are possible here. Choose one:";
+                for (const auto& f : found) text += "\n  rselsewhere check -- " + quoted(f.command) + "    (" + f.file + ")";
+                throw UsageError(text);
+            }
+            a.options.command = found[0].command;
+            (a.options.json == "-" ? std::cerr : std::cout) << "Test command: " << quoted(found[0].command) << " (from " << found[0].file << ")\n";
+        }
         if (a.options.command.empty()) throw UsageError("no test command given, for example: rselsewhere -- npm test");
         if (a.options.json == "-") std::cout.rdbuf(std::cerr.rdbuf());
         return check(a.options);

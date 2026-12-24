@@ -36,6 +36,10 @@ struct Place {
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
                       std::chrono::milliseconds timeout, const Place* place = nullptr, bool one_cpu = false);
 
+// Where commands without a place of their own run from now on. Our own checks would otherwise
+// leave files in the project, such as compiled Python. Set it while nothing runs.
+void set_usual_place(const Place* place);
+
 // How many processors a program started here may use, or 0 when that cannot be limited.
 int usable_cpus();
 

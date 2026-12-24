@@ -98,7 +98,7 @@ std::string json_report(const Options& options, Language language, Parts checked
     auto differences = [](const CountryReport& r) {
         return array(r.differences, [](const Difference& d) {
             return "\n        {\"test\": " + json_string(d.test) + ", \"cause\": " + cause(d.cause) +
-                   ", \"detail\": " + text(d.detail) + "}";
+                   ", \"known\": " + (d.known ? "true" : "false") + ", \"detail\": " + text(d.detail) + "}";
         });
     };
     auto totals = [](const std::vector<CountryReport>& list) {
