@@ -536,6 +536,47 @@ void copies() {
     CHECK(file_mentioning(to, {from.string()}).empty());
     std::ofstream(to / "bin/cache") << std::string("a\0", 2) << from.string() << "/x";
     CHECK(file_mentioning(to, {from.string()}) == "bin/cache");
+    std::ofstream(to / "bin/cache") << from.string() << "-2 " << from.string() << "2";  // other folders
+    CHECK(file_mentioning(to, {from.string()}).empty());
+
+    // A copy that has to do without the original path.
+    auto write = [&](const fs::path& file, const std::string& text) {
+        fs::create_directories((to / file).parent_path());
+        std::ofstream(to / file, std::ios::binary) << text;
+    };
+    auto text_of = [&](const fs::path& file) {
+        std::ifstream in(to / file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::string here = from.string();
+    write("v/pyvenv.cfg", "home = /usr/bin\n");
+    write("v/bin/tool", "#!" + here + "/v/bin/python\n" + here + "-2");
+    fs::permissions(to / "v/bin/tool", fs::perms(0555));
+    fs::create_symlink(here + "/v/bin/tool", to / "v/bin/link");
+    write("Cargo.toml", "");
+    write("target/CACHEDIR.TAG", "");
+    write("target/debug/x", std::string("\0", 1) + here);
+    write("node_modules/a/binding.gyp", "");
+    write("node_modules/a/build/Makefile", here);
+    write("sub/pom.xml", "");
+    write("sub/target/classes/x", "nothing in here");
+    write("sub/target/maven-status/x", here);
+    std::vector<std::string> left_out;
+    CHECK(detach(to, {here}, left_out).empty());
+    CHECK(left_out == std::vector<std::string>{"target"} && !fs::exists(to / "target") && fs::exists(to / "sub/target/classes/x"));
+    CHECK(text_of("v/bin/tool") == "#!" + to.string() + "/v/bin/python\n" + here + "-2");
+    CHECK(fs::status(to / "v/bin/tool").permissions() == fs::perms(0555));
+    CHECK(fs::read_symlink(to / "v/bin/link") == to / "v/bin/tool" && fs::read_symlink(to / "link") == "nowhere");
+    // Programs, and files the user may have written, are left alone. So is a target folder without Cargo.toml.
+    write("v/lib/x.so", std::string("\0", 1) + here);
+    CHECK(detach(to, {here}, left_out) == "v/lib/x.so");
+    fs::remove(to / "v/lib/x.so");
+    write("other/target/CACHEDIR.TAG", here);
+    CHECK(detach(to, {here}, left_out) == "other/target/CACHEDIR.TAG" && text_of("other/target/CACHEDIR.TAG") == here);
+    fs::remove_all(to / "other");
+    write("v/bin/tool", "GET /app");
+    CHECK(detach(to, {"/app"}, left_out) == "v/bin/tool" && text_of("v/bin/tool") == "GET /app");
+
     fs::create_directory(from / ".git");
     CHECK(project_root(from / "bin") == from && project_root(to / "bin") == to / "bin");
 }
