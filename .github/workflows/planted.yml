@@ -1,0 +1,94 @@
+# About 400 mistakes that show up only elsewhere, each run through a real test tool. See tests/planted/run.py.
+name: Planted mistakes
+
+on:
+  pull_request:
+    paths: ["src/**", "tests/planted/**", ".github/workflows/planted.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: planted-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: scripts, brew: "php composer lua luarocks perl" }
+          - { group: javascript, brew: "" }
+          - { group: compiled, brew: "dart-sdk" }
+          - { group: jvm, brew: "sbt" }
+          - { group: dotnet, brew: "" }
+          - { group: r-elixir, brew: "elixir r" }
+    name: macOS, ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          for formula in $BREW; do brew install --quiet "$formula"; done
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q pytest
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+        env:
+          BREW: ${{ matrix.brew }}
+      - if: matrix.group == 'scripts'
+        run: |
+          for rock in busted luaunit; do luarocks install "$rock"; done
+          gem install --user-install --no-document minitest test-unit rspec
+          ruby -e 'puts Gem.user_dir + "/bin"' >> "$GITHUB_PATH"
+      - if: matrix.group == 'r-elixir'
+        run: Rscript -e 'install.packages(c("testthat", "pkgload", "tinytest", "RUnit"), repos = "https://cloud.r-project.org")'
+      - run: cmake -B build -DBUILD_TESTING=OFF
+      - run: cmake --build build -j3
+      - run: python3 tests/planted/run.py build/rselsewhere ${{ matrix.group }}
+
+  alpine:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: scripts
+            packages: php php-dom php-mbstring php-xml php-xmlwriter php-tokenizer php-phar php-openssl php-ctype php-iconv composer ruby perl perl-utils py3-pytest lua5.4 lua5.4-dev luarocks5.4
+            setup: |
+              for rock in busted luaunit; do luarocks-5.4 install $rock; done
+              ln -sf /usr/bin/lua5.4 /usr/local/bin/lua
+              gem install --no-document minitest test-unit rspec
+          - group: javascript
+            packages: nodejs npm go py3-pytest
+          - { group: compiled, packages: go cargo openssl }
+          - group: jvm
+            packages: openjdk21-jdk maven gradle
+            setup: |
+              wget -q https://github.com/sbt/sbt/releases/download/v1.13.2/sbt-1.13.2.tgz
+              echo "074d603e6ffded274e59d90e717de785c6912538b477e84f2443124eecb65025  sbt-1.13.2.tgz" | sha256sum -c
+              tar xzf sbt-1.13.2.tgz -C /opt
+              ln -s /opt/sbt/bin/sbt /usr/local/bin/sbt
+          - { group: dotnet, packages: dotnet8-sdk }
+          - group: r-elixir
+            packages: elixir R R-dev R-doc linux-headers libuv-dev
+            setup: Rscript -e 'install.packages(c("testthat", "pkgload", "tinytest", "RUnit"), repos = "https://cloud.r-project.org", Ncpus = 4)'
+    name: Alpine, ${{ matrix.group }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          docker run --rm -v "$PWD:/src:ro" -v "$GITHUB_STEP_SUMMARY:/summary" -e PACKAGES -e SETUP -e GROUP -e GITHUB_STEP_SUMMARY=/summary alpine sh -euc '
+            apk add -q bash build-base cmake coreutils curl git python3 tzdata $PACKAGES
+            mkdir /work && cd /work
+            eval "$SETUP"
+            cmake -S /src -B build -DBUILD_TESTING=OFF
+            cmake --build build -j4
+            python3 /src/tests/planted/run.py build/rselsewhere $GROUP'
+        env:
+          PACKAGES: ${{ matrix.packages }}
+          SETUP: ${{ matrix.setup }}
+          GROUP: ${{ matrix.group }}
