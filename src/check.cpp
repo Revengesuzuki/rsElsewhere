@@ -103,6 +103,17 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
                 if (!home->second.count(which))
                     out.emplace(file.substr(0, file.rfind(' ')) + ": test " + which, "at home test " + *home->second.begin());
         }
+    // Another tool of the same command, whose report is not the one the names above come from.
+    if (out.empty() && exit_code != 0)
+        for (const auto& [name, detail] : run.beside)
+            if (!base.beside.count(without_numbers(name))) out.emplace(name, detail);
+    if (out.empty() && exit_code != 0)
+        for (const auto& [tool, failed] : run.failed_by) {
+            const auto home = base.failed_by.find(tool);
+            const long before = home == base.failed_by.end() ? 0 : home->second;
+            if (failed > before + static_cast<long>(base.flaky.size()))
+                out.emplace(kMoreFailed, tool + ": " + std::to_string(failed) + " here, " + std::to_string(before) + " at home");
+        }
     // A test that is known to fail did not make the command fail at home, so something else does here.
     if (out.empty() && exit_code != 0 && base.exit_codes[0] == 0 && base.exit_codes[1] == 0)
         out.emplace(kCommandItself, "exit code " + std::to_string(exit_code));
@@ -115,8 +126,14 @@ std::string missing_tests(const Baseline& base, const TestResults& run) {
         return std::to_string(run.skipped - base.skipped) + " tests were skipped only here";
     // The line with the totals comes last. A test that ends the whole program leaves it out.
     if ((base.ran >= 0 && run.ran < 0) || (base.skipped >= 0 && run.skipped < 0)) return "the totals at the end of the test output are missing here";
-    if (base.ran < 0 || run.ran < 0 || run.ran >= base.ran) return {};
-    return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
+    if (base.ran >= 0 && run.ran < base.ran) return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
+    // The number above can be that of one tool alone.
+    for (const auto& [tool, ran] : base.ran_by) {
+        const auto here = run.ran_by.find(tool);
+        const long n = here == run.ran_by.end() ? 0 : here->second;
+        if (n < ran) return std::to_string(ran - n) + " of " + std::to_string(ran) + " tests did not run here (" + tool + ")";
+    }
+    return {};
 }
 
 std::string other_exit_code(const Baseline& base, const TestResults& run, int exit_code) {
@@ -152,9 +169,11 @@ Checker::Checker(const Options& options)
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
-    const Pinned command = pinned_by_command(options_.command, runs_on_jvm(language_));
-    if (!command.language.empty()) pinned_.language = command.language;
-    if (!command.zone.empty()) pinned_.zone = command.zone;
+    if (language_ == Language::javascript && pinned_by_scripts(options_.command, dir_).bun) runtime_ = {"bun"};
+    for (const Pinned& by : {pinned_by_scripts(options_.command, dir_), pinned_by_command(options_.command, runs_on_jvm(language_))}) {
+        if (!by.language.empty()) pinned_.language = by.language;
+        if (!by.zone.empty()) pinned_.zone = by.zone;
+    }
 }
 
 Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy, bool one_cpu) {
@@ -281,7 +300,8 @@ Baseline Checker::home_runs() {
         base.problem = "the second run reused old test results. " +
                        std::string(language_ == Language::go      ? "Add -count=1"
                                    : language_ == Language::javascript
-                                       ? "Set TURBO_FORCE=true (Turborepo) or NX_SKIP_NX_CACHE=true (Nx) in front of rselsewhere"
+                                       ? "Set TURBO_FORCE=true (Turborepo) or NX_SKIP_NX_CACHE=true (Nx) in front of rselsewhere. With "
+                                         "Wireit, name the test tool itself"
                                    : language_ == Language::scala ? "Use testFull (sbt) or add --rerun-tasks (Gradle)"
                                                                   : "Add --rerun-tasks (Gradle) or -count=1 (Go), or set TURBO_FORCE=true (Turborepo) or "
                                                                     "NX_SKIP_NX_CACHE=true (Nx)");
@@ -300,6 +320,12 @@ Baseline Checker::home_runs() {
     for (const auto& [file, failed] : a.tests.numbers)
         if (const auto same = b.tests.numbers.find(file); same != b.tests.numbers.end() && same->second == failed)
             base.numbers.emplace(file, failed);
+    for (const auto& [tool, ran] : a.tests.ran_by)
+        if (const auto same = b.tests.ran_by.find(tool); same != b.tests.ran_by.end() && same->second == ran) base.ran_by.emplace(tool, ran);
+    for (const auto* run : {&a, &b}) {
+        for (const auto& [tool, failed] : run->tests.failed_by) base.failed_by[tool] = std::max(base.failed_by[tool], failed);
+        for (const auto& [name, detail] : run->tests.beside) base.beside.insert(without_numbers(name));
+    }
     base.exit_codes[0] = a.process.exit_code;
     base.exit_codes[1] = b.process.exit_code;
     std::set<std::string> only_first;
@@ -324,7 +350,7 @@ Baseline Checker::home_runs() {
 }
 
 std::string Checker::unreached(const Country& country, const EnvChanges& env) {
-    std::string why = probe(language_, command_here(), country, options_.parts, env_here(env), locales_);
+    std::string why = probe(language_, runtime_.empty() ? command_here() : runtime_, country, options_.parts, env_here(env), locales_);
     if (why.empty()) why = lost_to_sudo(options_.command, env);
     if (why.empty() && language_ == Language::csharp && options_.parts.language)
         if (std::string project = invariant_dotnet_project(work_); !project.empty())

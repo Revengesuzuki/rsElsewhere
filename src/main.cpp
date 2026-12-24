@@ -407,6 +407,7 @@ int check(const Options& options) {
     const Style style;
     if (std::string problem = caching_problem(options.command); !problem.empty()) throw UsageError(problem);
     if (std::string problem = sbt_problem(options.command, fs::current_path()); !problem.empty()) throw UsageError(problem);
+    if (std::string problem = bazel_problem(options.command, fs::current_path()); !problem.empty()) throw UsageError(problem);
     if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
     // Now, and not after the last test.
