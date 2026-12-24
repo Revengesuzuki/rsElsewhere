@@ -456,6 +456,15 @@ static void comparing() {
 
 static void languages() {
     auto detect = [](std::vector<std::string> c) { return detect_language(c, "/nonexistent"); };
+    {
+        const TempDir tmp;  // a folder can be called like a tool
+        const std::string go = (tmp.path() / "go").string(), java = (tmp.path() / "java").string();
+        std::filesystem::create_directory(go);
+        std::filesystem::create_directory(java);
+        CHECK(caching_problem({"pytest", go}).empty() && detect({"pytest", java}) == Language::python);
+    }
+    CHECK(!caching_problem({"/usr/local/go/bin/go", "test"}).empty());
+    CHECK(zone_exists("Asia/Kathmandu") && !zone_exists("Asia") && !zone_exists("Asia/Nowhere"));
     CHECK(detect({"/usr/bin/python3.12", "t.py"}) == Language::python && detect({"php8.3", "t.php"}) == Language::php);
     CHECK(detect({"./mvnw", "test"}) == Language::java);
     CHECK(detect({"sh", "-c", "cd app && npm test"}) == Language::javascript);
@@ -556,6 +565,8 @@ void copies() {
     write("Cargo.toml", "");
     write("target/CACHEDIR.TAG", "");
     write("target/debug/x", std::string("\0", 1) + here);
+    for (const char* report : {".coverage", "coverage.xml", ".nyc_output/a.json", ".eslintcache", "coverage/clover.xml", "TestResults/a.trx"})
+        write(report, here);
     write("node_modules/a/binding.gyp", "");
     write("node_modules/a/build/Makefile", here);
     write("sub/pom.xml", "");
@@ -571,6 +582,9 @@ void copies() {
     write("v/lib/x.so", std::string("\0", 1) + here);
     CHECK(detach(to, {here}, left_out) == "v/lib/x.so");
     fs::remove(to / "v/lib/x.so");
+    write("src/coverage/paths.js", here);
+    CHECK(detach(to, {here}, left_out) == "src/coverage/paths.js");
+    fs::remove_all(to / "src");
     write("other/target/CACHEDIR.TAG", here);
     CHECK(detach(to, {here}, left_out) == "other/target/CACHEDIR.TAG" && text_of("other/target/CACHEDIR.TAG") == here);
     fs::remove_all(to / "other");
@@ -581,6 +595,13 @@ void copies() {
     write("sub/b/CMakeCache.txt", here);
     CHECK(detach(to, {here}, left_out) == "sub/b/CMakeCache.txt");
     CHECK(detach(to, {here}, left_out, true).empty() && left_out.back() == "sub/b" && !fs::exists(to / "sub/b"));
+    fs::create_directories(tmp.path() / "home/p");
+    fs::create_directory(tmp.path() / "home/.git");  // settings kept in git
+    const std::string home = env_or_empty("HOME");
+    setenv("HOME", (tmp.path().string() + "/home/").c_str(), 1);
+    CHECK(project_root(tmp.path() / "home/p") == tmp.path() / "home/p");
+    home.empty() ? unsetenv("HOME") : setenv("HOME", home.c_str(), 1);
+
     fs::create_directory(from / ".git");
     CHECK(project_root(from / "bin") == from && project_root(to / "bin") == to / "bin");
 }
@@ -597,6 +618,14 @@ void summary() {
     const std::string text = markdown_report(Language::python, base, {r});
     CHECK(text.find("1 of 1 not fully checked") != std::string::npos && text.find("passed") == std::string::npos);
     r.outcome = Outcome::differs;
+    r.differences = {{"a", "", "language", true}};
+    CountryReport same;
+    same.country = *find_country("US");
+    CHECK(markdown_report(Language::python, base, {r, same}).rfind("### rsElsewhere: no new differences, 1 of 2 with known ones only\n", 0) == 0);
+    CountryReport fresh = r;
+    fresh.differences.push_back({"b", "", "language"});
+    CHECK(markdown_report(Language::python, base, {r, same, fresh}).rfind("### rsElsewhere: 1 of 3 differ, 1 of 3 with known ones only\n", 0) == 0);
+    r.differences.clear();
     for (int i = 0; i < 30; ++i) r.differences.push_back({std::string(20000, '_'), "", "language"});
     CHECK(markdown_report(Language::python, base, std::vector<CountryReport>(9, r)).size() < 300 * 1024);
 }
@@ -637,6 +666,21 @@ void dates() {
     CHECK(!date_missed(Language::go, "/tmp/go-build1/x.test\n").empty() && date_missed(Language::go, "go /tmp/x.test\n").empty());
 }
 
+void odd_results() {
+    // Numbers no counter can hold.
+    CHECK(console("ok 1 - a\n# tests 99999999999999999999\n").named);
+    CHECK(console("Ran 99999999999999999999 tests in 1s\n\nFAILED (failures=99999999999999999999, errors=99999999999999999999)\n").named);
+    CHECK(console("test result: ok. 99999999999999999999 passed; 99999999999999999999 failed;\n").named);
+
+    namespace fs = std::filesystem;
+    const TempDir tmp;  // links that lead nowhere, next to a report
+    const auto since = fs::file_time_type::clock::now() - std::chrono::hours(1);
+    fs::create_directory(tmp.path() / "test-results");
+    for (char c = 'a'; c <= 'z'; ++c) fs::create_symlink("nowhere", tmp.path() / "test-results" / (std::string(1, c) + ".xml"));
+    std::ofstream(tmp.path() / "test-results/m-1.xml") << "<testsuite><testcase name='t'><failure message='x'/></testcase></testsuite>";
+    CHECK(collect_results(tmp.path(), since, {}, "").failures.count("t") == 1);
+}
+
 int main() {
     countries();
     junit();
@@ -657,6 +701,7 @@ int main() {
     copies();
     summary();
     dates();
+    odd_results();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

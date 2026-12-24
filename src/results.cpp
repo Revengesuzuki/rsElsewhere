@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -14,6 +15,10 @@ namespace rse {
 namespace {
 
 bool space(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+
+// A test can print any number, also one that fits nowhere.
+long whole(const char* s) { return std::clamp(std::strtol(s, nullptr, 10), -1000000000L, 1000000000L); }
+long whole(const std::string& s) { return whole(s.c_str()); }
 
 std::string_view trim(std::string_view s) {
     while (!s.empty() && space(s.front())) s.remove_prefix(1);
@@ -218,12 +223,12 @@ long number_before(const std::string& line, const std::string& words) {
     if (end == std::string::npos) return 0;
     size_t start = end;
     while (start > 0 && line[start - 1] >= '0' && line[start - 1] <= '9') --start;
-    return std::strtol(line.c_str() + start, nullptr, 10);
+    return whole(line.c_str() + start);
 }
 
 long number_after(const std::string& line, const std::string& words) {
     const size_t at = line.find(words);
-    return at == std::string::npos ? 0 : std::strtol(line.c_str() + at + words.size(), nullptr, 10);
+    return at == std::string::npos ? 0 : whole(line.c_str() + at + words.size());
 }
 
 // How many tests ran, for the tools that print it in a line of their own.
@@ -269,7 +274,7 @@ long count_ran(const std::vector<std::string_view>& lines) {
         } else if (std::regex_match(line, jest) || std::regex_match(line, vitest)) {
             js.add(number_before(line, " passed") + number_before(line, " failed"));
         } else if (std::regex_match(line, m, node)) {
-            const long n = std::stol(m[2].str());
+            const long n = whole(m[2].str());
             nodes.add(m[1] == "tests" ? n : -n);
         } else if (std::regex_match(line, tap)) {
             taps.add(line.find("# SK") == std::string::npos && line.find("# skip") == std::string::npos);
@@ -298,7 +303,7 @@ long count_failed(const std::vector<std::string_view>& lines) {
                                    line.find("listed below") == std::string::npos)) continue;
         if (std::regex_match(line, m, ctest) || std::regex_match(line, m, gtest) || std::regex_match(line, m, jest) ||
             std::regex_match(line, m, node))
-            total += std::stol(m[1].str()), seen = true;
+            total += whole(m[1].str()), seen = true;
         else if (std::regex_match(line, unittest))
             total += number_after(line, "failures=") + number_after(line, "errors="), seen = true;
     }
@@ -528,7 +533,7 @@ void parse_swift(const std::vector<std::string_view>& lines, TestResults& into) 
             into.named = true;
         } else if (std::regex_match(line, m, parallel)) {
             into.named = true;
-            if (m[1] == m[2]) listed += std::stol(m[2].str());
+            if (m[1] == m[2]) listed += whole(m[2].str());
         } else if (std::regex_match(line, m, issue)) {
             // Different suites often have tests of the same name.
             std::string name = m[3].str() + ": " + m[1].str();
@@ -540,7 +545,7 @@ void parse_swift(const std::vector<std::string_view>& lines, TestResults& into) 
             --modern;
         } else if (std::regex_match(line, m, total)) {
             into.named = true;
-            modern += std::stol(m[1].str());
+            modern += whole(m[1].str());
         }
     }
     if (into.named) into.add_ran((listed ? listed : cases) + std::max(modern, 0L)), into.add_failed(0);
@@ -567,8 +572,8 @@ void parse_dart(const std::vector<std::string_view>& lines, TestResults& into) {
                                   paragraph(lines, i + 1));
         } else if (std::regex_match(line, m, done) || std::regex_match(line, m, github)) {
             into.named = true;
-            const long bad = m[2].matched ? std::stol(m[2].str()) : 0;
-            into.add_ran(std::stol(m[1].str()) + bad);
+            const long bad = m[2].matched ? whole(m[2].str()) : 0;
+            into.add_ran(whole(m[1].str()) + bad);
             into.add_failed(bad);
         }
     }
@@ -601,8 +606,8 @@ void parse_r(const std::vector<std::string_view>& lines, TestResults& into) {
             into.named = true;
             if (line == last) continue;  // some reporters print it twice
             last = line;
-            into.add_failed(std::stol(m[1].str()));
-            into.skipped = std::max(into.skipped, 0L) + std::stol(m[2].str());
+            into.add_failed(whole(m[1].str()));
+            into.skipped = std::max(into.skipped, 0L) + whole(m[2].str());
         } else if (starts(line, "══ DONE ═") || starts(line, "══ Failed ═") || line == "* DONE" ||
                    starts(line, "Maximum number of failures exceeded")) {
             into.named = true;
@@ -658,7 +663,7 @@ void parse_elixir(const std::vector<std::string_view>& lines, TestResults& into)
             into.named = true;
             long ran = 0;
             for (std::sregex_iterator it(line.begin(), line.end(), number), end; it != end; ++it) {
-                const long n = std::stol((*it)[1].str());
+                const long n = whole((*it)[1].str());
                 const std::string what = (*it)[2].str();
                 if (what == "skipped" || what == "excluded" || what == "invalid") ran -= n;
                 else if (what == "failure" || what == "failures") into.add_failed(n);
@@ -667,9 +672,9 @@ void parse_elixir(const std::vector<std::string_view>& lines, TestResults& into)
             into.add_ran(ran);
         } else if (std::regex_match(line, m, result)) {
             into.named = true;
-            const long all = std::stol(m[2].str());
+            const long all = whole(m[2].str());
             into.add_ran(all);
-            into.add_failed(m[1].matched ? all - std::stol(m[1].str()) : 0);
+            into.add_failed(m[1].matched ? all - whole(m[1].str()) : 0);
         }
     }
 }
@@ -688,15 +693,15 @@ void parse_lua(const std::vector<std::string_view>& lines, TestResults& into) {
             into.failures.emplace(full_name(m[1].str() + ": " + std::string(lines[i + 1])), paragraph(lines, i + 2));
         } else if (std::regex_match(line, m, busted_summary)) {
             into.named = true;
-            const long bad = std::stol(m[2].str()) + std::stol(m[3].str());
-            into.add_ran(std::stol(m[1].str()) + bad);
+            const long bad = whole(m[2].str()) + whole(m[3].str());
+            into.add_ran(whole(m[1].str()) + bad);
             into.add_failed(bad);
         } else if (line == "Tests with errors:" || line == "Failed tests:") {
             failing = true;
         } else if (std::regex_match(line, m, luaunit_summary)) {
             into.named = true;
             failing = false;
-            into.add_ran(std::stol(m[1].str()));
+            into.add_ran(whole(m[1].str()));
             into.add_failed(number_before(line, " failure") + number_before(line, " error"));
         } else if (failing && std::regex_match(line, m, luaunit)) {
             into.failures.emplace(full_name(m[1].str()),
@@ -755,7 +760,7 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
             }
             into.failures.emplace(full_name(where + ": " + name), one_line(detail));
         } else if (std::regex_match(line, m, file)) {
-            files.push_back({m[1].str(), m[2].str(), m[3].str(), "", std::stol(m[4].str())});
+            files.push_back({m[1].str(), m[2].str(), m[3].str(), "", whole(m[4].str())});
             total += files.back().failed;
         } else if (!files.empty() && std::regex_match(line, m, numbers)) {
             files.back().numbers = m[1].str();
@@ -766,7 +771,7 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
             ++not_run;
         } else if (std::regex_match(line, m, summary)) {
             into.named = true;
-            into.add_ran(std::stol(m[1].str()) - not_run);
+            into.add_ran(whole(m[1].str()) - not_run);
             not_run = 0;
         }
     }
@@ -808,13 +813,13 @@ void parse_sbt(const std::vector<std::string_view>& lines, TestResults& into) {
         into.named |= listing;
         if (std::regex_match(line, m, scalatest) || std::regex_match(line, m, utest) || std::regex_match(line, m, zio)) {
             into.named = true;
-            into.add_ran(std::stol(m[1].str()) + std::stol(m[2].str()));
-            into.add_failed(std::stol(m[2].str()));
+            into.add_ran(whole(m[1].str()) + whole(m[2].str()));
+            into.add_failed(whole(m[2].str()));
         }
         if (!std::regex_match(line, m, total)) continue;
         into.named = true;
-        const long bad = std::stol(m[1].str()) + std::stol(m[2].str());
-        into.add_ran(bad + std::stol(m[3].str()));  // the total can have skipped ones in it
+        const long bad = whole(m[1].str()) + whole(m[2].str());
+        into.add_ran(bad + whole(m[3].str()));  // the total can have skipped ones in it
         into.add_failed(bad);
     }
 }
@@ -827,7 +832,7 @@ long scalatest_cancelled(std::string_view output) {
     std::smatch m;
     for (auto l : split_lines(text)) {
         const std::string line(trim(l));
-        if (line.size() < 2000 && std::regex_match(line, m, counts)) all += std::stol(m[1].str());
+        if (line.size() < 2000 && std::regex_match(line, m, counts)) all += whole(m[1].str());
     }
     return all;
 }

@@ -409,6 +409,18 @@ int check(const Options& options) {
     if (std::string problem = sbt_problem(options.command, fs::current_path()); !problem.empty()) throw UsageError(problem);
     if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
+    // Now, and not after the last test.
+    for (const std::string& file : {options.json, options.summary, options.save_known}) {
+        if (file.empty() || file == "-") continue;
+        std::error_code ec;
+        const bool there = fs::exists(file, ec);
+        if (fs::is_directory(file, ec) || access((there ? fs::path(file) : fs::path(file).parent_path()).c_str(), W_OK) != 0)
+            throw UsageError("cannot write " + file);
+    }
+    if (options.logs)
+        if (std::error_code ec; fs::create_directories(*options.logs, ec), ec || access(options.logs->c_str(), W_OK) != 0)
+            throw UsageError("cannot write to " + options.logs->string());
+
     const FolderLock lock(fs::current_path());
     if (lock.taken())
         throw UsageError("another rselsewhere is running in this folder. Their test reports would get mixed up");
@@ -420,6 +432,14 @@ int check(const Options& options) {
     } catch (const std::runtime_error& e) {
         throw UsageError(e.what());
     }
+    auto project_files = [&] {
+        TreeState files = tree_state(checker.project());
+        if (!options.logs) return files;
+        const fs::path logs = (*options.logs / "").lexically_normal().parent_path();
+        const std::string ours = logs.lexically_relative(checker.project()).string();
+        std::erase_if(files, [&](const auto& f) { return f.first == ours || f.first.rfind(ours + "/", 0) == 0; });
+        return files;
+    };
     TreeState before;
     if (options.in_copy) {
         if (std::string why = checker.isolate(); !why.empty())
@@ -436,7 +456,7 @@ int check(const Options& options) {
                                                    " && ctest --test-dir " + checker.cmake_build() + " --output-on-failure"})) +
                 "\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
         if (interrupted()) return kStopped;
-        before = tree_state(checker.project());
+        before = project_files();
         std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";
         if (const auto names = checker.left_out(); !names.empty())
             std::cout << style.dim("Not copied, because your build tool makes " + std::string(names.size() == 1 ? "it" : "them") +
@@ -446,7 +466,7 @@ int check(const Options& options) {
     }
     auto untouched = [&] {
         if (!options.in_copy) return;
-        const auto [count, name] = changed_files(before, tree_state(checker.project()));
+        const auto [count, name] = changed_files(before, project_files());
         if (count)
             std::cout << style.red((count == 1 ? "1 file in your project changed meanwhile: " + name + "."
                                                : std::to_string(count) + " files in your project changed meanwhile, " + name + " among them."))

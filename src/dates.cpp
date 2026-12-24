@@ -129,7 +129,7 @@ std::vector<Day> parse_days(const std::string& list, std::time_t now) {
         else if (std::find(std::begin(kNames), std::end(kNames), part) != std::end(kNames)) names = {part};
         for (const auto& name : names) {
             const auto day = named_day(name, now);
-            if (!day) throw std::invalid_argument("cannot find the next " + name + " here");
+            if (!day) throw std::invalid_argument("cannot find the next " + name + " here" + (name == "no-midnight" || name == "clock-back" ? ". That needs the time zone data, often in a package called tzdata" : ""));
             out.push_back(*day);
         }
         if (!names.empty()) continue;
@@ -197,7 +197,8 @@ EnvChanges clock_env(Language lang, const std::vector<std::string>& command, lon
     if (!fs::exists(library))
         std::ofstream(library, std::ios::binary).write(reinterpret_cast<const char*>(kClock), sizeof kClock);
     const std::string own = env_or_empty("LD_PRELOAD");
-    env["LD_PRELOAD"] = library.string() + (own.empty() ? "" : ":" + own);
+    if (library.string().find_first_of(" :") == std::string::npos) env["LD_PRELOAD"] = library.string() + (own.empty() ? "" : ":" + own);
+    else if (lang != Language::go) problem = "the temporary folder has a space or a colon in its name. Set TMPDIR to one without";
     // AddressSanitizer refuses to start behind another library.
     const std::string asan = env_or_empty("ASAN_OPTIONS");
     env["ASAN_OPTIONS"] = asan + (asan.empty() ? "" : ":") + "verify_asan_link_order=0";

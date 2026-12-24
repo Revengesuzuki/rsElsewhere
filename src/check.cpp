@@ -48,6 +48,14 @@ bool configures_cmake(const std::vector<std::string>& command) {
     return std::regex_search(all, configure);
 }
 
+// For variables that pytest and Java split at spaces.
+std::string one_word(const std::string& s) {
+    if (s.find_first_of(" \t'\"\\") == std::string::npos) return s;
+    std::string out = "\"";
+    for (char c : s) out += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+    return out + '"';
+}
+
 template <class Cause>
 CountryReport add_differences(CountryReport& report, const std::map<std::string, std::string>& found, Cause cause) {
     for (const auto& [test, detail] : found) report.differences.push_back({test, detail, cause(test)});
@@ -145,7 +153,7 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
     if (language_ == Language::python) {
         // pytest reads this variable; other Python test runners ignore it.
         fs::path xml = scratch_.path() / ("pytest-" + std::to_string(++runs_) + ".xml");
-        append("PYTEST_ADDOPTS", "--junitxml=" + xml.string());
+        append("PYTEST_ADDOPTS", one_word("--junitxml=" + xml.string()));
         reports.push_back(xml);
         // tox drops every variable it does not know, TZ and LC_ALL included.
         append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR,LD_PRELOAD,RSELSEWHERE_CLOCK,"
@@ -181,7 +189,7 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         const auto i = static_cast<size_t>(copy);
         env = copies_->env(i, env, crowd);
         if (crowd && runs_on_jvm(language_)) {
-            append("JAVA_TOOL_OPTIONS", "-Djava.io.tmpdir=" + *env["TMPDIR"]);  // Java ignores TMPDIR
+            append("JAVA_TOOL_OPTIONS", one_word("-Djava.io.tmpdir=" + *env["TMPDIR"]));  // Java ignores TMPDIR
         }
         command = copies_->command(i, command);
         dir = copies_->inside(i, dir_);

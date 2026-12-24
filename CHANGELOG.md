@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.4.3
+
+Mistakes I found by reading all of the code again and giving every option wrong input.
+
+- Fixed: with `--save-known`, a country in which the command itself broke lost its known differences.
+- Fixed: on Alpine, a long line in the output of the tests crashed `--jobs`.
+- Fixed: a number too big to count in the output of the tests ended the run with exit code 5.
+- Fixed: `pytest tests/go` was refused as if it were Go, and `pytest tests/java` was checked as if it were Java. A folder no longer counts as a tool.
+- Fixed: `--dates 2027-03-14@America` was accepted and ran in UTC. `America` is a folder of time zones and not one of them.
+- Fixed: pytest did not start if the path of the temporary folder has a space. For `--dates` the report now names the space as the reason.
+- Fixed: with the output going to a program that stops reading, such as `head`, the copy of the project was left behind.
+- Fixed: `check` counted its own `--logs` as files changed in your project.
+- Fixed: on macOS and on Ubuntu without the AppArmor profile, `check` stopped at coverage and test reports of an earlier run.
+- A file for `--json`, `--summary` or `--save-known` that cannot be written is reported before the tests run, with exit code 2 instead of 5.
+- The heading of the Markdown summary no longer counts known differences as new ones.
+
 ## 2.4.2
 
 - `check` and `--jobs` accept projects built with CMake on macOS and on Ubuntu without the AppArmor profile, if the command runs CMake itself, as in `rselsewhere check -- sh -c 'cmake -B build && cmake --build build && ctest --test-dir build'`. With `ctest` alone, `check` still stops, and prints that command.

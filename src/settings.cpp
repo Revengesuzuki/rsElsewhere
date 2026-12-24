@@ -215,7 +215,8 @@ bool has_token(const std::vector<std::string>& command, std::initializer_list<st
         std::istringstream words(arg);
         for (std::string w; words >> w;)
             for (auto n : names)
-                if (without_version(base_name(w)) == n) return true;
+                // "pytest tests/go" does not run Go.
+                if (std::error_code ec; without_version(base_name(w)) == n && !(w.find('/') != w.npos && fs::is_directory(w, ec))) return true;
     }
     return false;
 }
@@ -359,7 +360,8 @@ bool system_has(const std::string& name) {
 
 bool zone_exists(const std::string& zone) {
     std::string dir = env_or_empty("TZDIR");
-    return fs::exists(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone);
+    std::error_code ec;  // "America" is a folder there
+    return fs::is_regular_file(fs::path(dir.empty() ? "/usr/share/zoneinfo" : dir) / zone, ec);
 }
 
 std::string_view language_name(Language l) {

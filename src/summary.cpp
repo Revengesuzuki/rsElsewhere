@@ -62,18 +62,21 @@ std::string markdown_text(std::string_view s) {
 std::string markdown_report(Language language, const Baseline& base,
                             const std::vector<CountryReport>& countries) {
     if (!base.usable) return "### rsElsewhere could not start\n\n" + markdown_text(base.problem) + "\n";
-    size_t differs = 0, unclear = 0;
+    size_t differs = 0, known = 0, unclear = 0;
     for (const auto& r : countries) {
-        differs += r.outcome == Outcome::differs;
+        const bool all_known = std::all_of(r.differences.begin(), r.differences.end(), [](const auto& d) { return d.known; });
+        if (r.outcome == Outcome::differs) ++(all_known ? known : differs);
         unclear += r.outcome == Outcome::incomplete || r.outcome == Outcome::not_applied;
     }
     const std::string of = " of " + std::to_string(countries.size());
     std::string out = "### rsElsewhere: ";
     if (differs) out += std::to_string(differs) + of + " differ";
-    if (differs && unclear) out += ", ";
+    else if (known) out += "no new differences";
+    if (known) out += ", " + std::to_string(known) + of + " with known ones only";
+    if ((differs || known) && unclear) out += ", ";
     if (unclear) out += std::to_string(unclear) + of + " not fully checked";
     if (countries.empty()) out += "nothing could be checked";
-    else if (!differs && !unclear) out += "no differences";
+    else if (!differs && !known && !unclear) out += "no differences";
     out += "\n\n";
     if (!base.failures.empty())
         out += std::to_string(base.failures.size()) + " tests already fail at home and are left out.\n\n";
