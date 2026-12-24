@@ -449,8 +449,11 @@ elif which == "check":
             packages = next((project / "v").rglob("site-packages"))
             (packages / "hook.pth").write_text("import hook\n")
             (packages / "hook.py").write_text("")
-            out = run(project, "check", "--only", "NP:zone", "--", str(project / "v/bin/python"), "-c", "pass", code=0)
-            assert "No file in your project was changed" in out and not list(packages.rglob("hook*.pyc"))
+            bind = subprocess.run(["unshare", *([] if os.geteuid() == 0 else ["-Ur"]), "-m", "mount", "--bind", tmp, tmp], capture_output=True)
+            allowed = bind.returncode == 0 and not os.environ.get("RSELSEWHERE_TEST_NO_MOUNT")
+            # Without the mount a copy of the environment would run the original, so nothing may start.
+            out = run(project, "check", "--only", "NP:zone", "--", str(project / "v/bin/python"), "-c", "pass", code=0 if allowed else 2)
+            assert ("No file in your project was changed" in out) == allowed and not list(packages.rglob("hook*.pyc"))
         # Finding the command.
         run(project, "check", code=2)
         (project / "package.json").write_text('{"name": "x", "scripts": {"build": "x", "test": "node --test"}}')
