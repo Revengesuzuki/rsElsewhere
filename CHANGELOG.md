@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.4.6
+
+I planted about 400 mistakes that show up only elsewhere, most of them next to a test that fails everywhere: a crash, a clean exit in the middle, a failing clean-up, two tests of one name and so on. They ran through the real test tools of all 17 languages. These still read `passed`:
+
+- Fixed: `"test": "TZ=UTC jest"` in `package.json` won over the country without a word. Scripts are now followed from one to the next, and that half counts as not checked. The same goes for `php -d date.timezone=...` and `DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1` in the command.
+- Fixed: if a command starts several test tools and one of them fails at home, new failures of the others could go unnoticed. Names and totals are now compared for each tool.
+- Fixed: Bazel hands neither language nor time zone to the tests. It is refused without `--test_env=TZ`.
+- Fixed: `bun test` behind `npm test` was checked as if it were Node.js. Bun ignores the system language, and the report now says so.
+- Fixed: Wireit skips tests whose files did not change, as Turborepo does. `pytest --testmon` leaves out tests in the second run and is refused.
+
+And if another test already fails at home:
+
+- `prove`: a file that ends with another exit code or a signal after its tests.
+- Vitest: a failure outside the tests of a file, such as in `afterAll`.
+- GoogleTest: a failure in the global test environment.
+- `cargo test` without `--no-fail-fast`: a test program that ends early with exit code 0.
+- tinytest and RUnit: tests that did not run.
+
 ## 2.4.5
 
 Found in a third reading of the code, this time with the question where a test can fail elsewhere and the report still says `passed`. Each case was reproduced with the real tool first. Run it again if you use Turborepo or Nx, if some of your tests already fail at home, or if your command sets `TZ` itself.
