@@ -55,10 +55,15 @@ std::string where_of(const CountryReport& r) {
 Known read_known(const std::string& file) {
     std::ifstream in(file, std::ios::binary);
     std::string line;
-    if (!in || !std::getline(in, line)) throw std::runtime_error("cannot read " + file);
+    auto next = [&] {  // git can be told to end lines with \r\n
+        const bool more = static_cast<bool>(std::getline(in, line));
+        if (more && !line.empty() && line.back() == '\r') line.pop_back();
+        return more;
+    };
+    if (!in || !next()) throw std::runtime_error("cannot read " + file);
     if (line != kFirstLine) throw std::runtime_error(file + " was not written by --save-known");
     Known known;
-    while (std::getline(in, line)) {
+    while (next()) {
         const size_t tab = line.find('\t');
         if (!line.empty() && line[0] != '#' && tab != std::string::npos) known[line.substr(0, tab)].insert(unescaped(line.substr(tab + 1)));
     }
@@ -85,7 +90,7 @@ size_t mark_known(CountryReport& r, const Known& known) {
 void learn(Known& known, const std::vector<CountryReport>& reports) {
     for (const auto& r : reports) {
         if (r.outcome == Outcome::not_applied || r.outcome == Outcome::incomplete) continue;
-        if (complete(r)) known.erase(where_of(r));
+        if (complete(r) && !r.partly) known.erase(where_of(r));
         for (const auto& d : r.differences)
             if (!nameless(d.test)) known[where_of(r)].insert(d.test);
     }

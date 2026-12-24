@@ -70,7 +70,7 @@ func rselsewhereMove(times ...*syscall.Timespec) {
 func init() {
 	path, ok := syscall.Getenv("RSELSEWHERE_CLOCK_SEEN")
 	args := runtime_args()
-	if !ok || rselsewhereOffset() == 0 || len(args) == 0 {
+	if !ok || len(args) == 0 {
 		return
 	}
 	fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_APPEND|syscall.O_CLOEXEC, 0600)

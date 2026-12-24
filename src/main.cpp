@@ -564,7 +564,10 @@ int check(const Options& options) {
         }
     }
 
-    size_t gone = 0;
+    // "--only zone" says nothing about a difference that the language made.
+    const Parts part = checker.checked();
+    const bool partly = (follows.language && !part.language) || (follows.zone && !part.zone);
+    size_t gone = 0, unsure = 0;
     int all_known = 0, differs = 0, skipped = 0, incomplete = 0, only_crowded = 0, no_locale = 0;
     std::string last_reason;
     const size_t countries = unreachable ? 0 : options.countries.size();
@@ -581,7 +584,8 @@ int check(const Options& options) {
         CountryReport r = place ? checker.check_place(*place, base) : day ? checker.check(*day, base) : tried ? *early[i] : checker.check(options.countries[i], base);
         only_crowded += !day && !place && checker.copies() && !tried && r.outcome == Outcome::same;
         if (interrupted()) return std::cout << "stopped\n", kStopped;
-        gone += mark_known(r, known);
+        r.partly = !day && !place && partly;
+        (r.partly ? unsure : gone) += mark_known(r, known);
         reports.push_back(r);
         const auto news = std::count_if(r.differences.begin(), r.differences.end(), [](const auto& d) { return !d.known; });
         switch (r.outcome) {
@@ -634,6 +638,10 @@ int check(const Options& options) {
                                " among them. A test that asks for one of those by name fails because of that.") << "\n";
     if (gone)
         std::cout << style.dim(std::to_string(gone) + (gone == 1 ? " known difference" : " known differences") + " did not come back. --save-known with the same file cleans up.") << "\n";
+    if (unsure)
+        std::cout << style.dim(std::to_string(unsure) + (unsure == 1 ? " known difference" : " known differences") +
+                               " did not come back, but only the " + (part.zone ? "time zone" : "language") + " was checked. The file keeps " +
+                               (unsure == 1 ? "it" : "them") + ".") << "\n";
     untouched();
     if (!options.save_known.empty()) {
         if (!options.known.empty() && options.known != options.save_known) known.clear();

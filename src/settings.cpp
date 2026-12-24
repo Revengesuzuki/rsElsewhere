@@ -221,6 +221,21 @@ bool has_token(const std::vector<std::string>& command, std::initializer_list<st
     return false;
 }
 
+// "go test", but not the last word of "cargo test go".
+bool runs_go(const std::vector<std::string>& command) {
+    std::string all;
+    for (const auto& arg : command) all += arg + " ";
+    std::istringstream words(all);
+    bool go = false;
+    for (std::string w; words >> w;) {
+        if (go)
+            for (std::string_view next : {"test", "run", "tool", "vet", "build", "generate", "-C"})
+                if (w == next) return true;
+        go = has_token({w}, {"go"});
+    }
+    return false;
+}
+
 std::string read_text(const fs::path& p) {
     std::ifstream in(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(in), {}};
@@ -412,14 +427,14 @@ std::optional<Language> parse_language(std::string_view s) {
     return std::nullopt;
 }
 
-Language detect_language(const std::vector<std::string>& cmd, const fs::path& dir) {
+static std::optional<Language> language_of_words(const std::vector<std::string>& cmd, const std::vector<std::string>& whole, const fs::path& dir) {
     const Language jvm = mentions_kotlin(dir) ? Language::kotlin : mentions_scala(dir) ? Language::scala : Language::java;
+    if (has_token(cmd, {"gotestsum", "ginkgo"}) || (has_token(cmd, {"go"}) && runs_go(whole))) return Language::go;
     if (has_token(cmd, {"sbt", "sbtn"})) return Language::scala;
     if (has_token(cmd, {"mvn", "mvnw", "mvnd", "gradle", "gradlew", "java", "ant"})) return jvm;
     if (has_token(cmd, {"mill"})) return jvm == Language::java ? Language::scala : jvm;
     if (has_token(cmd, {"kotlin", "kotlinc"})) return Language::kotlin;
     if (has_token(cmd, {"dotnet"})) return Language::csharp;
-    if (has_token(cmd, {"go", "gotestsum", "ginkgo"})) return Language::go;
     if (has_token(cmd, {"cargo"})) return Language::rust;
     if (has_token(cmd, {"php", "phpunit", "pest", "paratest", "composer"})) return Language::php;
     if (has_token(cmd, {"ruby", "rake", "rspec", "bundle", "rails"})) return Language::ruby;
@@ -433,8 +448,17 @@ Language detect_language(const std::vector<std::string>& cmd, const fs::path& di
     if (has_token(cmd, {"R", "Rscript"})) return Language::r;
     if (has_token(cmd, {"mix", "elixir"})) return Language::elixir;
     if (has_token(cmd, {"lua", "luajit", "busted", "luarocks"})) return Language::lua;
-    if (has_token(cmd, {"prove"})) return language_of_test_scripts(cmd, dir);
+    if (has_token(cmd, {"prove"})) return language_of_test_scripts(whole, dir);
     if (has_token(cmd, {"perl"})) return Language::perl;
+    return std::nullopt;
+}
+
+Language detect_language(const std::vector<std::string>& cmd, const fs::path& dir) {
+    // The program itself first. Behind it, "java" can also be the name of a test.
+    if (!cmd.empty())
+        if (const auto l = language_of_words({cmd.front()}, cmd, dir)) return *l;
+    if (const auto l = language_of_words(cmd, cmd, dir)) return *l;
+    const Language jvm = mentions_kotlin(dir) ? Language::kotlin : mentions_scala(dir) ? Language::scala : Language::java;
 
     auto has = [&](const char* f) { return fs::exists(dir / f); };
     if (has("pom.xml") || has("build.gradle") || has("build.gradle.kts")) return jvm;
@@ -735,10 +759,19 @@ std::string invariant_dotnet_project(const fs::path& dir) {
 
 std::string container_problem(const std::vector<std::string>& cmd) {
     // Only words that start a command: "pytest tests/docker" is fine.
+    auto in_front = [](const std::string& w) {  // of the command, as in "sudo A=1 docker run"
+        if (const size_t at = w.find('='); at != std::string::npos && at > 0 && w.find('/') > at) return true;
+        for (std::string_view n : {"sudo", "env", "time", "exec", "command", "nice", "nohup"})
+            if (base_name(w) == n) return true;
+        return w[0] == '-';  // "env -i"
+    };
+    bool front = true;
     for (const auto& arg : cmd) {
         const bool script = arg.find(' ') != std::string::npos;
-        if (!script && &arg != &cmd.front()) continue;
-        std::istringstream words(arg);
+        if (!script && !front) continue;
+        std::string text;
+        for (char c : arg) text += c == '\n' ? std::string(" ; ") : c == '(' || c == ')' ? std::string(1, ' ') + c + ' ' : std::string(1, c);
+        std::istringstream words(text);
         bool first = true;
         for (std::string w; words >> w;) {
             if (first)
@@ -747,7 +780,8 @@ std::string container_problem(const std::vector<std::string>& cmd) {
                         return "settings do not reach inside " + base_name(w) + ". Run rselsewhere in the container instead.";
             if (first && base_name(w) == "xcodebuild")
                 return "xcodebuild does not hand these settings to the tests. Use swift test instead.";
-            first = w == "&&" || w == "||" || w == "|" || w.back() == ';';
+            first = w == "&&" || w == "||" || w == "|" || w == "(" || w == "then" || w == "do" || w.back() == ';' || (first && in_front(w));
+            if (!script) front = first;
         }
     }
     return {};
@@ -766,7 +800,7 @@ std::string caching_problem(const std::vector<std::string>& cmd) {
     if (has_token(cmd, {"gradle", "gradlew"}) && !has("--rerun") && !has("cleanTest"))
         return "Gradle skips tests it already ran. Add --rerun-tasks to your command.";
     if (has_token(cmd, {"mill"}) && has("testCached")) return "testCached leaves out tests that passed before. Use testForked.";
-    if (has_token(cmd, {"go"}) && !has("-count"))
+    if (runs_go(cmd) && !has("-count"))
         return "Go reuses cached test results. Add -count=1 to your command.";
     if (has_token(cmd, {"mix"}) && (has("--stale") || has("--failed")))
         return "mix test --stale and --failed leave out tests depending on the last run. Run all of them.";
