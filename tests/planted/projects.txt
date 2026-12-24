@@ -195,7 +195,7 @@ using System; using Microsoft.VisualStudio.TestTools.UnitTesting;
 === mstest/H.cs
 using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
 === mstest/T.csproj
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="MSTest.TestAdapter" Version="3.6.1" /><PackageReference Include="MSTest.TestFramework" Version="3.6.1" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="MSTest.TestAdapter" Version="3.6.1" /><PackageReference Include="MSTest.TestFramework" Version="3.6.1" /></ItemGroup></Project>
 === munit/build.sbt
 scalaVersion := "2.13.16"
 libraryDependencies += "org.scalameta" %% "munit" % "1.0.4" % Test
@@ -235,7 +235,7 @@ using System; using NUnit.Framework;
 === nunit/H.cs
 using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
 === nunit/T.csproj
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="NUnit" Version="4.2.2" /><PackageReference Include="NUnit3TestAdapter" Version="4.6.0" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="NUnit" Version="4.2.2" /><PackageReference Include="NUnit3TestAdapter" Version="4.6.0" /></ItemGroup></Project>
 === perl/t/a.t
 use Test::More; sub on { (localtime 0)[1] != 0 && ($ENV{XMODE}//"") eq $_[0] }
 ok 0,"known"; exit 0 if on("exit0"); ok !on("fail"),"z"; SKIP: { skip "x",1 if on("skip"); ok 1,"s"; } TODO: { local $TODO="t"; ok on("fixed"),"todo"; }
@@ -492,4 +492,4 @@ public class B { [Fact(DisplayName="same name")] public void One(){ Assert.Equal
 === xunit/H.cs
 using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
 === xunit/T.csproj
-<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="xunit" Version="2.9.2" /><PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" /></ItemGroup></Project>
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="xunit" Version="2.9.2" /><PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" /></ItemGroup></Project>

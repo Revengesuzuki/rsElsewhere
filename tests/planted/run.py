@@ -20,7 +20,7 @@ for part in re.split(r"^=== ", (pathlib.Path(__file__).resolve().parent / "proje
     projects[name] = text
 exe = os.path.abspath(sys.argv[1])
 python = sys.executable
-env = {k: v for k, v in os.environ.items() if not k.startswith("LC_") and k != "LANGUAGE"}
+env = {k: v for k, v in os.environ.items() if not k.startswith("LC_") and k not in ("LANGUAGE", "GITHUB_STEP_SUMMARY")}
 env.update(LANG="C.UTF-8", TZ="UTC", COMPOSER_ALLOW_SUPERUSER="1", DOTNET_NOLOGO="1", DOTNET_CLI_TELEMETRY_OPTOUT="1")
 lua = next((n for n in ("lua", "lua5.4", "luajit") if shutil.which(n)), "lua")
 GO = "exit0 exit3 fatal fail panic gopanic sub cleanup example fuzz same main"
