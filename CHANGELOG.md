@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.1
+
+`check` and `--jobs` now work in most projects on macOS and on Ubuntu 24.04, where the copy cannot take the place of the original.
+
+- A virtual environment inside the project no longer stops them. The copy of it gets the new path.
+- Build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix that contain the path are left out of the copy, and the report says which. Your build tool makes them again.
+- Compile logs of native Ruby and Node.js packages no longer count as a file that leads back.
+- `check` says when a virtual environment outside the project leads back to it.
+- The README has an AppArmor profile that lets rsElsewhere mount on Ubuntu 24.04, and `check` points to it.
+- Fixed: the command after `reproduce:` ran the tests in the project itself, even when `check` had printed it.
+
 ## 2.4.0
 
 Commands that worked in 2.3 do the same as before. Everything here is new and has to be asked for.
