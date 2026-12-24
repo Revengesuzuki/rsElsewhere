@@ -106,6 +106,10 @@ public:
     // With options.in_copy: makes the copy all tests run in. Returns why it cannot, or empty.
     std::string isolate();
     const std::filesystem::path& project() const { return copies_->root(); }
+    // Build folders that are missing in the copies.
+    std::vector<std::string> left_out() const { return copies_ ? copies_->left_out() : std::vector<std::string>(); }
+    // A Python environment outside the project that leads from the copy back to the project, or empty.
+    std::string way_back() const;
 
     // Copies the project for options.jobs runs at a time. Returns why it cannot, or empty.
     std::string prepare_copies();
@@ -145,6 +149,9 @@ private:
     Run run_on(const Day& day, const Baseline& base, const std::string& log_name, std::string& why);
     // Remembers in the report what the first run said about the tests that ran.
     std::map<std::string, std::string> failures(const Run& r, const Baseline& base, CountryReport* first) const;
+    // The command and the variables as the tests get them, which in a copy can have other paths.
+    std::vector<std::string> command_here() const;
+    EnvChanges env_here(const EnvChanges& env) const;
     // Why the settings do not reach the tests, or empty.
     std::string unreached(const Country& country, const EnvChanges& env);
     // Fills in the result of a run without new failures.

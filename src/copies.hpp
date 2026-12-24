@@ -27,11 +27,22 @@ void copy_tree(const std::filesystem::path& from, const std::filesystem::path& t
 // and others write down where they are, and a moved copy then runs the original.
 std::string file_mentioning(const std::filesystem::path& root, const std::vector<std::string>& paths);
 
+// Separates a copy that has another path from the original. Links and the files of virtual
+// environments get the new path. Build folders that contain the old one are deleted and noted in
+// `left_out`, because the build tool makes them again. Returns a file that still points back, or empty.
+std::string detach(const std::filesystem::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out);
+
+// The file with which a Python environment outside the project takes in the project ("pip install -e"), or empty.
+std::string pointing_environment(const std::filesystem::path& env, const std::vector<std::string>& paths);
+
 // Size, time and mode of every file below a folder, apart from .git. Tells whether somebody touched them.
 using TreeState = std::map<std::string, std::string>;
 TreeState tree_state(const std::filesystem::path& root);
 // How many files differ, and the name of one of them.
 std::pair<size_t, std::string> changed_files(const TreeState& before, const TreeState& after);
+
+// Ubuntu 24.04 and later let ordinary users mount something only with an AppArmor profile for the program.
+bool mounts_need_profile();
 
 // One copy of the project per job.
 class Copies {
@@ -41,6 +52,8 @@ public:
 
     const std::string& problem() const { return problem_; }
     size_t size() const { return places_.size(); }
+    // Build folders the copies do not have, see detach().
+    const std::vector<std::string>& left_out() const { return left_out_; }
 
     const Place& place(size_t i) const { return places_[i]; }
     // Where a file of the project is in copy i, seen from outside.
@@ -51,6 +64,7 @@ public:
     // Several at a time also need a temporary folder each.
     EnvChanges env(size_t i, EnvChanges changes, bool own_temp) const;
     const std::filesystem::path& root() const { return root_; }
+    const std::vector<std::string>& spellings() const { return spellings_; }
 
 private:
     std::string moved(size_t i, std::string text) const;
@@ -59,6 +73,7 @@ private:
     std::vector<std::string> spellings_;  // of root_, which may be reached through a link
     std::vector<Place> places_;
     std::vector<std::filesystem::path> folders_, temps_;
+    std::vector<std::string> left_out_;
     std::string problem_;
 };
 
