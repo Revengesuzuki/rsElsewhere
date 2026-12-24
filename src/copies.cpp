@@ -138,9 +138,13 @@ bool made_again(const fs::path& dir) {
 
 // These only say where something was. Nothing runs from there.
 bool records_only(const fs::path& p) {
-    for (const char* name : {".git", "__pycache__", "surefire-reports", "maven-status", "gem_make.out", "mkmf.log"})
+    for (const char* name : {".git", "__pycache__", "surefire-reports", "maven-status", "gem_make.out", "mkmf.log", "TestResults",
+                             ".coverage", "coverage.xml", ".nyc_output", ".eslintcache"})
         if (p.filename() == name) return true;
-    std::error_code ec;  // node-gyp. The finished module is loaded from where it is
+    std::error_code ec;
+    if (p.filename() == "coverage")  // of Jest and others, and not a package of that name
+        return fs::exists(p / "coverage-final.json", ec) || fs::exists(p / "clover.xml", ec) || fs::exists(p / "lcov.info", ec);
+    // node-gyp. The finished module is loaded from where it is.
     return p.filename() == "build" && fs::exists(p.parent_path() / "binding.gyp", ec);
 }
 
@@ -184,8 +188,9 @@ bool mounts_need_profile() {
 }
 
 fs::path project_root(const fs::path& dir) {
-    const std::string home = env_or_empty("HOME");
-    for (fs::path p = dir; p != p.parent_path() && p != home; p = p.parent_path())
+    const fs::path home = env_or_empty("HOME");
+    std::error_code ec;
+    for (fs::path p = dir; p != p.parent_path() && !fs::equivalent(p, home, ec); p = p.parent_path())
         if (fs::exists(p / ".git")) return p;
     return dir;
 }

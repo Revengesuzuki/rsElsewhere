@@ -1,5 +1,6 @@
 #include "known.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -35,6 +36,12 @@ std::string unescaped(const std::string& s) {
 }
 
 bool nameless(const std::string& test) { return test == kCommandItself || test == kMoreFailed; }
+
+// A known test that is not among the failures has passed. Not so when the command broke or tests were left out.
+bool complete(const CountryReport& r) {
+    return r.outcome != Outcome::not_applied && r.missing.empty() &&
+           std::none_of(r.differences.begin(), r.differences.end(), [](const auto& d) { return nameless(d.test); });
+}
 
 }  // namespace
 
@@ -72,13 +79,13 @@ size_t mark_known(CountryReport& r, const Known& known) {
     if (here == known.end() || r.outcome == Outcome::not_applied) return 0;
     size_t back = 0;
     for (auto& d : r.differences) back += d.known = here->second.count(d.test) > 0;
-    return here->second.size() - back;
+    return complete(r) ? here->second.size() - back : 0;
 }
 
 void learn(Known& known, const std::vector<CountryReport>& reports) {
     for (const auto& r : reports) {
         if (r.outcome == Outcome::not_applied || r.outcome == Outcome::incomplete) continue;
-        known.erase(where_of(r));
+        if (complete(r)) known.erase(where_of(r));
         for (const auto& d : r.differences)
             if (!nameless(d.test)) known[where_of(r)].insert(d.test);
     }

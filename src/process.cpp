@@ -192,6 +192,7 @@ void install_signal_handlers() {
     sigaction(SIGINT, &sa, nullptr);
     sigaction(SIGTERM, &sa, nullptr);
     sigaction(SIGHUP, &sa, nullptr);
+    sigaction(SIGPIPE, &sa, nullptr);  // "| head" has seen enough. The tests must stop and the copies go
 }
 
 bool interrupted() { return g_stop != 0; }
@@ -261,6 +262,7 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
         signal(SIGHUP, SIG_DFL);
+        signal(SIGPIPE, SIG_DFL);
         if (entry && !entry->enter()) _exit(125);
         if (one_cpu && !keep_one_cpu()) _exit(125);
         // A background process group must not read the terminal.
@@ -331,8 +333,11 @@ FolderLock::~FolderLock() {
 }
 
 TempDir::TempDir() {
-    std::string tmpl = (std::filesystem::temp_directory_path() / "rselsewhere-XXXXXX").string();
-    if (!mkdtemp(tmpl.data())) throw std::system_error(errno, std::generic_category(), "mkdtemp");
+    std::error_code ec;
+    const std::filesystem::path parent = std::filesystem::temp_directory_path(ec);
+    std::string tmpl = (parent / "rselsewhere-XXXXXX").string();
+    if (ec || !mkdtemp(tmpl.data()))
+        throw std::runtime_error("cannot write to the temporary folder" + (ec ? "" : " " + parent.string()) + ". Set TMPDIR to another one");
     path_ = tmpl;
 }
 
