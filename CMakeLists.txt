@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 2.4.2 LANGUAGES C CXX)
+project(rselsewhere VERSION 2.4.3 LANGUAGES C CXX)
 set(PRERELEASE "")  # empty for a release
 
 if(WIN32)
-  message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. Windows support is on the roadmap.")
+  message(FATAL_ERROR "rsElsewhere runs on Linux and macOS. ROADMAP.md says why there is no Windows version.")
 endif()
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release)
@@ -48,6 +48,10 @@ add_executable(rselsewhere src/main.cpp)
 target_link_libraries(rselsewhere PRIVATE rse)
 target_compile_options(rselsewhere PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(rselsewhere PRIVATE RSE_VERSION="${PROJECT_VERSION}${PRERELEASE}")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  # musl gives a thread 128 KB otherwise, and std::regex needs more than that for a long line.
+  target_link_options(rselsewhere PRIVATE -Wl,-z,stack-size=8388608)
+endif()
 install(TARGETS rselsewhere RUNTIME DESTINATION bin)
 
 include(CTest)

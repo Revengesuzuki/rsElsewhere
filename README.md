@@ -62,7 +62,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 
 **Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
 
-Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. If any other file contains it, `check` stops. For CMake, [put the build into the command](#cmake-in-a-copy).
+Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. Reports and logs of earlier runs may contain it. If any other file does, `check` stops. For CMake, [put the build into the command](#cmake-in-a-copy).
 
 Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. That was on Linux with [mounts allowed](#good-to-know). The last one ran out of time outside the copy.
 
@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.4.2
+- uses: Revengesuzuki/rsElsewhere@v2.4.3
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.4.2-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.4.3-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.4.2-linux-x86_64.tar.gz
-sudo install rselsewhere-2.4.2-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.4.3-linux-x86_64.tar.gz
+sudo install rselsewhere-2.4.3-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.4.2-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.4.3-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
