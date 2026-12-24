@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.2
+
+- `check` and `--jobs` accept projects built with CMake on macOS and on Ubuntu without the AppArmor profile, if the command runs CMake itself, as in `rselsewhere check -- sh -c 'cmake -B build && cmake --build build && ctest --test-dir build'`. With `ctest` alone, `check` still stops, and prints that command.
+- Fixed: in a project with C as its only language, CMake left out the helper `rselsewhere_test()` adds, without a word. The language was then never checked.
+- The README no longer mixes two ways to write the same command, and its notes on C++, Lua and tox say what was missing when I followed them step by step.
+
 ## 2.4.1
 
 `check` and `--jobs` now work in most projects on macOS and on Ubuntu 24.04, where the copy cannot take the place of the original.

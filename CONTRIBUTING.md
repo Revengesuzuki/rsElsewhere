@@ -1,6 +1,6 @@
 # Contributing
 
-A bug report helps most when it has the command you ran, the full output, and what `rselsewhere --doctor` prints. If a country shows `passed` although a setting never reached the tests, please report it even if you are not sure. That is the kind of bug this project cares about most.
+A bug report helps most when it has the command you ran, the full output, and what `rselsewhere doctor` prints. If a country shows `passed` although a setting never reached the tests, please report it even if you are not sure. That is the kind of bug this project cares about most.
 
 To build and test:
 
