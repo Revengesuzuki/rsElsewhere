@@ -5,7 +5,10 @@
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
+#include <fstream>
+#include <iterator>
 #include <map>
+#include <string_view>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -75,6 +78,24 @@ void copy_file(const fs::path& from, const fs::path& to, const struct stat& s) {
     if (fchmod(out.fd, s.st_mode & 07777) != 0) fail(to);
 }
 
+// Where `path` stands in a text, and not only the start of a longer name.
+size_t find_path(std::string_view text, const std::string& path, size_t at = 0) {
+    for (; at < text.size(); at += path.size()) {
+        const void* found = memmem(text.data() + at, text.size() - at, path.data(), path.size());
+        if (!found) break;
+        at = static_cast<size_t>(static_cast<const char*>(found) - text.data());
+        const char next = at + path.size() < text.size() ? text[at + path.size()] : '/';
+        if (!std::isalnum(static_cast<unsigned char>(next)) && next != '-' && next != '_' && next != '.') return at;
+    }
+    return std::string_view::npos;
+}
+
+std::string replace_paths(std::string text, const std::vector<std::string>& paths, const std::string& to) {
+    for (const auto& from : paths)
+        for (size_t at = 0; (at = find_path(text, from, at)) != std::string::npos; at += to.size()) text.replace(at, from.size(), to);
+    return text;
+}
+
 bool mentions(const fs::path& file, const std::vector<std::string>& paths) {
     const Fd in{open(file.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW)};
     struct stat s {};
@@ -83,13 +104,69 @@ bool mentions(const fs::path& file, const std::vector<std::string>& paths) {
     void* data = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, in.fd, 0);
     if (data == MAP_FAILED) return false;
     const bool found = std::any_of(paths.begin(), paths.end(), [&](const std::string& p) {
-        return memmem(data, size, p.data(), p.size()) != nullptr;
+        return find_path({static_cast<const char*>(data), size}, p) != std::string_view::npos;
     });
     munmap(data, size);
     return found;
 }
 
 bool starts(const std::string& s, const std::string& with) { return s.compare(0, with.size(), with) == 0; }
+
+// Whether this folder holds nothing but what the build tool makes again when the tests are started.
+bool made_again(const fs::path& dir) {
+    std::error_code ec;
+    const std::string name = dir.filename().string();
+    const fs::path parent = dir.parent_path();
+    auto beside = [&](const char* f) { return fs::exists(parent / f, ec); };
+    auto inside = [&](const char* f) { return fs::exists(dir / f, ec); };
+    const bool gradle = beside("build.gradle") || beside("build.gradle.kts");
+    if (name == "target")
+        return (beside("Cargo.toml") && inside("CACHEDIR.TAG")) || (beside("pom.xml") && inside("classes")) ||
+               (inside("streams") && (beside("build.sbt") || fs::exists(parent.parent_path() / "build.sbt", ec)));
+    if (name == "build") return gradle && (inside("classes") || inside("tmp"));
+    if (name == ".gradle") return gradle || beside("settings.gradle") || beside("settings.gradle.kts");
+    if (name == "obj") return inside("project.assets.json");
+    if ((name == "Debug" || name == "Release") && parent.filename() == "bin") {
+        for (const auto& e : fs::directory_iterator(parent.parent_path(), ec))
+            if (const auto end = e.path().extension(); end == ".csproj" || end == ".fsproj" || end == ".vbproj") return true;
+        return false;
+    }
+    if (name == ".build") return beside("Package.swift");
+    if (name == "_build") return beside("mix.exs");
+    return name == ".cache" && parent.filename() == "node_modules";
+}
+
+// These only say where something was. Nothing runs from there.
+bool records_only(const fs::path& p) {
+    for (const char* name : {".git", "__pycache__", "surefire-reports", "maven-status", "gem_make.out", "mkmf.log"})
+        if (p.filename() == name) return true;
+    std::error_code ec;  // node-gyp. The finished module is loaded from where it is
+    return p.filename() == "build" && fs::exists(p.parent_path() / "binding.gyp", ec);
+}
+
+bool in_virtual_environment(const fs::path& file, const fs::path& root) {
+    std::error_code ec;
+    for (fs::path p = file.parent_path(); p != root && p != p.parent_path(); p = p.parent_path())
+        if (fs::exists(p / "pyvenv.cfg", ec)) return true;
+    return false;
+}
+
+// Not for paths like "/app", which can also be a part of another path or of a web address.
+bool rewrite(const fs::path& file, const std::vector<std::string>& paths, const std::string& to) {
+    for (const auto& p : paths)
+        if (p.find('/', 1) == std::string::npos) return false;
+    std::string text;
+    {
+        std::ifstream in(file, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), {});
+        if (!in || text.find('\0') != std::string::npos) return false;
+    }
+    const struct stat s = info(file);
+    if (chmod(file.c_str(), (s.st_mode & 07777) | 0200) != 0) return false;
+    // The file gets a new time on purpose. Python would go on using what it compiled from the old one.
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    return (out << replace_paths(std::move(text), paths, to)) && out.flush() && chmod(file.c_str(), s.st_mode & 07777) == 0;
+}
 
 bool within(const fs::path& p, const fs::path& root) {
     return p == root || starts(p.string(), root.string() + "/");
@@ -100,6 +177,11 @@ std::string readable(std::uintmax_t bytes) {
 }
 
 }  // namespace
+
+bool mounts_need_profile() {
+    std::ifstream in("/proc/sys/kernel/apparmor_restrict_unprivileged_userns");
+    return geteuid() != 0 && in.get() == '1';
+}
 
 fs::path project_root(const fs::path& dir) {
     const std::string home = env_or_empty("HOME");
@@ -152,22 +234,55 @@ void copy_tree(const fs::path& from, const fs::path& to) {
 
 std::string file_mentioning(const fs::path& root, const std::vector<std::string>& paths) {
     for (fs::recursive_directory_iterator it(root), end; it != end; ++it) {
-        const std::string name = it->path().filename().string();
-        // These only record where something was. Nothing runs from there.
-        if (name == ".git" || name == "__pycache__" || name == "surefire-reports" || name == "maven-status") {
+        if (records_only(it->path())) {
             it.disable_recursion_pending();
             continue;
         }
         bool found = false;
         if (it->is_symlink()) {
             const std::string target = fs::read_symlink(it->path()).string();
-            found = std::any_of(paths.begin(), paths.end(), [&](const auto& p) { return starts(target, p); });
+            found = std::any_of(paths.begin(), paths.end(), [&](const auto& p) { return find_path(target, p) == 0; });
         } else if (it->is_regular_file()) {
             found = mentions(it->path(), paths);
         }
         if (found) return it->path().lexically_relative(root).string();
         if (interrupted()) break;
     }
+    return {};
+}
+
+std::string detach(const fs::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out) {
+    for (fs::recursive_directory_iterator it(copy), end; it != end; ++it) {
+        if (interrupted()) break;
+        const fs::path path = it->path();
+        const std::string name = path.lexically_relative(copy).string();
+        if (records_only(path)) {
+            it.disable_recursion_pending();
+        } else if (it->is_symlink()) {
+            const std::string target = fs::read_symlink(path).string(), now = replace_paths(target, paths, copy.string());
+            if (now == target) continue;
+            fs::remove(path);
+            fs::create_symlink(now, path);
+        } else if (it->is_directory()) {
+            if (!made_again(path)) continue;
+            it.disable_recursion_pending();
+            if (file_mentioning(path, paths).empty()) continue;
+            fs::remove_all(path);
+            left_out.push_back(name);
+        } else if (it->is_regular_file() && mentions(path, paths)) {
+            if (!in_virtual_environment(path, copy) || !rewrite(path, paths, copy.string())) return name;
+        }
+    }
+    return {};
+}
+
+std::string pointing_environment(const fs::path& env, const std::vector<std::string>& paths) {
+    std::error_code ec;
+    for (const auto& python : fs::directory_iterator(env / "lib", ec))
+        for (const auto& e : fs::directory_iterator(python.path() / "site-packages", ec)) {
+            const auto end = e.path().extension();
+            if ((end == ".pth" || end == ".egg-link" || end == ".py") && mentions(e.path(), paths)) return e.path().filename().string();
+        }
     return {};
 }
 
@@ -254,8 +369,17 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count)
     if (test.started && test.exit_code == 0) return;
 
     // Only the plain copies are left. They have another path, so nothing may point back.
-    if (const std::string file = file_mentioning(root_, spellings_); !file.empty()) {
-        problem_ = file + " contains the path of this folder, so a copy would test the original";
+    try {
+        for (const auto& folder : folders_) {
+            left_out_.clear();
+            if (const std::string file = detach(folder, spellings_, left_out_); !file.empty()) {
+                problem_ = file + " contains the path of this folder, so a copy would test the original";
+                places_.clear();
+                return;
+            }
+        }
+    } catch (const std::exception& e) {
+        problem_ = std::string("the copy could not be separated from the project: ") + e.what();
         places_.clear();
         return;
     }
@@ -270,15 +394,7 @@ fs::path Copies::inside(size_t i, const fs::path& original) const {
 }
 
 std::string Copies::moved(size_t i, std::string text) const {
-    const std::string to = folders_[i].string();
-    for (const auto& from : spellings_)
-        for (size_t at = 0; (at = text.find(from, at)) != std::string::npos;) {
-            const char next = at + from.size() < text.size() ? text[at + from.size()] : '/';
-            const bool whole = !std::isalnum(static_cast<unsigned char>(next)) && next != '-' && next != '_' && next != '.';
-            if (whole) text.replace(at, from.size(), to);
-            at += whole ? to.size() : from.size();
-        }
-    return text;
+    return replace_paths(std::move(text), spellings_, folders_[i].string());
 }
 
 std::vector<std::string> Copies::command(size_t i, std::vector<std::string> command) const {

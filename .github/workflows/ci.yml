@@ -50,6 +50,23 @@ jobs:
       - run: ctest --test-dir build --output-on-failure
         env:
           RSELSEWHERE_TEST_ALL: 1  # fail instead of skipping a missing language
+      - name: mounts with and without the profile from the README
+        if: matrix.name == 'gcc'
+        run: |
+          sudo sysctl kernel.apparmor_restrict_unprivileged_userns=1
+          sudo cmake --install build
+          mkdir "$RUNNER_TEMP/where" && cd "$RUNNER_TEMP/where"
+          pwd > path
+          code=0
+          rselsewhere check --only US:zone -- true 2> said || code=$?
+          cat said
+          test "$code" = 2
+          grep allow-mounts-on-ubuntu said
+          sed -n '/^sudo tee .etc.apparmor/,/^sudo apparmor_parser/p' "$GITHUB_WORKSPACE/README.md" > profile.sh
+          test -s profile.sh
+          sh -ex profile.sh
+          rselsewhere check --only US:zone -- true
+          python3 "$GITHUB_WORKSPACE/tests/end_to_end.py" /usr/local/bin/rselsewhere check
 
   # The download, tried on systems older than the one it was built for.
   package:
@@ -63,7 +80,7 @@ jobs:
           try() {
             echo "::group::$1"
             docker run --rm -v "$PWD:/src:ro" "$1" sh -euc "$2"'
-              for t in usage stable jobs python perl dates dates-python dates-perl places places-python; do
+              for t in usage stable check jobs python perl dates dates-python dates-perl places places-python; do
                 python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t
               done'
             echo "::endgroup::"

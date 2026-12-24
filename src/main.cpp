@@ -325,7 +325,7 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
         if (options.sets_locale) which += " --sets-locale";
         if (!options.lang_given.empty()) which += " --lang " + options.lang_given;
         for (const auto& path : options.junit) which += " --junit " + quoted({path.string()});
-        std::cout << "    reproduce: rselsewhere " << which << " -- " << quoted(options.command) << "\n";
+        std::cout << "    reproduce: rselsewhere " << (options.in_copy ? "check " : "") << which << " -- " << quoted(options.command) << "\n";
     }
 }
 
@@ -423,10 +423,20 @@ int check(const Options& options) {
     TreeState before;
     if (options.in_copy) {
         if (std::string why = checker.isolate(); !why.empty())
-            throw UsageError("the tests cannot run in a copy: " + why + ".\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
+            throw UsageError("the tests cannot run in a copy: " + why + "." +
+                             (why.find("contains the path") != std::string::npos && mounts_need_profile()
+                                  ? "\nThis system stops rselsewhere from putting the copy at that path. To allow it, see\n"
+                                    "https://github.com/Revengesuzuki/rsElsewhere#allow-mounts-on-ubuntu"
+                                  : "") +
+                             "\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
         if (interrupted()) return kStopped;
         before = tree_state(checker.project());
         std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";
+        if (const auto names = checker.left_out(); !names.empty())
+            std::cout << style.dim("Not copied, because your build tool makes " + std::string(names.size() == 1 ? "it" : "them") +
+                                   " again: " + names[0] + (names.size() == 1 ? "" : " and " + std::to_string(names.size() - 1) + " more")) << "\n";
+        if (const std::string env = checker.way_back(); !env.empty())
+            std::cout << "The project is installed in " << env << " with a link to its folder,\nso the tests may use the original files and not the copy.\n";
     }
     auto untouched = [&] {
         if (!options.in_copy) return;
@@ -652,7 +662,7 @@ int main(int argc, char** argv) {
             a.options.command = found[0].command;
             (a.options.json == "-" ? std::cerr : std::cout) << "Test command: " << quoted(found[0].command) << " (from " << found[0].file << ")\n";
         }
-        if (a.options.command.empty()) throw UsageError("no test command given, for example: rselsewhere -- npm test");
+        if (a.options.command.empty()) throw UsageError("no test command given. Name one, as in: rselsewhere -- npm test\nOr let \"rselsewhere check\" find it and run it in a copy");
         if (a.options.json == "-") std::cout.rdbuf(std::cerr.rdbuf());
         return check(a.options);
     } catch (const UsageError& e) {

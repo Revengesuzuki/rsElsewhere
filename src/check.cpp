@@ -290,7 +290,7 @@ Baseline Checker::home_runs() {
 }
 
 std::string Checker::unreached(const Country& country, const EnvChanges& env) {
-    std::string why = probe(language_, options_.command, country, options_.parts, env, locales_);
+    std::string why = probe(language_, command_here(), country, options_.parts, env_here(env), locales_);
     if (why.empty() && language_ == Language::csharp && options_.parts.language)
         if (std::string project = invariant_dotnet_project(work_); !project.empty())
             why = project + " is built with InvariantGlobalization, so no language reaches it";
@@ -312,6 +312,12 @@ void Checker::judge_clean(CountryReport& report, bool reused) const {
     else if (!report.missing.empty()) report.outcome = Outcome::incomplete;
 }
 
+std::vector<std::string> Checker::command_here() const {
+    return isolated_ ? copies_->command(0, options_.command) : options_.command;
+}
+
+EnvChanges Checker::env_here(const EnvChanges& env) const { return isolated_ ? copies_->env(0, env, false) : env; }
+
 std::string Checker::isolate() {
     if (std::string why = server_problem(options_.command); !why.empty()) return why;
     copies_.emplace(dir_, scratch_.path(), std::max(1, std::min(options_.jobs, static_cast<int>(options_.countries.size()))));
@@ -321,6 +327,17 @@ std::string Checker::isolate() {
     work_ = copies_->inside(0, dir_);
     isolated_ = true;
     set_usual_place(&copies_->place(0));
+    return {};
+}
+
+std::string Checker::way_back() const {
+    if (language_ != Language::python || copies_->place(0).mounted) return {};
+    std::vector<fs::path> environments{env_or_empty("VIRTUAL_ENV"), env_or_empty("CONDA_PREFIX")};
+    if (const fs::path program = options_.command.at(0); program.has_parent_path())
+        environments.push_back(fs::absolute(program).parent_path().parent_path());
+    for (const auto& env : environments)
+        if (!env.empty() && !copies_->covers(env.lexically_normal()) && !pointing_environment(env, copies_->spellings()).empty())
+            return env.lexically_normal().string();
     return {};
 }
 
@@ -420,8 +437,8 @@ Checker::Run Checker::run_on(const Day& day, const Baseline& base, const std::st
     EnvChanges env = clock_env(language_, options_.command, clock_offset(*at, day.hour == 12), seen, scratch_.path(), why);
     if (!why.empty()) return {};
     if (!day.zone.empty()) env.merge(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_));
-    why = probe_date(language_, options_.command, day.date(), day.zone.empty() ? std::nullopt : std::optional(at->offset),
-                     env, scratch_.path());
+    why = probe_date(language_, command_here(), day.date(), day.zone.empty() ? std::nullopt : std::optional(at->offset),
+                     env_here(env), scratch_.path());
     if (!why.empty()) return {};
     std::error_code ec;
     fs::remove(seen, ec);  // the check above wrote to it

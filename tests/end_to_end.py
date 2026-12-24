@@ -72,6 +72,13 @@ def copied(name):
     return parent, pathlib.Path(parent.name) / name
 
 
+def built(cwd, *cmd):
+    """A project with its build folders still gives the same answers in a copy, mounted or not."""
+    out = run(cwd, "check", "--countries", "NP,US", "--only", "zone", "--no-cause", "--", *cmd, code=1)
+    assert "1 failed only here" in block(out, "Nepal") or "2 failed only here" in block(out, "Nepal")
+    assert "passed" in block(out, "United States") and "No file in your project was changed" in out
+
+
 def dates(cwd, *cmd, clean=None, names=("next.?year", "tomorrow", "start.?of.?today"), lang=()):
     """Every planted bug shows up on its own day and nowhere else."""
     today = datetime.date.today()
@@ -216,6 +223,7 @@ elif which == "csharp":
     assert "Report.EpochMinute" in block(out, "Nepal") and "passed" in block(out, "United States")
     assert "Report.Clean" not in out
     run(cwd, "--", "dotnet", "test", "--no-build", "--filter", "Clean", code=0)
+    built(cwd, "dotnet", "test")
     out = run(cwd, "--countries", "TR", "--", "dotnet", "test", "-p:InvariantGlobalization=true", code=3)
     assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
 elif which == "kotlin":
@@ -261,6 +269,7 @@ elif which == "rust":
     assert "report tests::epoch_minute" in block(out, "Nepal") and "passed" in block(out, "United States")
     assert "tests::clean" not in out
     run(cwd, "--", "cargo", "test", "clean", code=0)
+    built(cwd, "cargo", "test")
     # The standard library reads neither setting, so there is nothing to pass.
     (cwd / "Cargo.toml").write_text('[package]\nname = "report"\nversion = "0.0.0"\nedition = "2021"\n')
     (cwd / "src/lib.rs").write_text("#[test]\nfn clean() {}\n")
@@ -293,6 +302,7 @@ elif which == "swift":
     run(cwd, "--countries", "NP,TR,US", "--", "swift", "test", "--filter", "[cC]lean", code=0)
     assert "NOT APPLIED" in run(cwd, "--only", "TR:language", "--", "swift", "test", "--filter", "[cC]lean", code=3)
     run(cwd, "--", "xcodebuild", "test", code=2)
+    built(cwd, "swift", "test")
 elif which == "dart":
     need("dart")
     keep, cwd = copied("dart")
@@ -313,6 +323,7 @@ elif which == "scala":
     assert "Report.price" in block(out, "Türkiye") and "epoch minute" not in block(out, "Türkiye")
     assert "Report.epoch minute" in block(out, "Nepal") and "clean" not in out
     run(cwd, "--countries", "TR,NP", "--", "sbt", "testOnly *Report -- -z clean", code=0)
+    built(cwd, "sbt", "test")
     # A server would answer every country with the settings of its first run.
     run(cwd, "--", "sbt", "--client", "test", code=2)
     run(cwd, "--", "sbt", "testQuick", code=2)
@@ -344,6 +355,7 @@ elif which == "elixir":
     assert "ReportTest test epoch minute" in block(out, "Nepal") and "time zone passed" in block(out, "Türkiye")
     assert "clean" not in out
     run(cwd, "--", "mix", "test", "--only", "clean", code=0)
+    built(cwd, "mix", "test")
     run(cwd, "--", "mix", "test", "--stale", code=2)
     code = "if :file.native_name_encoding() != :utf8, do: System.halt(1)"
     assert "only the time zone checked" in run(cwd, "--countries", "TR:fr", "--", "elixir", "-e", code, code=0)
@@ -428,6 +440,7 @@ elif which == "check":
             (project / "late.txt").unlink()
         # Known differences.
         known = tmp / "known.txt"
+        assert "reproduce: rselsewhere check --only NP:zone" in out
         run(project, "check", "--only", "NP:zone", "--save-known", str(known), *cmd, code=0)
         assert "NP\ttest_zone" in known.read_text()
         out = run(project, "check", "--countries", "NP,US", "--known", str(known), "--json", str(tmp / "r.json"), "--only", "zone", *cmd, code=1)
@@ -443,17 +456,40 @@ elif which == "check":
             sys.executable, "-c", "import sys, time; sys.exit(time.timezone != 0)", code=1)
         run(project, "check", "--save-known", str(project / "old.txt"), *cmd, code=2)
         assert (project / "old.txt").read_text() == "old"
+        # A virtual environment writes down where it is. The one in the copy must not lead back, mounted or not.
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", project / "v"], check=True)
+        packages = next((project / "v").rglob("site-packages"))
         # Our own check of the runtime writes nothing either. Python compiles what a .pth file imports.
-        if not mac:
-            subprocess.run([sys.executable, "-m", "venv", "--without-pip", project / "v"], check=True)
-            packages = next((project / "v").rglob("site-packages"))
-            (packages / "hook.pth").write_text("import hook\n")
-            (packages / "hook.py").write_text("")
-            bind = subprocess.run(["unshare", *([] if os.geteuid() == 0 else ["-Ur"]), "-m", "mount", "--bind", tmp, tmp], capture_output=True)
-            allowed = bind.returncode == 0 and not os.environ.get("RSELSEWHERE_TEST_NO_MOUNT")
-            # Without the mount a copy of the environment would run the original, so nothing may start.
-            out = run(project, "check", "--only", "NP:zone", "--", str(project / "v/bin/python"), "-c", "pass", code=0 if allowed else 2)
-            assert ("No file in your project was changed" in out) == allowed and not list(packages.rglob("hook*.pyc"))
+        (packages / "hook.pth").write_text(f"import hook\n{project}/src\n")
+        (packages / "hook.py").write_text("")
+        (project / "src").mkdir()
+        (project / "src/mine.py").write_text("import pathlib; pathlib.Path(__file__).with_name('ran').write_text('x')\n")
+        tool = project / "v/bin/tool"
+        tool.write_text(f"#!{'/usr/bin/env ' if ' ' in str(project) else ''}{project}/v/bin/python\nimport mine\n")
+        python = str(project / "v/bin/python")
+        out = run(project, "check", "--only", "NP:zone", "--", python, str(tool), code=0)
+        assert "No file in your project was changed" in out
+        assert not list(packages.rglob("hook*.pyc")) and not (project / "src/ran").exists()
+        # The same environment outside the project cannot be copied. Then the report says so.
+        # Only rselsewhere itself can tell whether it may mount: the system can allow that for one program alone.
+        (tmp / "knows").mkdir()
+        (tmp / "knows/path").write_text(str(tmp / "knows"))
+        allowed = subprocess.run([exe, "check", "--only", "NP:zone", "--", sys.executable, "-c", "pass"],
+                                 cwd=tmp / "knows", env=env, capture_output=True).returncode == 0
+        assert not (mac and allowed)
+        shutil.move(project / "v", tmp / "v")
+        out = run(project, "check", "--only", "NP:zone", "--", str(tmp / "v/bin/python"), "-c", "pass", code=0)
+        assert ("with a link to its folder" in out) != allowed
+        # What the build tool makes again is left out, and other files that know the path stop it.
+        (project / "Cargo.toml").write_text("")
+        (project / "target").mkdir()
+        (project / "target/CACHEDIR.TAG").write_text(str(project))
+        out = run(project, "check", "--only", "NP:zone", "--", sys.executable, "-c", "pass", code=0)
+        assert ("again: target" in out) != allowed and (project / "target/CACHEDIR.TAG").exists()
+        (project / "where").write_text(str(project))
+        run(project, "check", "--only", "NP:zone", "--", sys.executable, "-c", "pass", code=0 if allowed else 2)
+        for name in "Cargo.toml", "where":
+            (project / name).unlink()
         # Finding the command.
         run(project, "check", code=2)
         (project / "package.json").write_text('{"name": "x", "scripts": {"build": "x", "test": "node --test"}}')

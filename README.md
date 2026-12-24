@@ -62,6 +62,8 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 
 **Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
 
+Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. If any other file contains it, `check` stops.
+
 Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. That was on Linux with [mounts allowed](#good-to-know). The last one ran out of time outside the copy.
 
 The copy protects the project folder only. A test that writes to your home folder or to a database still does so, just as when you run your tests yourself.
@@ -120,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.4.0
+- uses: Revengesuzuki/rsElsewhere@v2.4.1
   with:
     command: npm test
 ```
@@ -135,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.4.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.4.1-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.4.0-linux-x86_64.tar.gz
-sudo install rselsewhere-2.4.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.4.1-linux-x86_64.tar.gz
+sudo install rselsewhere-2.4.1-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.4.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.4.1-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -258,11 +260,33 @@ rsElsewhere makes no network requests. Your tests still do whatever they normall
 
 `--jobs 3` makes three full copies of your repository and tries three countries at once. A country counts as passed there only if nothing went wrong. Every other country runs again alone, in the original folder, and only that result is reported.
 
-A plain copy is not enough. CMake and Python's virtual environments write down their own path, so a copy of them runs the original. On Linux, each test command therefore sees its copy at the original path, through a mount that no other program sees. Where the system does not allow that, and on macOS, rsElsewhere looks for the path in your files. If it finds it, it says so and goes on with one country at a time.
+The copies are made [as for `check`](#command-line). Where that would stop because a file contains the path of the project, rsElsewhere says so and goes on with one country at a time.
 
 Copies do not separate ports, databases or anything else outside the project. Tests that share those fail together, run again alone and cost you time.
 
 This helps only if one test run leaves processor cores idle and few countries fail. On a machine with two cores it saved no time in the three projects I timed. Start with 2 or 3 and compare.
+
+</details>
+
+<details>
+<summary><b>Copies on Ubuntu 24.04 and later</b></summary>
+<br>
+
+#### Allow mounts on Ubuntu
+
+Since 24.04, Ubuntu does not let a program of an ordinary user mount anything unless it has an AppArmor profile. `check` works without one, but your build tool has to start from scratch, and projects built with CMake are not possible. If that is in your way and rsElsewhere is in `/usr/local/bin`, add this profile:
+
+```sh
+sudo tee /etc/apparmor.d/rselsewhere <<'END'
+abi <abi/4.0>,
+profile rselsewhere /usr/local/bin/rselsewhere flags=(unconfined) {
+  userns,
+}
+END
+sudo apparmor_parser -r /etc/apparmor.d/rselsewhere
+```
+
+The rule protects against programs that attack the kernel this way. With the profile it no longer holds for rsElsewhere and whatever it starts, and another program could start it for that purpose. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/rselsewhere` and delete the file.
 
 </details>
 
@@ -301,7 +325,8 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 <br>
 
 - `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill.
-- Virtual environments and build folders write down their own path, so a plain copy of them would run the original. Where the system lets `check` put the copy at the original path, this does not matter. macOS never does, and neither does Linux for ordinary users of Ubuntu 24.04. There, `check` stops when it finds the path in a file, as it did in 56 of 137 built projects here. Use a fresh clone and add `--here`.
+- On macOS, and on Ubuntu without [the profile](#allow-mounts-on-ubuntu), `check` stops when a file it cannot correct contains the path of the project. That is always so after a build with CMake. I tried 29 built projects on Linux without mounts: 5 were stopped, 4 of them built with CMake, and the other 24 ran as many tests with the same result as in their own folder. Version 2.4 had stopped 20. For the rest, use a fresh clone and add `--here`.
+- There, a virtual environment outside the project that has it installed with `pip install -e` still leads to the original files. `check` says so.
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.
