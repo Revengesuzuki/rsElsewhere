@@ -103,6 +103,9 @@ std::map<std::string, std::string> new_failures(const Baseline& base, const Test
                 if (!home->second.count(which))
                     out.emplace(file.substr(0, file.rfind(' ')) + ": test " + which, "at home test " + *home->second.begin());
         }
+    // A test that is known to fail did not make the command fail at home, so something else does here.
+    if (out.empty() && exit_code != 0 && base.exit_codes[0] == 0 && base.exit_codes[1] == 0)
+        out.emplace(kCommandItself, "exit code " + std::to_string(exit_code));
     return out;
 }
 
@@ -110,8 +113,17 @@ std::string missing_tests(const Baseline& base, const TestResults& run) {
     if (base.named && !run.named) return "no test results were found here";
     if (base.skipped >= 0 && run.skipped > base.skipped)
         return std::to_string(run.skipped - base.skipped) + " tests were skipped only here";
+    // The line with the totals comes last. A test that ends the whole program leaves it out.
+    if ((base.ran >= 0 && run.ran < 0) || (base.skipped >= 0 && run.skipped < 0)) return "the totals at the end of the test output are missing here";
     if (base.ran < 0 || run.ran < 0 || run.ran >= base.ran) return {};
     return std::to_string(base.ran - run.ran) + " of " + std::to_string(base.ran) + " tests did not run here";
+}
+
+std::string other_exit_code(const Baseline& base, const TestResults& run, int exit_code) {
+    if (exit_code == 0 || base.exit_codes[0] == 0 || exit_code == base.exit_codes[0] || exit_code == base.exit_codes[1]) return {};
+    // Some tools exit with the number of failures, and that is lower when fewer tests fail.
+    if (run.failures.size() < base.failures.size() && exit_code < std::max(base.exit_codes[0], base.exit_codes[1])) return {};
+    return "exit code " + std::to_string(exit_code) + ", at home " + std::to_string(base.exit_codes[0]);
 }
 
 std::string last_lines(const std::string& text, size_t count) {
@@ -140,6 +152,9 @@ Checker::Checker(const Options& options)
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
+    const Pinned command = pinned_by_command(options_.command, runs_on_jvm(language_));
+    if (!command.language.empty()) pinned_.language = command.language;
+    if (!command.zone.empty()) pinned_.zone = command.zone;
 }
 
 Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, const std::string& log_name, int copy, bool one_cpu) {
@@ -265,8 +280,11 @@ Baseline Checker::home_runs() {
     if (reused_results(b.process.output)) {
         base.problem = "the second run reused old test results. " +
                        std::string(language_ == Language::go      ? "Add -count=1"
+                                   : language_ == Language::javascript
+                                       ? "Set TURBO_FORCE=true (Turborepo) or NX_SKIP_NX_CACHE=true (Nx) in front of rselsewhere"
                                    : language_ == Language::scala ? "Use testFull (sbt) or add --rerun-tasks (Gradle)"
-                                                                  : "Add --rerun-tasks (Gradle) or -count=1 (Go)");
+                                                                  : "Add --rerun-tasks (Gradle) or -count=1 (Go), or set TURBO_FORCE=true (Turborepo) or "
+                                                                    "NX_SKIP_NX_CACHE=true (Nx)");
         return base;
     }
     if (language_ == Language::scala && !direct && sbt_server_running(work_)) {
@@ -307,6 +325,7 @@ Baseline Checker::home_runs() {
 
 std::string Checker::unreached(const Country& country, const EnvChanges& env) {
     std::string why = probe(language_, command_here(), country, options_.parts, env_here(env), locales_);
+    if (why.empty()) why = lost_to_sudo(options_.command, env);
     if (why.empty() && language_ == Language::csharp && options_.parts.language)
         if (std::string project = invariant_dotnet_project(work_); !project.empty())
             why = project + " is built with InvariantGlobalization, so no language reaches it";
@@ -416,7 +435,7 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
         if (!runs[i]) continue;
         const Run& r = *runs[i];
         if (r.process.timed_out || reused_results(r.process.output) || !missing_tests(base, r.tests).empty() ||
-            !new_failures(base, r.tests, r.process.exit_code).empty())
+            !other_exit_code(base, r.tests, r.process.exit_code).empty() || !new_failures(base, r.tests, r.process.exit_code).empty())
             continue;
         CountryReport& report = reports[i].emplace();
         report.country = countries[i];
@@ -433,9 +452,7 @@ std::map<std::string, std::string> Checker::failures(const Run& r, const Baselin
         first->ran = r.tests.ran;
         first->missing = missing_tests(base, r.tests);
         if (base.named && base.ran == 0 && r.tests.ran <= 0) first->missing = "no tests ran, here or at home";
-        if (first->missing.empty() && code != 0 && base.exit_codes[0] != 0 && code != base.exit_codes[0] &&
-            code != base.exit_codes[1] && r.tests.failures.size() >= base.failures.size())
-            first->missing = "exit code " + std::to_string(code) + ", at home " + std::to_string(base.exit_codes[0]);
+        if (first->missing.empty()) first->missing = other_exit_code(base, r.tests, code);
     }
     auto found = new_failures(base, r.tests, code);
     std::erase_if(found, [&](const auto& f) { return chance_.count(f.first) > 0; });
@@ -471,6 +488,7 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
     report.country.zone = day.zone;
     report.day = day;
     report.reason = dates_unsupported(language_);
+    if (report.reason.empty() && !day.zone.empty() && !pinned_.zone.empty()) report.reason = pinned_.zone + " fixes the time zone of the tests";
     std::map<std::string, std::string> found;
     if (report.reason.empty()) found = failures(run_on(day, base, day.when(), report.reason), base, &report);
     if (interrupted()) return report;

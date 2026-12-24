@@ -529,7 +529,7 @@ int check(const Options& options) {
     for (const auto& [file, part, wanted] : {std::tuple(checker.pinned().language, "language", abroad && options.parts.language),
                                              std::tuple(checker.pinned().zone, "time zone", options.parts.zone)})
         if (wanted && !file.empty())
-            std::cout << style.dim("  " + file + " fixes the " + part + " for the JVM, so it does not count as checked.") << "\n";
+            std::cout << style.dim("  " + file + " fixes the " + part + ", so it does not count as checked.") << "\n";
     if (checker.language() == Language::other)
         std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
 

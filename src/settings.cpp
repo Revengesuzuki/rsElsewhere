@@ -757,6 +757,20 @@ std::string invariant_dotnet_project(const fs::path& dir) {
     return {};
 }
 
+// "env -i" starts with no variables at all. Fine if the command hands TZ on by itself.
+static bool clears_env(const std::vector<std::string>& cmd) {
+    bool env = false, cleared = false;
+    for (const auto& arg : cmd) {
+        if (arg.find("$TZ") != std::string::npos || arg.find("${TZ") != std::string::npos) return false;
+        std::istringstream words(arg);
+        for (std::string w; words >> w;) {
+            cleared |= env && (w == "-" || w == "-i" || w == "--ignore-environment");
+            env = base_name(w) == "env" || (env && (w[0] == '-' || w.find('=') != std::string::npos));
+        }
+    }
+    return cleared;
+}
+
 std::string container_problem(const std::vector<std::string>& cmd) {
     // Only words that start a command: "pytest tests/docker" is fine.
     auto in_front = [](const std::string& w) {  // of the command, as in "sudo A=1 docker run"
@@ -784,6 +798,7 @@ std::string container_problem(const std::vector<std::string>& cmd) {
             if (!script) front = first;
         }
     }
+    if (clears_env(cmd)) return "env -i takes the settings away from the tests. Leave out -i.";
     return {};
 }
 
@@ -799,11 +814,16 @@ std::string caching_problem(const std::vector<std::string>& cmd) {
     auto has = [&](const char* s) { return all.find(s) != std::string::npos; };
     if (has_token(cmd, {"gradle", "gradlew"}) && !has("--rerun") && !has("cleanTest"))
         return "Gradle skips tests it already ran. Add --rerun-tasks to your command.";
+    if (has_token(cmd, {"gotestsum"}) && !has("-count")) return "Go reuses cached test results. Add -- -count=1 to your command.";
     if (has_token(cmd, {"mill"}) && has("testCached")) return "testCached leaves out tests that passed before. Use testForked.";
     if (runs_go(cmd) && !has("-count"))
         return "Go reuses cached test results. Add -count=1 to your command.";
     if (has_token(cmd, {"mix"}) && (has("--stale") || has("--failed")))
         return "mix test --stale and --failed leave out tests depending on the last run. Run all of them.";
+    // The second run would already leave out the tests that passed in the first.
+    for (const char* option : {"--lf", "--last-failed", "--sw", "--stepwise", "--only-failures", "--next-failure", "--onlyFailures", "--rerun-failed"})
+        if (has_token(cmd, {option}) && (std::string(option).size() > 4 || has_token(cmd, {"pytest"})))
+            return std::string(option) + " leaves out tests depending on the last run. Run all of them.";
     return {};
 }
 
@@ -875,6 +895,36 @@ Pinned pinned_by_build(const fs::path& dir) {
             look(read_text(it->path()), fs::relative(it->path(), dir, entry_error).string());
     }
     return found;
+}
+
+Pinned pinned_by_command(const std::vector<std::string>& cmd, bool jvm) {
+    const std::string here = "the command";
+    Pinned found;
+    std::string before;
+    for (const auto& arg : cmd) {
+        std::string text;
+        for (char c : arg)
+            if (c != '\'' && c != '"') text += c == '(' || c == ';' ? ' ' : c;
+        if (jvm && text.find("-Duser.timezone=") != std::string::npos) found.zone = here;
+        if (jvm && (text.find("-Duser.language=") != std::string::npos || text.find("-Duser.country=") != std::string::npos)) found.language = here;
+        std::istringstream words(text);
+        for (std::string w; words >> w; before = w) {
+            const bool unset = before == "unset" || before == "-u" || before == "--unset";
+            if ((w.rfind("TZ=", 0) == 0 && w.find("$TZ") == w.npos && w.find("${TZ") == w.npos) || (unset && w == "TZ") || w == "-uTZ" ||
+                w == "--unset=TZ")
+                found.zone = here;
+            // Without a value LANG counts, and that has the language too.
+            if (w.rfind("LC_ALL=", 0) == 0 && w.size() > 7 && w.find("$LC_ALL") == w.npos && w.find("${LC_ALL") == w.npos) found.language = here;
+        }
+    }
+    return found;
+}
+
+std::string lost_to_sudo(const std::vector<std::string>& cmd, const EnvChanges& env) {
+    if (!has_token(cmd, {"sudo"}) || has_token(cmd, {"-E", "--preserve-env"})) return {};
+    for (const auto& [name, value] : env)
+        if (value && name != "TZ" && name != "LC_ALL" && name != "LANG") return "sudo does not hand " + name + " to the tests. Use sudo -E";
+    return {};
 }
 
 void set_self_path(std::string path) { g_self = std::move(path); }

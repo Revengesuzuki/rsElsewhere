@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.4.4
+- uses: Revengesuzuki/rsElsewhere@v2.4.5
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.4.4-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.4.5-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.4.4-linux-x86_64.tar.gz
-sudo install rselsewhere-2.4.4-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.4.5-linux-x86_64.tar.gz
+sudo install rselsewhere-2.4.5-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.4.4-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.4.5-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -214,7 +214,7 @@ Before each country, rsElsewhere starts a small program in the same runtime and 
 
 Your command first runs twice with your own settings. Tests that already fail, or that change their mind between the two runs, are left out. If a known name hides another failure, because two tests share it, the report says `more failed tests than at home`. When something fails elsewhere, two more runs change only the language and only the time zone, and that gives the `cause` line.
 
-For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
+For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked, and neither does what your command fixes itself, as in `TZ=UTC npm test`. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
 
 ## Tried on real projects
 
@@ -333,10 +333,12 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - There, a virtual environment outside the project that has it installed with `pip install -e` still leads to the original files. `check` says so.
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
-- `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.
+- Turborepo and Nx do the same. rsElsewhere stops when a test task came from their cache. Put `TURBO_FORCE=true` or `NX_SKIP_NX_CACHE=true` in front of `rselsewhere`.
+- `mix test --stale`, sbt's `testQuick`, `pytest --lf`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` leave out tests on the second run, so they are refused.
 - `prove` mentions skipped tests only with `-v`, and `swift test --parallel` never does. There, a test that is skipped in one country goes unnoticed.
 - `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
+- `sudo` hands on `TZ`, `LC_ALL` and `LANG` and drops the other variables that some languages need. The report then says `NOT APPLIED`. Use `sudo -E`.
 - macOS has fewer locales than Linux and no files to build more. Python, PHP, R, Perl, Lua, C and C++ can check the language of 6 of the 12 default countries there. Java, Kotlin, Scala, JavaScript, TypeScript and C# can check all 12. For Rust and Dart, only the time zone changes.
 - On Macs with an Intel processor, Scala, R, Dart and Elixir are untested.
 - On macOS, Java prints `Picked up JAVA_TOOL_OPTIONS` in every other country. A test that expects an empty error output fails over it.

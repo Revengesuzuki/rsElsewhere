@@ -97,6 +97,11 @@ struct Pinned {
     std::string language, zone;
 };
 Pinned pinned_by_build(const std::filesystem::path& dir);
+// The same for "TZ=UTC npm test" and, if the tests run in Java, for -Duser.timezone in the command.
+Pinned pinned_by_command(const std::vector<std::string>& command, bool jvm);
+
+// sudo hands on TZ, LC_ALL and LANG, but not the other variables some languages need. Says which one is lost, or empty.
+std::string lost_to_sudo(const std::vector<std::string>& command, const EnvChanges& env);
 
 // Commands whose server would build in the original folder for every copy.
 std::string server_problem(const std::vector<std::string>& command);

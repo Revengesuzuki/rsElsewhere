@@ -160,6 +160,33 @@ elif which == "python":
         # "-" leaves nothing but JSON on stdout.
         json.loads(subprocess.run([exe, *cmd, "-", "--", sys.executable, "t.py"], cwd=tmp, env=env,
                                   stdout=subprocess.PIPE).stdout)
+        # The command puts its own time zone over ours.
+        (pathlib.Path(tmp) / "z.py").write_text(
+            "import time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_z(self): self.assertEqual(time.localtime(0).tm_min, 0)\n"
+            "unittest.main()\n")
+        out = run(tmp, "--only", "NP:zone", "--", "env", "TZ=UTC", sys.executable, "z.py", code=3)
+        assert "the command fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+        if not mac:
+            out = run(tmp, "--dates", "2027-07-15@Asia/Kathmandu", "--", "env", "TZ=UTC", sys.executable, "z.py", code=3)
+            assert "NOT APPLIED" in block(out, "2027-07-15")
+        # Next to a test that always fails, others that fail only there. The exit code is the same.
+        (pathlib.Path(tmp) / "k.py").write_text(
+            "import time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_known(self): self.fail()\n"
+            "    @unittest.expectedFailure\n"
+            "    def test_x(self): self.assertTrue(time.localtime(0).tm_min)\n"
+            "unittest.main()\n")
+        out = run(tmp, "--only", "NP:zone", "--", sys.executable, "k.py", code=1)
+        assert "1 failed only here" in block(out, "Nepal")
+        if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode == 0:
+            (pathlib.Path(tmp) / "test_a.py").write_text("import time\ndef test_z(): assert time.localtime(0).tm_min == 0\n")
+            (pathlib.Path(tmp) / "test_b.py").write_text("def test_known(): assert 0\n")
+            twice = f"'{sys.executable}' -m pytest -q test_a.py; '{sys.executable}' -m pytest -q test_b.py"
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "sh", "-c", twice, code=1)
+            assert "more failed tests than at home" in block(out, "Nepal")
     # A locale we build must not hide the ones the system already has.
     have = subprocess.run(["locale", "-a"], stdout=subprocess.PIPE, text=True).stdout.split()
     named = next((n for n in have if n.lower() == "en_us.utf8"), None)
@@ -171,6 +198,13 @@ elif which == "javascript":
     out = run(fixtures / "javascript", "--countries", "TR,NP", "--", "node", "--test", code=1)
     assert "price" in block(out, "Türkiye") and "epoch hour" not in block(out, "Türkiye")
     assert "epoch hour" in block(out, "Nepal") and "clean" not in out
+    # Turborepo prints what the test said the last time.
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "fake.sh").write_text(
+            "[ -e said ] && { echo 'a:test: cache hit, replaying logs 10eb7aac0eeb6d77'; exit 0; }\n"
+            "echo 'a:test: cache miss, executing 10eb7aac0eeb6d77'; : > said\n")
+        out = run(tmp, "--only", "NP:zone", "--lang", "js", "--", "sh", "fake.sh", code=4)
+        assert "TURBO_FORCE=true" in out
 elif which == "java":
     need("javac")
     cmd = ["--", "java", "Report.java"]
@@ -273,6 +307,12 @@ elif which == "go":
         '\tif len(b) == 2 || len(b) == 4 {\n\t\tt.Fatal("chance")\n\t}\n}\n')
     out = run(cwd, "--countries", "TR", "--", *cmd, "-run", "Clean|Chance", code=0)
     assert "TestChance" not in out
+    # A program that ends in the middle says nothing about the tests it left out.
+    (cwd / "chance_test.go").write_text(
+        'package report\nimport ("log"; "testing"; "time")\nfunc TestAlways(t *testing.T) { t.Fatal("x") }\n'
+        'func TestLog(t *testing.T) {\n\tif time.Unix(0, 0).Minute() != 0 {\n\t\tlog.Fatal("no such zone")\n\t}\n}\n')
+    out = run(cwd, "--countries", "NP", "--", *cmd, "-run", "Always|Log", code=1)
+    assert "ended before all tests ran" in block(out, "Nepal")
     (cwd / "chance_test.go").unlink()
     (cwd / "runs").unlink()
     # Hidden behind another command, Go reuses its results and nothing is tested.
@@ -835,6 +875,10 @@ elif which == "jobs":
         out = run(cwd, "--jobs", "3", *cmd, "t.py", code=0)
         assert "went wrong in a copy and passed alone" in out
 
+        # A crash after the last test, next to a test that always fails.
+        (cwd / "t.sh").write_text("echo 1..2; echo 'not ok 1 - a'; echo 'ok 2 - b'; [ $(date +%z) = +0545 ] && exit 134; exit 1\n")
+        both(cwd, "--countries", "NP,US", "--only", "zone", "--lang", "python", "--", "sh", "t.sh", code=3)
+
         # This project knows where it is. A copy at another path would test the original.
         (cwd / "where").write_text(str(cwd))
         (cwd / "t.py").write_text("open(open('where').read() + '/there', 'a').write('x')\n")
@@ -871,6 +915,7 @@ elif which == "usage":
     assert "did you mean --countries?" in error("--country", "NP", "--", "true")
     assert "Nepal is NP" in error("--countries", "nepal", "--", "true")
     assert "takes no value" in error("--list=1") and "whole number" in error("--jobs=x", "--", "true")
+    assert "Leave out -i" in error("--", "env", "-i", "true") and "Run all of them" in error("--", "pytest", "--lf")
     assert "Leave out the quotes" in error("--", "npm test", code=4)
     assert "the reason" in error("--", "sh", "-c", "echo the reason; exit 3", code=4)
     # A command that hangs says why, if anybody shows it.

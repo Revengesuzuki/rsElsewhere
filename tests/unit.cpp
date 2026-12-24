@@ -137,7 +137,7 @@ static void counts() {
     TestResults run;
     CHECK(!missing_tests(base, run).empty());
     run.named = true;
-    CHECK(missing_tests(base, run).empty());
+    CHECK(!missing_tests(base, run).empty());  // a test ended the program before the totals
     run.ran = 5;
     CHECK(missing_tests(base, run).empty());
     run.ran = 3;
@@ -163,7 +163,7 @@ static void json() {
 static void more_consoles() {
     auto r = console("--- FAIL: TestMinute (0.00s)\n    x_test.go:3: minute 30\n--- FAIL: TestSub (0.00s)\n"
                      "    --- FAIL: TestSub/one_case (0.00s)\n        x_test.go:4: bad\nFAIL\nFAIL\tex/a\t0.004s\n"
-                     "--- FAIL: TestMinute (0.00s)\nFAIL\tex/b\t0.004s\nFAIL\tex/c [build failed]\nok  \tex/d\t0.1s\n");
+                     "--- FAIL: TestMinute (0.00s)\nFAIL\nFAIL\tex/b\t0.004s\nFAIL\tex/c [build failed]\nok  \tex/d\t0.1s\n");
     CHECK(r.named && r.failures.size() == 4 && r.failures["ex/a TestMinute"] == "x_test.go:3: minute 30");
     CHECK(r.failures.count("ex/a TestSub/one_case") && r.failures.count("ex/b TestMinute") && r.failures.count("ex/c"));
     r = console("{\"Time\":\"t\",\"Action\":\"output\",\"Package\":\"ex/a\",\"Test\":\"TestM\",\"Output\":\"    x_test.go:3: minute 30\\n\"}\n"
@@ -291,6 +291,7 @@ static void totals() {
     Baseline base;
     base.failures["t/a.t: value"] = "";
     base.failed = 1;
+    base.exit_codes[0] = base.exit_codes[1] = 1;
     TestResults run;
     run.named = true;
     run.failures = base.failures;
@@ -399,6 +400,7 @@ static void consoles_2_1() {
     base.failures = twice("2").failures;
     base.failed = 1;
     base.numbers = twice("2").numbers;
+    base.exit_codes[0] = base.exit_codes[1] = 1;
     CHECK(new_failures(base, twice("2"), 1).empty());
     const auto other = new_failures(base, twice("1"), 1);
     CHECK(other.size() == 1 && other.count("t/a.t: test 1"));
@@ -691,6 +693,105 @@ void odd_results() {
     CHECK(collect_results(tmp.path(), since, {}, "").failures.count("t") == 1);
 }
 
+// From the third reading. Every one of these was taken for a pass while a test failed only elsewhere.
+static void hidden_failures() {
+    // What a run at home and one elsewhere print, with the same exit code.
+    auto found = [](const std::string& home, const std::string& here) {
+        const TestResults a = console(home.c_str());
+        Baseline base;
+        base.named = a.named, base.failures = a.failures, base.failed = a.failed, base.ran = a.ran, base.numbers = a.numbers;
+        base.exit_codes[0] = base.exit_codes[1] = 1;
+        CHECK(new_failures(base, a, 1).empty() && missing_tests(base, a).empty());
+        return new_failures(base, console(here.c_str()), 1);
+    };
+    const std::string known = "--- FAIL: TestKnown (0.00s)\n    a_test.go:4: x\n", package = "FAIL\tex\t0.002s\nFAIL\n";
+    const std::string early = "ex (ended before all tests ran)";
+    CHECK(found(known + "FAIL\n" + package, known + "2026/12/24 20:47:13 no such zone\n" + package).count(early));
+    CHECK(found(known + "FAIL\n" + package, known + "panic: in the background\n\ngoroutine 8 [running]:\n" + package).count(early));
+    CHECK(found(known + "FAIL\ncoverage: [no statements]\n" + package, known + "FAIL\nexit status 1\n" + package).empty());
+    const auto own = found(known + "FAIL\n" + package, known + "--- FAIL: TestZ (0.00s)\npanic: own [recovered, repanicked]\n" + package);
+    CHECK(own.size() == 1 && own.count("ex TestZ"));
+
+    const std::string vitest = " FAIL  a.test.js > known\n Test Files  1 failed (1)\n      Tests  1 failed | 1 passed (2)\n";
+    CHECK(found(vitest, vitest + "     Errors  1 error\n").count("(errors outside any test)"));
+    CHECK(console("     Errors  1 error\n").failures.empty());
+
+    const std::string gtest = "[==========] 3 tests from 2 test suites ran. (0 ms total)\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] A.known\n";
+    CHECK(found(gtest, gtest + "\n 1 FAILED TEST\n[  FAILED  ] S: SetUpTestSuite or TearDownTestSuite\n").size() == 1);
+
+    const std::string python = "FAIL: test_known (m.T)\n";
+    CHECK(found(python + "Ran 2 tests in 0.1s\n\nFAILED (failures=1, expected failures=1)\n",
+                python + "Ran 2 tests in 0.1s\n\nFAILED (failures=1, unexpected successes=1)\n").size() == 1);
+    CHECK(console("FAILED (errors=1, expected failures=3)\nRan 9 tests in 0.1s\n").failed == 1);
+    CHECK(console("UNEXPECTED SUCCESS: test_x (m.T)\nRan 1 test in 0.1s\n").failures.count("test_x (m.T)"));
+
+    // tape gives every assertion the same name unless told otherwise.
+    const std::string tape = "TAP version 13\nnot ok 1 should be equal\n", end = "\n1..2\n# tests 2\n";
+    CHECK(found(tape + "ok 2 should be equal" + end + "# pass  1\n# fail  1\n", tape + "not ok 2 should be equal" + end + "# pass  0\n# fail  2\n").size() == 1);
+    CHECK(found(tape + "ok 2 should be equal" + end, tape + "not ok 2 should be equal" + end).size() == 1);
+    CHECK(found(tape + "ok 2 should be equal" + end, "TAP version 13\nok 1 should be equal\nnot ok 2 should be equal" + end).count("TAP: test 2"));
+    CHECK(found("1..2\nnot ok 1 - a\nok 2\n", "1..2\nnot ok 1 - a\nnot ok 2\n").count("test 2"));
+    CHECK(console("1..2\nnot ok 1 - a # TODO\nnot ok 2 - b\n").failed == 1);
+
+    Baseline base;
+    base.failures["a"] = "";
+    TestResults run;
+    run.failures = base.failures;
+    CHECK(new_failures(base, run, 1).count("(the command itself)") && new_failures(base, run, 0).empty());
+    base.exit_codes[0] = base.exit_codes[1] = 2;
+    CHECK(new_failures(base, run, 2).empty() && other_exit_code(base, run, 2).empty() && other_exit_code(base, run, 0).empty());
+    CHECK(other_exit_code(base, run, 134) == "exit code 134, at home 2");
+    run.failures.clear();
+    CHECK(other_exit_code(base, run, 1).empty() && !other_exit_code(base, run, 139).empty());
+    base.named = run.named = true;
+    base.skipped = 0;
+    CHECK(!missing_tests(base, run).empty());
+}
+
+// Commands that keep the settings from the tests, or run fewer tests the second time.
+static void hiding_commands() {
+    const EnvChanges zone{{"TZ", "Asia/Kathmandu"}}, more{{"TZ", "Asia/Kathmandu"}, {"LOCPATH", "/x"}};
+    for (const std::vector<std::string>& c : std::vector<std::vector<std::string>>{
+             {"env", "TZ=UTC", "pytest"}, {"sh", "-c", "TZ='UTC' pytest"}, {"sh", "-c", "export TZ=UTC; pytest"}, {"env", "-u", "TZ", "pytest"}, {"make", "test", "TZ=UTC"}})
+        CHECK(!pinned_by_command(c, false).zone.empty() && pinned_by_command(c, false).language.empty());
+    CHECK(!pinned_by_command({"env", "LC_ALL=C", "pytest"}, false).language.empty() && pinned_by_command({"env", "LC_ALL=", "pytest"}, false).language.empty());
+    CHECK(pinned_by_command({"sh", "-c", "env TZ=\"$TZ\" LC_ALL=${LC_ALL} pytest -k TZ"}, false).zone.empty());
+    CHECK(pinned_by_command({"sh", "-c", "env TZ=\"$TZ\" LC_ALL=${LC_ALL} pytest"}, false).language.empty());
+    CHECK(!pinned_by_command({"mvn", "test", "-DargLine=-Duser.timezone=UTC"}, true).zone.empty() && pinned_by_command({"grep", "-Duser.timezone="}, false).zone.empty());
+    CHECK(!pinned_by_command({"mvn", "test", "-Duser.language=en"}, true).language.empty());
+
+    CHECK(!container_problem({"env", "-i", "PATH=/bin", "pytest"}).empty() && !container_problem({"sh", "-c", "cd a && env - pytest"}).empty());
+    CHECK(container_problem({"sh", "-c", "env -i TZ=$TZ pytest"}).empty() && container_problem({"env", "A=1", "grep", "-i", "x"}).empty());
+    CHECK(lost_to_sudo({"sudo", "pytest"}, zone).empty() && !lost_to_sudo({"sudo", "pytest"}, more).empty());
+    CHECK(lost_to_sudo({"sudo", "-E", "pytest"}, more).empty() && lost_to_sudo({"pytest"}, more).empty());
+
+    CHECK(!caching_problem({"gotestsum"}).empty() && caching_problem({"gotestsum", "--", "-count=1", "./..."}).empty());
+    CHECK(!caching_problem({"python3", "-m", "pytest", "--lf"}).empty() && !caching_problem({"npm", "test", "--", "--onlyFailures"}).empty());
+    CHECK(!caching_problem({"bundle", "exec", "rspec", "--only-failures"}).empty() && !caching_problem({"ctest", "--rerun-failed"}).empty());
+    CHECK(caching_problem({"pytest", "--ff"}).empty() && caching_problem({"mytool", "--sw"}).empty());
+
+    for (const char* old : {"✓  ex/a (cached)\n", "PASS ex/a (cached) (coverage: 1.0% of statements)\n", "a:test: cache hit, replaying logs 10eb7aac0eeb6d77\n",
+                            "test:unit: cache hit, suppressing logs 10eb7aac0eeb6d77\n", "::group::a:test\ncache hit, replaying logs 05a25fab06b74b60\n",
+                            "Cached:    1 cached, 1 total\n", "> nx run a:test  [existing outputs match the cache, left as is]\n",
+                            "  Cache:             1/1 hit (100%)\n", "Nx read the output from the cache instead of running the command for 1 out of 1 tasks.\n"})
+        CHECK(reused_results(old));
+    // A build may come from the cache.
+    for (const char* fresh : {"a:build: cache hit, replaying logs 1\na:test: cache miss, executing 2\nCached:    1 cached, 2 total\n",
+                              "> nx run a:build  [local cache]\n> nx run a:test\nNx read the output from the cache instead of running the command for 1 out of 2 tasks.\n",
+                              "Cached:    0 cached, 1 total\n", "  Cache:             Skipped (--skip-nx-cache)\n", "a:test: cache bypass, force executing 1\n"})
+        CHECK(!reused_results(fresh));
+
+    // pytest twice, and the second wrote over the report of the first.
+    const TempDir tmp;
+    const auto since = std::filesystem::file_time_type::clock::now();
+    const auto xml = tmp.path() / "r.xml";
+    std::ofstream(xml) << "<testsuite><testcase name='t'><failure message='x'/></testcase></testsuite>";
+    const char* twice = "1 failed, 2 passed in 0.12s\n=========== 1 failed, 1 error, 3 skipped in 61.00s (0:01:01) ===========\n";
+    const auto both = collect_results(tmp.path(), since, {xml}, twice);
+    CHECK(both.failed == 3 && both.ran == 5);
+    CHECK(collect_results(tmp.path(), since, {xml}, "1 failed, 4 warnings in 0.12s\n").failed == 1);
+}
+
 int main() {
     countries();
     junit();
@@ -712,6 +813,8 @@ int main() {
     summary();
     dates();
     odd_results();
+    hidden_failures();
+    hiding_commands();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

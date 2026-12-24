@@ -292,22 +292,28 @@ long count_failed(const std::vector<std::string_view>& lines) {
     static const std::regex gtest(R"(^\[  (?:FAILED|ERROR )  \] (\d+) (?:tests?|errors?), listed below:$)");
     static const std::regex unittest(R"(^FAILED \(.*\)$)");
     static const std::regex jest(R"(^\s*Tests:?\s.*\b(\d+) failed.*$)");
-    static const std::regex node(R"(^(?:# |ℹ )fail (\d+)$)");
-    long total = 0;
+    static const std::regex node(R"(^(?:# |ℹ )fail\s+(\d+)$)");  // tape has two spaces
+    static const std::regex tap(R"(^not ok\s+\d+\b.*$)");
+    long total = 0, taps = 0;
     bool seen = false;
     std::smatch m;
     for (auto l : lines) {
         std::string line(l);
         if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.size() > 2000 || (line.find("fail") == std::string::npos && line.find("FAILED") == std::string::npos &&
+        if (line.size() > 2000) continue;
+        if (starts(line, "not ok ")) taps += std::regex_match(line, tap) && line.find("# TODO") == std::string::npos && line.find("# SKIP") == std::string::npos;
+        if ((line.find("fail") == std::string::npos && line.find("FAILED") == std::string::npos &&
                                    line.find("listed below") == std::string::npos)) continue;
         if (std::regex_match(line, m, ctest) || std::regex_match(line, m, gtest) || std::regex_match(line, m, jest) ||
             std::regex_match(line, m, node))
             total += whole(m[1].str()), seen = true;
-        else if (std::regex_match(line, unittest))
-            total += number_after(line, "failures=") + number_after(line, "errors="), seen = true;
+        else if (std::regex_match(line, unittest)) {
+            seen = true;
+            for (const char* what : {"failures=", "errors=", "unexpected successes="})  // and not "expected failures="
+                total += number_after(line, std::string("(") + what) + number_after(line, std::string(", ") + what);
+        }
     }
-    return seen ? total : -1;
+    return seen ? total : taps ? taps : -1;
 }
 
 void parse_go(const std::vector<std::string_view>& lines, TestResults& into) {
@@ -321,11 +327,13 @@ void parse_go(const std::vector<std::string_view>& lines, TestResults& into) {
     long ran = 0;
     bool counted = false;
     std::string last_message;
+    bool ended = false;  // the package got to its end, or the test that stopped it has a name
     std::smatch m;
     for (size_t i = 0; i < lines.size(); ++i) {
         std::string line(lines[i]);
         if (line.size() > 4000) continue;
         if (starts(line, "=== RUN")) counted = true;
+        ended |= line == "FAIL" || (starts(line, "panic: ") && line.find(" [recovered") != std::string::npos);
         if (std::regex_match(line, finished)) ++ran;
         if (std::regex_match(line, m, failed)) {
             // -v prints the message before this line, the short form after it.
@@ -342,7 +350,10 @@ void parse_go(const std::vector<std::string_view>& lines, TestResults& into) {
             const std::string name = m[2].str();
             if (m[1] == "FAIL" && pending.empty()) found.emplace(name, one_line(m[3].str()));
             for (const auto& [test, detail] : pending) found.emplace(name + " " + test, detail);
+            // log.Fatal, os.Exit or a panic outside the test. Without -v nothing else tells which tests are missing.
+            if (m[1] == "FAIL" && !pending.empty() && !ended) found.emplace(name + " (ended before all tests ran)", "");
             pending.clear();
+            ended = false;
         } else if (starts(line, "{\"") && std::regex_match(line, m, json)) {
             into.named = true;
             const std::string key = m[2].str() + (m[3].matched ? " " + json_text(m[3].str()) : "");
@@ -793,6 +804,9 @@ void parse_perl(const std::vector<std::string_view>& lines, TestResults& into) {
     if (into.named) into.add_failed(total + broken);
 }
 
+// Tasks of a monorepo that make something for the tests.
+constexpr const char* kNoTests[] = {"build", "compile", "generate", "codegen", "lint", "type", "install", "prepare"};
+
 // The names come from the XML that sbt writes. Without it, this at least tells whether anything ran.
 void parse_sbt(const std::vector<std::string_view>& lines, TestResults& into) {
     static const std::regex total(R"(^\[(?:info|error)\] (?:Passed|Failed|Error): Total \d+, Failed (\d+), Errors (\d+), Passed (\d+).*$)");
@@ -822,6 +836,55 @@ void parse_sbt(const std::vector<std::string_view>& lines, TestResults& into) {
         into.add_ran(bad + whole(m[3].str()));  // the total can have skipped ones in it
         into.add_failed(bad);
     }
+}
+
+// "sh -c 'pytest a; pytest b'" and tox start pytest several times, and each run writes over the report of the one before.
+void add_pytest_totals(std::string_view output, TestResults& into) {
+    static const std::regex last(R"(^(?:=+ )?(\d+ [a-z]+(?:, \d+ [a-z]+)*) in \d[\d.]*s(?: \([\d:]+\))?(?: =+)?$)");
+    static const std::regex part(R"((\d+) ([a-z]+))");
+    const std::string text = strip_ansi(output);
+    long runs = 0, ran = 0, failed = 0;
+    std::smatch m;
+    for (auto l : split_lines(text)) {
+        const std::string line(trim(l));
+        if (line.size() > 500 || line.find(" in ") == std::string::npos || !std::regex_match(line, m, last)) continue;
+        ++runs;
+        const std::string counts = m[1].str();
+        for (std::sregex_iterator it(counts.begin(), counts.end(), part), end; it != end; ++it) {
+            const std::string what = (*it)[2].str();
+            const bool bad = what == "failed" || what == "error" || what == "errors";
+            if (bad) failed += whole((*it)[1].str());
+            if (bad || what == "passed" || what == "xpassed") ran += whole((*it)[1].str());
+        }
+    }
+    if (runs < 2) return;
+    into.ran = std::max(into.ran, ran);
+    into.failed = std::max(into.failed, failed);
+}
+
+// Turborepo and Nx print the old output of a task again when no file changed. They do not look at the language or the time zone.
+bool reused_task(const std::vector<std::string_view>& lines) {
+    static const std::regex turbo(R"(^(?:(\S+): )?cache hit, .*$)");
+    static const std::regex nx(R"(^.*\bnx run (\S+)\s+\[(?:existing outputs match the cache.*|local cache|remote cache)\]$)");
+    static const std::regex total(R"(^(?:Cached:\s+[1-9]\d* cached, \d+ total|Cache:\s+[1-9]\d*/\d+ hit .*|Nx read the output from the cache instead of .*)$)");
+    bool named = false, counted = false;
+    std::string group;  // on GitHub the name of the task stands in a line of its own
+    std::smatch m;
+    for (auto l : lines) {
+        const std::string line(trim(l));
+        if (line.size() > 2000) continue;
+        if (starts(line, "::group::")) group = line.substr(9);
+        if (line.find("ache") == std::string::npos) continue;
+        counted |= std::regex_match(line, total);
+        if (!std::regex_match(line, m, turbo) && !std::regex_match(line, m, nx)) continue;
+        const std::string name = m[1].matched ? m[1].str() : group;
+        const std::string task = name.substr(name.find(':') + 1);  // behind the package
+        named = true;
+        // What the tests need may come from the cache, the tests may not.
+        const bool other = std::any_of(std::begin(kNoTests), std::end(kNoTests), [&](const char* w) { return task.find(w) != std::string::npos; });
+        if (!other || name.find("test") == 0 || task.find("test") != std::string::npos) return true;
+    }
+    return counted && !named;
 }
 
 // ScalaTest reports tests it cancelled as if they had run, except on the console.
@@ -961,11 +1024,15 @@ bool parse_trx(std::string_view xml, TestResults& into) {
 bool reused_results(std::string_view output) {
     static const std::regex gradle(R"(^> Task (?:\S*:)?(\w+) (?:UP-TO-DATE|FROM-CACHE)$)");
     static const std::regex sbt(R"(^\[info\] passed: total \d+, .*\bcached [1-9]\d*$)");
+    static const std::regex gotestsum(R"(^(?:✓|PASS)\s+\S+ \(cached\)(?: .*)?$)");
     const std::string text = strip_ansi(output);
+    const auto lines = split_lines(text);
+    if (reused_task(lines)) return true;
     std::smatch m;
-    for (auto l : split_lines(text)) {
+    for (auto l : lines) {
         const std::string line(trim(l));
         if (line.size() > 4000) continue;
+        if (line.find(" (cached)") != std::string::npos && std::regex_match(line, gotestsum)) return true;
         if (line.find("ok  \t") != std::string::npos && line.find("\t(cached)") != std::string::npos) return true;
         if (line.find("ok  \\t") != std::string::npos && line.find("\\t(cached)") != std::string::npos) return true;
         if (std::regex_match(line, sbt)) return true;
@@ -988,7 +1055,7 @@ void parse_console(std::string_view raw, TestResults& into) {
         return l.size() < 20 && std::regex_match(l.begin(), l.end(), tap_plan);
     });
     static const std::regex ctest_failed(R"(^\s*\d+ - (.+) \((Failed|Timeout|SEGFAULT|Child aborted|Subprocess aborted|Not Run|ILLEGAL|Numerical|OTHER_FAULT|Subprocess killed)\).*$)");
-    static const std::regex unittest(R"(^(?:FAIL|ERROR): (\S+ \(.+\))$)");
+    static const std::regex unittest(R"(^(?:FAIL|ERROR|UNEXPECTED SUCCESS): (\S+ \(.+\))$)");
     static const std::regex unittest_ran(R"(^Ran \d+ tests? in .*$)");
     // "FAIL test/a.test.ts (5.1 s)", with the name of the project first if there are several.
     static const std::regex jest_file(R"(^(PASS|FAIL) (?:\S+ )?(\S+\.\S+)(?: \(.*\))?$)");
@@ -1000,7 +1067,17 @@ void parse_console(std::string_view raw, TestResults& into) {
         for (size_t j = std::exchange(gtest_from, 0); j > 0 && j < end; ++j) out += std::string(trim(lines[j])) + "  ";
         return one_line(out);
     };
-    bool ctest_list = false, jest_named = false, jest_repeats = false;
+    static const std::regex vitest_errors(R"(^Errors  \d+ errors?$)");
+    bool ctest_list = false, jest_named = false, jest_repeats = false, vitest_end = false;
+    std::map<std::string, int> tap_seen;  // how often each name comes up, passed or not
+    std::vector<std::pair<std::string, std::string>> tap_failed;  // name and number
+    const auto tap_line = [&](const std::string& line, const std::string& name) {
+        ++tap_seen[name];
+        const size_t digit = line.find_first_of("0123456789");
+        const std::string number = line.substr(digit, line.find_first_not_of("0123456789", digit) - digit);
+        if (line[0] == 'n' && name.find("# TODO") == std::string::npos && name.find("# SKIP") == std::string::npos) tap_failed.emplace_back(name, number);
+        return number;
+    };
     std::string jest_failing;
     std::smatch m;
     for (size_t i = 0; i < lines.size(); ++i) {
@@ -1026,8 +1103,13 @@ void parse_console(std::string_view raw, TestResults& into) {
             const std::string_view name = t.substr(13);
             if (name.find('.') != std::string_view::npos && name.find(", listed below") == std::string_view::npos)
                 fail(name.substr(0, name.find(", where ")), gtest_message(i));
+            else if (name.find(": SetUpTestSuite or TearDownTestSuite") != std::string_view::npos)
+                fail(name);
         } else if (starts(t, "[==========]") || starts(t, "Test Suites: ") || starts(t, "Test Files  ")) {
             into.named = true;
+            vitest_end |= starts(t, "Test Files  ");
+        } else if (vitest_end && starts(t, "Errors  ") && std::regex_match(std::string(t), vitest_errors)) {
+            fail("(errors outside any test)", std::string(t));
         } else if ((starts(line, "PASS ") || starts(line, "FAIL ")) && std::regex_match(line, m, jest_file)) {
             jest_failing = m[1] == "FAIL" ? m[2].str() + " › " : "";
         } else if (t == "Summary of all failing tests" && jest_named) {
@@ -1042,11 +1124,14 @@ void parse_console(std::string_view raw, TestResults& into) {
             into.named = true;
             std::string name = m[2].str();
             if (name.size() > 2 && name.substr(name.size() - 2) == " {") name.resize(name.size() - 2);  // Test2 subtests
+            const std::string number = t.size() == line.size() ? tap_line(line, name) : "";
+            if (name.empty() && !number.empty()) name = "test " + number;
             if (m[1].matched && name.find("# TODO") == std::string::npos && name.find("# SKIP") == std::string::npos)
                 fail(name), tap_names.push_back(full_name(without_timing(name)));
         } else if (planned && (starts(line, "ok ") || starts(line, "not ok ")) && std::regex_match(line, m, tap_no_dash)) {
             into.named = true;
             const std::string name = m[2].str();
+            tap_line(line, name);
             const auto comment = [](std::string_view l) { return !starts(l, "#"); };
             if (m[1].matched && name.find("# TODO") == std::string::npos && name.find("# SKIP") == std::string::npos)
                 fail(name, message_after(lines, i + 1, comment));
@@ -1054,7 +1139,7 @@ void parse_console(std::string_view raw, TestResults& into) {
             fail(t.substr(std::string_view("✖ ").size()));
         } else if (starts(t, "ℹ tests ")) {
             into.named = true;
-        } else if ((starts(line, "FAIL: ") || starts(line, "ERROR: ")) && std::regex_match(line, m, unittest)) {
+        } else if ((starts(line, "FAIL: ") || starts(line, "ERROR: ") || starts(line, "UNEXPECTED SUCCESS: ")) && std::regex_match(line, m, unittest)) {
             fail(m[1].str());
         } else if (starts(line, "Ran ") && std::regex_match(line, unittest_ran)) {
             into.named = true;
@@ -1089,7 +1174,15 @@ void parse_console(std::string_view raw, TestResults& into) {
         if (found.skipped >= 0) into.skipped = found.skipped;
         if (found.ran >= 0) into.add_ran(found.ran);
         if (found.failed >= 0) into.add_failed(found.failed);
+        if (parse == parse_perl) tap_failed.clear();  // it has the numbers of each file
     }
+    // Two tests of one name, as tape makes them. The name does not tell which of them failed, the number does.
+    std::string repeated;
+    size_t all = 0;
+    for (const auto& [name, count] : tap_seen) all += static_cast<size_t>(count);
+    for (const auto& [name, number] : tap_failed)
+        if (tap_seen[name] > 1) repeated += (repeated.empty() ? "" : ", ") + number;
+    if (!repeated.empty()) into.numbers["TAP " + std::to_string(all)].insert(repeated);
     if (into.named && into.ran < 0) into.ran = count_ran(lines);
     if (into.named && into.failed < 0) into.failed = count_failed(lines);
 }
@@ -1140,7 +1233,10 @@ TestResults collect_results(const fs::path& root, fs::file_time_type since, cons
             parse_report(xml, results);
     }
     if (!results.named) parse_console(console, results);
-    else if (results.ran > 0) results.ran = std::max(0L, results.ran - scalatest_cancelled(output));
+    else {
+        if (results.ran > 0) results.ran = std::max(0L, results.ran - scalatest_cancelled(output));
+        add_pytest_totals(output, results);
+    }
     return results;
 }
 
