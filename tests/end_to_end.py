@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# Copyright (C) 2026 Revengesuzuki
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Additional terms: see NOTICE
+
 """Runs the real program on small projects with known bugs."""
 import datetime
 import json

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.0
+
+- The license changes from MIT to the GNU General Public License, version 3 or later. `NOTICE` has two additional terms: keep the author's name and the project link, and mark changed versions as changed.
+- The files that go into your test programs are under the Apache License 2.0: the `cpp` folder, `src/clock.c` and `src/clock.map`.
+- Versions up to 2.4.7 stay under the MIT license they came out with.
+- The download now contains `NOTICE` and `LICENSES/Apache-2.0.txt`.
+
 ## 2.4.7
 
 - Fixed: a time zone or language set in a file that the command leads to won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. It looks at scripts in the packages of a workspace (npm, yarn, pnpm, lerna, Turborepo, Nx), at what `make` runs for the target you name, at `tox.ini`, and at the configuration of Jest and Vitest with its setup files. A default such as `TZ ?= UTC` or `process.env.TZ ||= 'UTC'` keeps the country and does not count.

@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.4.7
+- uses: Revengesuzuki/rsElsewhere@v2.5.0
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.4.7-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.5.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.4.7-linux-x86_64.tar.gz
-sudo install rselsewhere-2.4.7-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.5.0-linux-x86_64.tar.gz
+sudo install rselsewhere-2.5.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.4.7-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.5.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -366,4 +366,8 @@ Plans for later versions are in the [roadmap](ROADMAP.md), and past changes in t
 
 ## License
 
-MIT. The country table is derived from Unicode CLDR data, whose license is in [data/UNICODE-LICENSE.txt](data/UNICODE-LICENSE.txt), and from the public domain tz database.
+Since version 2.5.0, rsElsewhere is under the [GNU General Public License](LICENSE), version 3 or later, with the additional terms in [NOTICE](NOTICE): keep the author's name and the project link, and mark changed versions as changed. Versions up to 2.4.7 stay under the MIT license they came out with.
+
+The files that go into your own test programs are an exception, under the [Apache License 2.0](LICENSES/Apache-2.0.txt): the C and C++ helper in `cpp`, and `src/clock.c` with `src/clock.map`, the library that `--dates` loads.
+
+The country table is derived from Unicode CLDR data, whose license is in [data/UNICODE-LICENSE.txt](data/UNICODE-LICENSE.txt), and from the public domain tz database.
