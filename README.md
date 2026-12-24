@@ -62,7 +62,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 
 **Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
 
-Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. The last one ran out of time outside the copy.
+Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. That was on Linux with [mounts allowed](#good-to-know). The last one ran out of time outside the copy.
 
 The copy protects the project folder only. A test that writes to your home folder or to a database still does so, just as when you run your tests yourself.
 
@@ -300,7 +300,8 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 <summary><b>Limits</b></summary>
 <br>
 
-- `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill. On macOS it also stops if a file contains the path of the project, as Python's virtual environments do.
+- `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill.
+- Virtual environments and build folders write down their own path, so a plain copy of them would run the original. Where the system lets `check` put the copy at the original path, this does not matter. macOS never does, and neither does Linux for ordinary users of Ubuntu 24.04. There, `check` stops when it finds the path in a file, as it did in 56 of 137 built projects here. Use a fresh clone and add `--here`.
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.
