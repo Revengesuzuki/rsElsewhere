@@ -912,6 +912,96 @@ static void other_files() {
     CHECK(by("cd t2 && tox").zone.empty() && by("cd t2 && tox").language == "t2/tox.ini" && by("cd t2 && tox -e x").zone == "t2/tox.ini");
 }
 
+// What the test tools load before the tests. Each of these read "passed" with the real tool before 2.5.1.
+static void files_loaded_first() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    auto zone = [&](const std::string& c) { return by(c).zone; };
+
+    const std::string set = "os.environ['TZ'] = 'UTC'\n";
+    write("p1/conftest.py", "import os, time\n" + set + "time.tzset()\n");
+    write("p2/tests/conftest.py", "import os, time, pytest\n@pytest.fixture(autouse=True, scope='session')\ndef utc():\n    " + set + "    time.tzset()\n");
+    write("p3/conftest.py", "import locale\nlocale.setlocale(locale.LC_ALL, 'C')\n");
+    write("p4/conftest.py", "import os, time\nos.environ.setdefault('TZ', 'UTC')\nif not os.environ.get('TZ'):\n    " + set +
+          "os.environ['TZ'] = os.environ.get('TZ', 'UTC')\ntime.tzset()\n@pytest.fixture\ndef utc():\n    " + set + "import locale\nlocale.setlocale(locale.LC_ALL, '')\n");
+    write("p5/conftest.py", "import os\n" + set);
+    write("p6/tests/__init__.py", "import os, time\n" + set + "time.tzset()\n");
+    write("p7/a/conftest.py", "import os, time\n" + set + "time.tzset()\n");
+    CHECK(zone("cd p1 && python3 -m pytest -q") == "p1/conftest.py" && zone("cd p2 && pytest") == "p2/tests/conftest.py");
+    CHECK(by("cd p3 && pytest").language == "p3/conftest.py" && zone("cd p3 && pytest").empty());
+    CHECK(zone("cd p4 && pytest").empty() && by("cd p4 && pytest").language.empty() && zone("cd p5 && pytest").empty());
+    CHECK(zone("cd p6 && python -m unittest") == "p6/tests/__init__.py" && zone("cd p7 && pytest a/test_x.py").empty());
+    write("p7/a/test_x.py", "");
+    CHECK(zone("cd p7 && pytest a/test_x.py") == "p7/a/conftest.py" && zone("cd p7 && pytest").empty());
+
+    write("d1/manage.py", "os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'site1.settings')\n");
+    write("d1/site1/settings.py", "from .base import *\nDEBUG = True\n");
+    write("d1/site1/base.py", "TIME_ZONE = 'UTC'\n");
+    write("d1/site1/free.py", "from site1.base import *\nTIME_ZONE = None\n");
+    write("d1/site1/ours.py", "TIME_ZONE = os.environ.get('TZ', 'UTC')\n");
+    write("d1/site1/unset.py", "DEBUG = True\n");
+    write("d1/pytest.ini", "[pytest]\nDJANGO_SETTINGS_MODULE = site1.settings\n");
+    CHECK(zone("cd d1 && python manage.py test") == "d1/site1/settings.py" && zone("cd d1 && pytest") == "d1/site1/settings.py");
+    CHECK(zone("python d1/manage.py test --settings=site1.unset") == "d1/site1/unset.py" && zone("cd d1 && python manage.py migrate").empty());
+    for (const char* c : {"python manage.py test --settings=site1.free", "python manage.py test --settings site1.ours", "DJANGO_SETTINGS_MODULE=site1.free python manage.py test", "pytest --ds=site1.free"})
+        CHECK(zone(std::string("cd d1 && ") + c).empty());
+
+    write("h1/phpunit.xml.dist", "<phpunit>\n<php><ini name=\"date.timezone\" value=\"UTC\"/></php></phpunit>");
+    write("h2/phpunit.xml", "<phpunit bootstrap=\"tests/b.php\"><!-- <ini name=\"date.timezone\" value=\"UTC\"/> --></phpunit>");
+    write("h2/tests/b.php", "<?php\ndate_default_timezone_set('UTC');\nsetlocale(LC_ALL, 'C');\n");
+    write("h2/tests/free.php", "<?php\nif (!ini_get('date.timezone')) {\n    date_default_timezone_set('UTC');\n}\ndate_default_timezone_set(date_default_timezone_get());\nsetlocale(LC_ALL, '');\n");
+    write("h2/composer.json", R"({"scripts": {"test": ["@lint", "@unit"], "lint": "phpcs", "unit": ["echo a", "@php vendor/bin/phpunit"], "ini": "php -d date.timezone=UTC x"}, "config": {}})");
+    write("h3/artisan", "");
+    write("h3/config/app.php", "<?php\nreturn [\n    'timezone' => 'UTC',\n];\n");
+    CHECK(zone("cd h1 && vendor/bin/phpunit") == "h1/phpunit.xml.dist" && zone("cd h1 && php -d memory_limit=-1 vendor/bin/pest") == "h1/phpunit.xml.dist");
+    CHECK(zone("cd h2 && phpunit") == "h2/tests/b.php" && by("cd h2 && phpunit").language == "h2/tests/b.php" && zone("cd h2 && composer test") == "h2/tests/b.php");
+    CHECK(zone("cd h2 && composer run ini") == "h2/composer.json" && zone("cd h2 && composer lint").empty());
+    CHECK(zone("cd h2 && phpunit --bootstrap tests/free.php").empty() && by("cd h2 && phpunit --bootstrap=tests/free.php").language.empty());
+    CHECK(zone("cd h3 && php artisan test") == "h3/config/app.php" && zone("cd h3 && php artisan migrate").empty());
+
+    write("r1/spec/spec_helper.rb", "RSpec.configure do |config|\n  config.before(:suite) do\n    ENV['TZ'] = 'UTC'\n  end\nend\n");
+    write("r2/test/test_helper.rb", "ENV['TZ'] ||= 'UTC'\nENV[\"TZ\"] = ENV.fetch('X') { ENV['TZ'] }\ndef in_utc\n  ENV['TZ'] = 'UTC'\nend\n");
+    write("r2/Rakefile", "ENV['TZ'] = 'UTC'\n");
+    CHECK(zone("cd r1 && bundle exec rspec") == "r1/spec/spec_helper.rb" && zone("cd r1 && rails test").empty());
+    CHECK(zone("cd r2 && bin/rails test").empty() && zone("cd r2 && bundle exec rake test") == "r2/Rakefile");
+
+    write("o1/setup.js", "process.env.TZ = 'UTC'\n");
+    write("o1/.mocharc.yml", "require:\n  - ./setup.js\n");
+    write("o1/package.json", R"({"scripts": {"test": "mocha", "node": "node --import=./setup.js --test", "tsx": "tsx -r ./setup --test"}})");
+    write("o2/package.json", R"({"mocha": {"require": "setup"}, "scripts": {"test": "mocha", "free": "node --test"}})");
+    write("o2/setup.js", "process.env.TZ = 'UTC'\n");
+    for (const char* c : {"npm test", "npm run node", "npm run tsx"}) CHECK(zone(std::string("cd o1 && ") + c) == "o1/setup.js");
+    CHECK(zone("cd o2 && npm test") == "o2/setup.js" && zone("cd o2 && npm run free").empty());
+
+    write("s1/ci/test.sh", "#!/usr/bin/env bash\nset -e\ncd \"$(dirname \"$0\")/..\"\nexport TZ=UTC\nif ! npm test; then exit 1; fi\n");
+    write("s2/test", "#!/bin/sh -e\nif [ -z \"$TZ\" ]; then\n  export TZ=UTC\nfi\n# TZ=UTC\nexport TZ=\"${TZ:-UTC}\"\nTZ=UTC date\nX=$(TZ=UTC date)\nls \\\n  -l\n");
+    write("s3/test.sh", "cd \"$(dirname \"$0\")/../o1\"\nnpm test\n");
+    write("s4/test.sh", "TZ=UTC LC_ALL=C pytest\n");
+    write("s4/tool", "TZ=UTC\n");
+    CHECK(zone("cd s1 && ./ci/test.sh") == "s1/ci/test.sh" && zone("cd s1 && bash ci/test.sh -x") == "s1/ci/test.sh" && zone("cd s2 && ./test").empty());
+    CHECK(zone("sh s3/test.sh") == "o1/setup.js" && by("s4/test.sh").language == "s4/test.sh" && zone("s4/tool").empty());
+
+    write("g1/a/a_test.go", "package a\nfunc TestMain(m *testing.M) {\n\ttime.Local = time.UTC\n\tos.Exit(m.Run())\n}\n");
+    write("g1/b/b_test.go", "package b\nfunc TestX(t *testing.T) {\n\ttime.Local = time.UTC\n\tos.Setenv(\"TZ\", \"UTC\")\n}\n");
+    write("g1/c/c_test.go", "package c\nfunc init() {\n\tos.Setenv(\"TZ\", \"UTC\")\n}\n");
+    CHECK(!zone("cd g1 && go test ./...").empty() && zone("cd g1 && go test -count=1 ./b").empty() && zone("cd g1 && go test ./c/...") == "g1/c/c_test.go" && zone("cd g1 && go vet ./...").empty());
+
+    // std::regex needs a level of the stack for each character. These ended with a segmentation fault.
+    const std::string much(400000, 'x');
+    write("l/jest.config.js", "process.env.TZ = 'UTC'; const a = '" + much + "'\n");
+    write("l/Makefile", "A = " + much + "\ntest:\n\tTZ=UTC pytest\n");
+    write("l/tox.ini", "[testenv]\nsetenv =\n    TZ = " + much + "\n    LC_ALL = C\n");
+    write("l/package.json", "{}");
+    write("l/pnpm-workspace.yaml", "packages:\n  - " + much + "\n");
+    write("l/conftest.py", "a = '" + much + "'\n");
+    CHECK(zone("cd l && jest") == "l/jest.config.js" && zone("cd l && make") == "l/Makefile" && by("cd l && tox").language == "l/tox.ini");
+    CHECK(zone("cd l && pnpm -r test").empty() && zone("cd l && pytest").empty());
+}
+
 int main() {
     countries();
     junit();
@@ -938,6 +1028,7 @@ int main() {
     several_tools();
     scripts();
     other_files();
+    files_loaded_first();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
