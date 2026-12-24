@@ -161,6 +161,22 @@ sudo cmake --install build
 
 Without the last line, run it as `build/rselsewhere`.
 
+### Allow mounts on Ubuntu
+
+Since 24.04, Ubuntu does not let a program of an ordinary user mount anything unless it has an AppArmor profile. `check` works without one, but your build tool has to start from scratch, and projects built with CMake are not possible. If that is in your way and rsElsewhere is in `/usr/local/bin`, add this profile:
+
+```sh
+sudo tee /etc/apparmor.d/rselsewhere <<'END'
+abi <abi/4.0>,
+profile rselsewhere /usr/local/bin/rselsewhere flags=(unconfined) {
+  userns,
+}
+END
+sudo apparmor_parser -r /etc/apparmor.d/rselsewhere
+```
+
+The rule protects against programs that attack the kernel this way. With the profile it no longer holds for rsElsewhere and whatever it starts, and another program could start it for that purpose. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/rselsewhere` and delete the file.
+
 ## What it can check
 
 | Your tests are in | What changes |
@@ -265,28 +281,6 @@ The copies are made [as for `check`](#command-line). Where that would stop becau
 Copies do not separate ports, databases or anything else outside the project. Tests that share those fail together, run again alone and cost you time.
 
 This helps only if one test run leaves processor cores idle and few countries fail. On a machine with two cores it saved no time in the three projects I timed. Start with 2 or 3 and compare.
-
-</details>
-
-<details>
-<summary><b>Copies on Ubuntu 24.04 and later</b></summary>
-<br>
-
-#### Allow mounts on Ubuntu
-
-Since 24.04, Ubuntu does not let a program of an ordinary user mount anything unless it has an AppArmor profile. `check` works without one, but your build tool has to start from scratch, and projects built with CMake are not possible. If that is in your way and rsElsewhere is in `/usr/local/bin`, add this profile:
-
-```sh
-sudo tee /etc/apparmor.d/rselsewhere <<'END'
-abi <abi/4.0>,
-profile rselsewhere /usr/local/bin/rselsewhere flags=(unconfined) {
-  userns,
-}
-END
-sudo apparmor_parser -r /etc/apparmor.d/rselsewhere
-```
-
-The rule protects against programs that attack the kernel this way. With the profile it no longer holds for rsElsewhere and whatever it starts, and another program could start it for that purpose. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/rselsewhere` and delete the file.
 
 </details>
 
