@@ -3,7 +3,7 @@ target_link_libraries(unit PRIVATE rse)
 add_test(NAME unit COMMAND unit)
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
-foreach(case usage stable check jobs python javascript java cpp csharp kotlin go rust php ruby
+foreach(case usage stable check jobs threads python javascript java cpp csharp kotlin go rust php ruby
              swift dart scala r elixir lua perl
              dates dates-python dates-javascript dates-java dates-cpp dates-csharp dates-kotlin dates-go
              dates-rust dates-php dates-ruby dates-swift dates-dart dates-scala dates-r dates-elixir

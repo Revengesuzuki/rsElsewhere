@@ -511,6 +511,45 @@ elif which == "check":
         run(project, "check", "--only", "NP:zone", "--", sys.executable, "-c", "pass", code=0 if allowed else 2)
         for name in "Cargo.toml", "where":
             (project / name).unlink()
+        shutil.rmtree(project / "target")
+        # Files that cannot be written are noticed before the tests run.
+        for option in "--json", "--summary", "--save-known":
+            out = subprocess.run([exe, "check", option, "no-such-folder/x", *cmd], cwd=project, env=env, capture_output=True, text=True)
+            assert out.returncode == 2 and "cannot write" in out.stderr and "Your settings" not in out.stdout
+        # Our own logs are no change to the project.
+        (tmp / "clean.py").write_text("print('ok 1 - a')\n")
+        clean = ["--only", "NP:zone", "--", sys.executable, str(tmp / "clean.py")]
+        assert "No file in your project was changed" in run(project, "check", "--logs", "logs/", *clean, code=0)
+        assert (project / "logs/NP.log").exists()
+        shutil.rmtree(project / "logs")
+        # When the command breaks, nobody knows whether the known tests still fail.
+        breaks = tmp / "breaks.py"
+        breaks.write_text("import os, sys, time\nif time.timezone and os.environ.get('BROKEN'): sys.exit(3)\n"
+                          "print('1..1\\n' + ('not ' if time.timezone else '') + 'ok 1 - zone')\nsys.exit(time.timezone != 0)\n")
+        known.unlink()
+        args = ["check", "--only", "NP:zone", "--known", str(known), "--save-known", str(known), "--", sys.executable, str(breaks)]
+        run(project, *args[:3], *args[5:], code=0)
+        env["BROKEN"] = "1"
+        assert "did not come back" not in run(project, *args, code=1)
+        del env["BROKEN"]
+        assert "NP\tzone" in known.read_text()
+        # Whoever reads the output can stop early. Then nothing goes on and nothing stays behind.
+        spaced = tmp / "a temporary folder"
+        spaced.mkdir()
+        env["TMPDIR"] = str(spaced)
+        p = subprocess.Popen([exe, "check", "--countries", "US,GB,NP", "--only", "zone", "--", "sh", "-c", "sleep 1; echo ok 1 - a"],
+                             cwd=project, env=env, stdout=subprocess.PIPE)
+        p.stdout.readline()
+        p.stdout.close()
+        assert p.wait(timeout=60) == 130 and list(spaced.iterdir()) == []
+        # A space in that folder. pytest and others split their variables there.
+        if subprocess.run([sys.executable, "-c", "import pytest"], capture_output=True).returncode == 0:
+            (project / "test_b.py").write_text("import time\ndef test_b(): assert time.timezone == 0\n")
+            assert "test_b.test_b" in run(project, "check", "--only", "NP:zone", "--", sys.executable, "-m", "pytest", "test_b.py", code=1)
+            (project / "test_b.py").unlink()
+        if not mac:
+            assert "Set TMPDIR to one without" in run(project, "check", "--dates", "2028-02-29", *clean[2:], code=3)
+        del env["TMPDIR"]
         # Finding the command.
         run(project, "check", code=2)
         (project / "package.json").write_text('{"name": "x", "scripts": {"build": "x", "test": "node --test"}}')
@@ -794,11 +833,18 @@ elif which == "jobs":
         assert "One country at a time" in run(cwd, "--jobs", "2", "--lang", "python", *cmd[:-1], "sh", "-c", "true # mvnd", code=0)
 
         os.chmod(cwd, 0o555)  # copies of read-only folders are deleted too
-        before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
+        own = pathlib.Path(parent) / "tmp"  # other tests may run at the same time
+        own.mkdir()
+        env["TMPDIR"] = str(own)
         run(cwd, "--jobs", "2", *cmd, "-c", "pass", code=0)
-        assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
+        assert list(own.iterdir()) == []
+        del env["TMPDIR"]
         os.chmod(cwd, 0o755)
     run(fixtures, "--jobs", "0", "--", "true", code=2)
+elif which == "threads":  # also on Alpine, where a thread has a small stack
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "t.py").write_text("print('1..1\\nok 1 - a\\nTests: ' + 'x' * 1900 + '\\nok  \\t' + 'y' * 3800)\n")
+        run(tmp, "--jobs", "2", "--only", "zone", "--countries", "US,GB", "--", sys.executable, "t.py", code=0)
 elif which == "usage":
     run(fixtures, "--countries", "XX", "--", "true", code=2)
     run(fixtures, "--nope", code=2)
