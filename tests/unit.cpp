@@ -950,6 +950,10 @@ static void files_loaded_first() {
     for (const char* c : {"python manage.py test --settings=site1.free", "python manage.py test --settings site1.ours", "DJANGO_SETTINGS_MODULE=site1.free python manage.py test", "pytest --ds=site1.free"})
         CHECK(zone(std::string("cd d1 && ") + c).empty());
 
+    write("d1/runtests.py", "os.environ[\"DJANGO_SETTINGS_MODULE\"] = \"site1.settings\"\n");
+    write("d1/other.py", "import unittest\n");
+    CHECK(zone("cd d1 && python runtests.py -v") == "d1/site1/settings.py" && zone("cd d1 && python other.py").empty());
+
     write("h1/phpunit.xml.dist", "<phpunit>\n<php><ini name=\"date.timezone\" value=\"UTC\"/></php></phpunit>");
     write("h2/phpunit.xml", "<phpunit bootstrap=\"tests/b.php\"><!-- <ini name=\"date.timezone\" value=\"UTC\"/> --></phpunit>");
     write("h2/tests/b.php", "<?php\ndate_default_timezone_set('UTC');\nsetlocale(LC_ALL, 'C');\n");

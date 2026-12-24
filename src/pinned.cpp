@@ -185,6 +185,8 @@ private:
         if (tool == "pytest" || tool == "py.test") return pytest(rest, dir), true;
         if (tool == "unittest") return python_file(dir / "tests/__init__.py"), true;
         if ((tool == "manage.py" || tool == "django-admin") && !rest.empty() && rest[0] == "test") return django(rest, dir / words[i], dir), true;
+        // runtests.py, as many libraries for Django have
+        if (ends_with(tool, ".py") && tool != "manage.py" && read_text(dir / words[i]).find("DJANGO_SETTINGS_MODULE") != std::string::npos) return django(rest, dir / words[i], dir), true;
         if (tool == "composer") return composer(rest, dir), true;
         if (tool == "phpunit" || tool == "pest" || tool == "paratest" || (tool == "artisan" && !rest.empty() && rest[0] == "test")) return phpunit(rest, dir), true;
         if (tool == "rspec" || tool == "rake" || (tool == "rails" && !rest.empty() && rest[0].rfind("test", 0) == 0)) return ruby(tool, dir), true;
