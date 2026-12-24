@@ -577,6 +577,10 @@ void copies() {
     write("v/bin/app", "GET /app");
     CHECK(detach(to, {"/app"}, left_out) == "v/bin/app" && text_of("v/bin/app") == "GET /app");
 
+    fs::remove(to / "v/bin/app");
+    write("sub/b/CMakeCache.txt", here);
+    CHECK(detach(to, {here}, left_out) == "sub/b/CMakeCache.txt");
+    CHECK(detach(to, {here}, left_out, true).empty() && left_out.back() == "sub/b" && !fs::exists(to / "sub/b"));
     fs::create_directory(from / ".git");
     CHECK(project_root(from / "bin") == from && project_root(to / "bin") == to / "bin");
 }

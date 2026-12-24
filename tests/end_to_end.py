@@ -215,6 +215,27 @@ elif which == "cpp":
         out = run(build, "--countries", "TR", "--", "ctest", code=0)
         assert "did not load rselsewhere.hpp" in out and "time zone passed" in block(out, "Türkiye")
         run(build, "--only", "TR:language", "--", "ctest", code=3)
+    # A project in C only, already built. ctest builds nothing, so a plain copy needs CMake in the command.
+    with tempfile.TemporaryDirectory() as tmp:
+        project = pathlib.Path(tmp).resolve() / "c"
+        project.mkdir()
+        (project / "t.c").write_text("#include <locale.h>\n#include <string.h>\n"
+                                     "int main(void) { return !strcmp(localeconv()->decimal_point, \",\"); }\n")
+        (project / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(c C)\nenable_testing()\nadd_executable(t t.c)\n"
+            f'include("{(fixtures.parent.parent / "cpp/rselsewhere.cmake").as_posix()}")\n'
+            "rselsewhere_test(t)\nadd_test(NAME comma COMMAND t)\n")
+        subprocess.run(["cmake", "-B", "build"], cwd=project, check=True, capture_output=True)
+        subprocess.run(["cmake", "--build", "build"], cwd=project, check=True, capture_output=True)
+        found = subprocess.run([exe, "check", "--countries", "FR,US"], cwd=project, env=env, capture_output=True, text=True, encoding="utf-8")
+        print(found.stdout + found.stderr)
+        assert found.returncode == 1 or found.returncode == 2 and "sh -c 'cmake -B build && cmake --build build && ctest" in found.stderr
+        assert not mac or found.returncode == 2
+        out = run(project, "check", "--countries", "FR,US", "--", "sh", "-c",
+                  "cmake -B build && cmake --build build && ctest --test-dir build", code=1)
+        assert "comma" in block(out, "France") and "passed" in block(out, "United States")
+        assert "No file in your project was changed" in out and (project / "build/CMakeCache.txt").exists()
+        assert ("again: build" in out) == (found.returncode == 2)
 elif which == "csharp":
     need("dotnet")
     keep, cwd = copied("csharp")
