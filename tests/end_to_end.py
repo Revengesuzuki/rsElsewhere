@@ -470,8 +470,14 @@ elif which == "check":
         assert [c["differences"][0]["known"] for c in found] == [True, False]
         known.write_text(known.read_text() + "NP\ttest_fixed\n")
         assert "1 known difference did not come back" in run(project, "check", "--only", "NP:zone", "--known", str(known), *cmd, code=0)
-        run(project, "check", "--only", "NP:zone", "--save-known", str(known), *cmd, code=0)
-        assert "test_fixed" not in known.read_text()
+        # That test may need the language, which was not tried here. So its line stays.
+        assert "only the time zone was checked" in run(project, "check", "--only", "NP:zone", "--save-known", str(known), "--known", str(known), *cmd, code=0)
+        assert "NP\ttest_fixed\n" in known.read_text() and "NP\ttest_zone" in known.read_text()
+        # A full run knows. git may have changed the ends of the lines.
+        known.write_bytes(known.read_bytes().replace(b"NP\ttest_fixed\n", b"US\ttest_fixed\n").replace(b"\n", b"\r\n"))
+        musl = bool(list(pathlib.Path("/lib").glob("ld-musl-*")))  # has no languages, so nothing is known there
+        run(project, "check", "--countries", "US", "--save-known", str(known), "--known", str(known), *cmd, code=3 if musl else 0)
+        assert ("test_fixed" in known.read_text()) == musl and "NP\ttest_zone" in known.read_text()
         # A failure without a name would hide all others, so it is not saved.
         run(project, "check", "--only", "NP:zone", "--save-known", str(known), "--lang", "python", "--",
             sys.executable, "-c", "import sys, time; sys.exit(time.timezone != 0)", code=1)
@@ -716,6 +722,12 @@ elif which == "dates-go":
     keep, cwd = copied("dates/go")
     cmd = ["go", "test", "-count=1"]
     dates(cwd, *cmd, clean=[*cmd, "-run", "Clean"])
+    # The hour it is now somewhere: nothing to add to the clock, and still the date that was asked for.
+    now = datetime.datetime.now(datetime.timezone.utc)
+    zone, ahead = ("Asia/Tokyo", 540) if now.minute < 28 else ("Asia/Kolkata", 330)
+    if not 28 <= now.minute < 30 and now.minute < 58:
+        there = now + datetime.timedelta(minutes=ahead)
+        assert "passed" in run(cwd, "--dates", f"{there:%Y-%m-%dT%H}@{zone}", "--", *cmd, "-run", "Clean", code=0)
 elif which == "dates-rust":
     need("cargo")
     keep, cwd = copied("dates/rust")

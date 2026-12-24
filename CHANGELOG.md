@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.4
+
+Found in a second reading of the code. If you run your tests in a container through `sudo`, `env` or a shell script in the command, run rsElsewhere again inside the container: it could read `passed` although no setting had arrived.
+
+- Fixed: `--save-known` after `--only zone` deleted the differences that come from the language, and the other way round. They now stay in the file, and the report says so.
+- Fixed: `sudo docker run`, `env A=1 docker run` and `docker` behind a variable or in a later line of `sh -c` were not refused.
+- Fixed: `cargo test go` was refused as if it were Go, and `pytest -k java` was checked as if it were Java.
+- Fixed: Go tests were `NOT APPLIED` if `--dates` named the current day and hour.
+- `--known` reads a file whose lines end in `\r\n`, as git writes them if told to.
+
 ## 2.4.3
 
 Mistakes I found by reading all of the code again and giving every option wrong input.

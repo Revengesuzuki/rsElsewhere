@@ -54,6 +54,7 @@ struct CountryReport {
     long ran = -1;       // tests that ran here, -1 when unknown
     std::string missing; // set when fewer tests ran than at home
     std::vector<Difference> differences;
+    bool partly = false;  // the language or the time zone was not checked, so a known difference can be there still
 };
 
 struct Baseline {
