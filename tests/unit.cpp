@@ -574,8 +574,8 @@ void copies() {
     write("other/target/CACHEDIR.TAG", here);
     CHECK(detach(to, {here}, left_out) == "other/target/CACHEDIR.TAG" && text_of("other/target/CACHEDIR.TAG") == here);
     fs::remove_all(to / "other");
-    write("v/bin/tool", "GET /app");
-    CHECK(detach(to, {"/app"}, left_out) == "v/bin/tool" && text_of("v/bin/tool") == "GET /app");
+    write("v/bin/app", "GET /app");
+    CHECK(detach(to, {"/app"}, left_out) == "v/bin/app" && text_of("v/bin/app") == "GET /app");
 
     fs::create_directory(from / ".git");
     CHECK(project_root(from / "bin") == from && project_root(to / "bin") == to / "bin");
