@@ -487,6 +487,16 @@ static void languages() {
     CHECK(!container_problem({"docker", "compose", "run", "app"}).empty());
     CHECK(!container_problem({"sh", "-c", "cd app && podman run x"}).empty());
     CHECK(container_problem({"pytest", "tests/docker", "docker"}).empty());
+    for (const std::vector<std::string>& hidden : std::vector<std::vector<std::string>>{
+             {"sudo", "docker", "run", "x"}, {"env", "-i", "A=1", "docker", "run", "x"}, {"sh", "-c", "A=1 docker compose run app"},
+             {"sh", "-c", "set -e\ncd app\ndocker run x"}, {"sh", "-c", "(docker run x)"}, {"sh", "-c", "if true; then podman run x; fi"}})
+        CHECK(!container_problem(hidden).empty());
+    CHECK(container_problem({"sh", "-c", "echo docker && A=docker npm test"}).empty() && container_problem({"env", "A=1", "npm", "test", "docker"}).empty());
+    // The name of a test can be that of a tool.
+    CHECK(caching_problem({"cargo", "test", "go"}).empty() && detect({"cargo", "test", "go"}) == Language::rust);
+    CHECK(detect({"python3", "-m", "pytest", "-k", "java"}) == Language::python && detect({"npm", "test", "--", "java"}) == Language::javascript);
+    CHECK(detect({"go", "test", "-run", "java"}) == Language::go && detect({"sh", "-c", "cd java && go test ./..."}) == Language::go);
+    CHECK(!caching_problem({"sh", "-c", "cd x && go -C y test"}).empty() && detect({"env", "A=1", "mvn", "test"}) == Language::java);
     CHECK(!follows(Language::go, "/nonexistent").language && follows(Language::java, "/nonexistent").language);
     CHECK(!follows(Language::rust, "/nonexistent").zone);
     CHECK(!follows(Language::dart, "/nonexistent", {"sh", "-c", "cd a && flutter test"}).language);
