@@ -251,7 +251,7 @@ std::string file_mentioning(const fs::path& root, const std::vector<std::string>
     return {};
 }
 
-std::string detach(const fs::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out) {
+std::string detach(const fs::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out, bool cmake_again) {
     for (fs::recursive_directory_iterator it(copy), end; it != end; ++it) {
         if (interrupted()) break;
         const fs::path path = it->path();
@@ -264,7 +264,7 @@ std::string detach(const fs::path& copy, const std::vector<std::string>& paths, 
             fs::remove(path);
             fs::create_symlink(now, path);
         } else if (it->is_directory()) {
-            if (!made_again(path)) continue;
+            if (!made_again(path) && !(cmake_again && fs::exists(path / "CMakeCache.txt"))) continue;
             it.disable_recursion_pending();
             if (file_mentioning(path, paths).empty()) continue;
             fs::remove_all(path);
@@ -322,7 +322,7 @@ std::pair<size_t, std::string> changed_files(const TreeState& before, const Tree
     return out;
 }
 
-Copies::Copies(const fs::path& dir, const fs::path& scratch, int count)
+Copies::Copies(const fs::path& dir, const fs::path& scratch, int count, bool cmake_again)
     : root_(project_root(dir)) {
     if (within(scratch, root_)) {
         problem_ = "the temporary folder is inside the project";
@@ -372,7 +372,9 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count)
     try {
         for (const auto& folder : folders_) {
             left_out_.clear();
-            if (const std::string file = detach(folder, spellings_, left_out_); !file.empty()) {
+            if (const std::string file = detach(folder, spellings_, left_out_, cmake_again); !file.empty()) {
+                for (fs::path p = (folder / file).parent_path(); p != folder && cmake_build_.empty(); p = p.parent_path())
+                    if (fs::exists(p / "CMakeCache.txt")) cmake_build_ = p.lexically_relative(folder / dir.lexically_relative(root_)).string();
                 problem_ = file + " contains the path of this folder, so a copy would test the original";
                 places_.clear();
                 return;

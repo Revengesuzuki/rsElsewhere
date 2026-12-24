@@ -109,7 +109,7 @@ Country parse_country(const std::string& spec) {
     for (const auto& c : all_countries())
         if (lower(std::string(c.name)) == lower(spec))
             throw UsageError("countries go by their two-letter codes. " + std::string(c.name) + " is " + std::string(c.code));
-    throw UsageError("unknown country \"" + spec + "\", see rselsewhere --tier world --list");
+    throw UsageError("unknown country \"" + spec + "\", see rselsewhere list --tier world");
 }
 
 int positive(const std::string& s, const char* problem) {
@@ -423,12 +423,18 @@ int check(const Options& options) {
     TreeState before;
     if (options.in_copy) {
         if (std::string why = checker.isolate(); !why.empty())
-            throw UsageError("the tests cannot run in a copy: " + why + "." +
-                             (why.find("contains the path") != std::string::npos && mounts_need_profile()
-                                  ? "\nThis system stops rselsewhere from putting the copy at that path. To allow it, see\n"
-                                    "https://github.com/Revengesuzuki/rsElsewhere#allow-mounts-on-ubuntu"
-                                  : "") +
-                             "\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
+            throw UsageError(
+                "the tests cannot run in a copy: " + why + "." +
+                (why.find("contains the path") != std::string::npos && mounts_need_profile()
+                     ? "\nThis system stops rselsewhere from putting the copy at that path. To allow it, see\n"
+                       "https://github.com/Revengesuzuki/rsElsewhere#allow-mounts-on-ubuntu"
+                     : "") +
+                (checker.cmake_build().empty()
+                     ? ""
+                     : "\nCMake has to build again in the copy. Put that into the command, with the options you use:\n  rselsewhere check -- " +
+                           quoted({"sh", "-c", "cmake -B " + checker.cmake_build() + " && cmake --build " + checker.cmake_build() +
+                                                   " && ctest --test-dir " + checker.cmake_build() + " --output-on-failure"})) +
+                "\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
         if (interrupted()) return kStopped;
         before = tree_state(checker.project());
         std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";

@@ -40,6 +40,14 @@ std::string build_error(const std::string& output) {
     return last_lines(output, 3);
 }
 
+// "cmake -B build && ..." makes its build folder itself, "ctest" and "cmake --build" need one.
+bool configures_cmake(const std::vector<std::string>& command) {
+    std::string all;
+    for (const auto& arg : command) all += arg + " ";
+    static const std::regex configure(R"re((^|[\s/;&(])cmake\s+(-[BSGD]|--preset|--fresh|\.\.))re");
+    return std::regex_search(all, configure);
+}
+
 template <class Cause>
 CountryReport add_differences(CountryReport& report, const std::map<std::string, std::string>& found, Cause cause) {
     for (const auto& [test, detail] : found) report.differences.push_back({test, detail, cause(test)});
@@ -320,7 +328,8 @@ EnvChanges Checker::env_here(const EnvChanges& env) const { return isolated_ ? c
 
 std::string Checker::isolate() {
     if (std::string why = server_problem(options_.command); !why.empty()) return why;
-    copies_.emplace(dir_, scratch_.path(), std::max(1, std::min(options_.jobs, static_cast<int>(options_.countries.size()))));
+    copies_.emplace(dir_, scratch_.path(), std::max(1, std::min(options_.jobs, static_cast<int>(options_.countries.size()))),
+                    configures_cmake(options_.command));
     if (!copies_->problem().empty()) return copies_->problem();
     if (interrupted()) return {};
     if (fs::is_regular_file(copies_->root() / ".git")) return "this is a linked git worktree, and its history is kept in another folder";
@@ -349,7 +358,7 @@ std::string Checker::prepare_copies() {
     }
     if (std::string why = server_problem(options_.command); !why.empty()) return why;
     const int jobs = std::min(options_.jobs, static_cast<int>(options_.countries.size()));
-    copies_.emplace(dir_, scratch_.path(), jobs);
+    copies_.emplace(dir_, scratch_.path(), jobs, configures_cmake(options_.command));
     std::string why = copies_->problem();
     for (const auto& report : options_.junit)
         if (why.empty() && !copies_->covers(report)) why = "all copies would write the same " + report.string();

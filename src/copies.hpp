@@ -29,8 +29,10 @@ std::string file_mentioning(const std::filesystem::path& root, const std::vector
 
 // Separates a copy that has another path from the original. Links and the files of virtual
 // environments get the new path. Build folders that contain the old one are deleted and noted in
-// `left_out`, because the build tool makes them again. Returns a file that still points back, or empty.
-std::string detach(const std::filesystem::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out);
+// `left_out`, because the build tool makes them again. That goes for CMake only if `cmake_again`, since
+// ctest builds nothing. Returns a file that still points back, or empty.
+std::string detach(const std::filesystem::path& copy, const std::vector<std::string>& paths, std::vector<std::string>& left_out,
+                   bool cmake_again = false);
 
 // The file with which a Python environment outside the project takes in the project ("pip install -e"), or empty.
 std::string pointing_environment(const std::filesystem::path& env, const std::vector<std::string>& paths);
@@ -48,12 +50,14 @@ bool mounts_need_profile();
 class Copies {
 public:
     // Fills problem() instead of throwing when the project cannot be run in copies.
-    Copies(const std::filesystem::path& dir, const std::filesystem::path& scratch, int count);
+    Copies(const std::filesystem::path& dir, const std::filesystem::path& scratch, int count, bool cmake_again = false);
 
     const std::string& problem() const { return problem_; }
     size_t size() const { return places_.size(); }
     // Build folders the copies do not have, see detach().
     const std::vector<std::string>& left_out() const { return left_out_; }
+    // The build folder of CMake that is the problem(), seen from the current folder, or empty.
+    const std::string& cmake_build() const { return cmake_build_; }
 
     const Place& place(size_t i) const { return places_[i]; }
     // Where a file of the project is in copy i, seen from outside.
@@ -74,6 +78,7 @@ private:
     std::vector<Place> places_;
     std::vector<std::filesystem::path> folders_, temps_;
     std::vector<std::string> left_out_;
+    std::string cmake_build_;
     std::string problem_;
 };
 

@@ -108,6 +108,7 @@ public:
     const std::filesystem::path& project() const { return copies_->root(); }
     // Build folders that are missing in the copies.
     std::vector<std::string> left_out() const { return copies_ ? copies_->left_out() : std::vector<std::string>(); }
+    std::string cmake_build() const { return copies_ ? copies_->cmake_build() : ""; }
     // A Python environment outside the project that leads from the copy back to the project, or empty.
     std::string way_back() const;
 
