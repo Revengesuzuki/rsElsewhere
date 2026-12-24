@@ -98,14 +98,15 @@ bool sbt_server_running(const std::filesystem::path& dir);
 // The build file that fixes the language or the time zone of a JVM, or empty.
 struct Pinned {
     std::string language, zone;
-    bool bun = false;  // for pinned_by_scripts(): "bun test" runs the tests, and not Node.js
+    bool bun = false;  // for pinned_by_files(): "bun test" runs the tests, and not Node.js
 };
 Pinned pinned_by_build(const std::filesystem::path& dir);
 // The same for "TZ=UTC npm test" and, if the tests run in Java, for -Duser.timezone in the command.
 Pinned pinned_by_command(const std::vector<std::string>& command, bool jvm);
 
-// The same for the scripts of package.json that the command runs, as in "test": "TZ=UTC jest".
-Pinned pinned_by_scripts(const std::vector<std::string>& command, const std::filesystem::path& dir);
+// The same for the files the command leads to: scripts of package.json, also in the packages of a workspace,
+// Makefiles, tox.ini and what configures Jest and Vitest. Names the file. What it cannot read for sure it leaves out.
+Pinned pinned_by_files(const std::vector<std::string>& command, const std::filesystem::path& dir);
 
 // sudo hands on TZ, LC_ALL and LANG, but not the other variables some languages need. Says which one is lost, or empty.
 std::string lost_to_sudo(const std::vector<std::string>& command, const EnvChanges& env);
