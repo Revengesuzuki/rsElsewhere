@@ -849,16 +849,63 @@ static void scripts() {
         "exp": "export TZ=\"UTC\"; jest", "loop": "npm run loop", "test:a": "LC_ALL=C jest", "all": "run-s lint test:*", "win": "set TZ=UTC && jest",
         "bun": "bun --smol test", "tool": "bun run bundle && jest"}})";
     std::ofstream(tmp.path() / "sub/package.json") << R"({"scripts": {"test": "TZ=UTC jest"}})";
-    auto by = [&](std::vector<std::string> c) { return pinned_by_scripts(c, tmp.path()); };
+    auto by = [&](std::vector<std::string> c) { return pinned_by_files(c, tmp.path()); };
     for (const std::vector<std::string>& c : std::vector<std::vector<std::string>>{
              {"npm", "test"}, {"npm", "t"}, {"npm", "run", "-s", "exp"}, {"pnpm", "inner"}, {"node", "--run", "inner"}, {"npm", "--prefix", "sub", "test"},
              {"yarn", "--cwd=sub", "test"}, {"sh", "-c", "cd sub && npm test"}, {"bun", "run", "inner"}})
-        CHECK(by(c).zone == "package.json" && by(c).language.empty());
+        CHECK(by(c).zone.find("package.json") != std::string::npos && by(c).language.empty());
     CHECK(by({"npm", "run", "bun"}).bun && !by({"npm", "run", "tool"}).bun);
     CHECK(by({"npm", "run", "all"}).language == "package.json" && by({"npm", "run", "all"}).zone.empty());
     for (const std::vector<std::string>& c : std::vector<std::vector<std::string>>{
              {"npm", "run", "plain"}, {"npm", "run", "loop"}, {"npm", "run", "win"}, {"npx", "jest", "inner"}, {"bun", "test"}, {"npm", "ci"}, {"npm", "exec", "inner"}})
         CHECK(by(c).zone.empty() && by(c).language.empty());
+}
+
+// Other files that can put a time zone over ours, and the same files where they do not.
+static void other_files() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    write("package.json", R"({"workspaces": ["packages/*", "!packages/old"], "scripts": {"test": "npm test --workspaces --if-present", "each": "turbo run check --force", "free": "yarn workspace @x/b test"}})");
+    write("packages/a/package.json", R"({"name": "@x/a", "scripts": {"test": "TZ=UTC jest", "check": "TZ=UTC jest"}})");
+    write("packages/b/package.json", R"({"name": "@x/b", "scripts": {"test": "node --test"}})");
+    write("packages/old/package.json", R"({"name": "@x/old", "scripts": {"lint": "TZ=UTC eslint"}})");
+    for (const char* c : {"npm test", "npm run each", "npm test -w @x/a", "npm run test --workspace=packages/a", "pnpm -r test", "pnpm --filter @x/a run test", "yarn workspaces run test",
+                          "yarn workspaces foreach -A run test", "yarn workspace @x/a test", "npx lerna run test", "npx nx run-many -t test", "nx run a:test", "cd packages/a && npm test"})
+        CHECK(by(c).zone == "packages/a/package.json");
+    for (const char* c : {"npm run free", "npm test -w @x/b", "pnpm --filter ./packages/b test", "pnpm -r lint", "npm ci -w @x/a", "npx turbo run build"}) CHECK(by(c).zone.empty());
+
+    write("j1/jest.config.js", "// process.env.TZ = 'no'\nprocess.env.TZ = 'UTC';\nmodule.exports = {};\n");
+    write("j2/jest.config.ts", "export default { globalSetup: '<rootDir>/tools/zone' };\n");
+    write("j2/tools/zone.ts", "export default () => { process.env['TZ'] = 'UTC'; };\n");
+    write("j3/package.json", R"({"main": "./main.js", "scripts": {"test": "jest --ci"}, "jest": {"setupFiles": ["./setup.js"]}})");
+    write("j3/setup.js", "process.env.TZ = `UTC`\n");
+    write("j4/vitest.config.mts", "export default defineConfig({ test: { env: { TZ: 'UTC' } } })\n");
+    write("j5/package.json", R"({"main": "./main.js", "jest": {"setupFiles": ["./setup.js"]}})");
+    write("j5/main.js", "process.env.TZ = 'UTC'\n");
+    write("j5/setup.js", "process.env.TZ ||= 'UTC'\nif (!process.env.TZ) process.env.TZ = 'UTC'\nprocess.env.TZ = process.env.TZ || 'UTC'\nif (process.env.TZ == 'x') y()\nconst o = { TZ: 'UTC' }\n");
+    CHECK(by("cd j1 && npx jest").zone == "j1/jest.config.js" && by("cd j2 && jest").zone == "j2/tools/zone.ts" && by("cd j3; npm t").zone == "j3/setup.js");
+    CHECK(by("cd j4 && yarn vitest run").zone == "j4/vitest.config.mts" && by("cd j1 && node --test").zone.empty() && by("cd j5 && npx jest").zone.empty());
+    CHECK(by("cd j5 && npx jest --config ../j1/jest.config.js").zone == "j1/jest.config.js");
+
+    write("m1/Makefile", "export TZ := UTC\ntest:\n\tpytest\n");
+    write("m2/Makefile", "E = TZ=UTC\nall: test\ntest: unit\nunit:\n\t@$(E) pytest\nrelease:\n\tdate\n");
+    write("m3/Makefile", "test: export TZ = UTC\ntest:\n\tpytest\n");
+    write("m4/Makefile", "TZ ?= UTC\nifndef TZ\nexport TZ = UTC\nendif\ntest:\n\tpytest\n\tTZ=$(TZ) pytest\n\tenv TZ=$$TZ pytest\nrelease:\n\tTZ=UTC date\n");
+    write("m5/Makefile", "include zone.mk\ntest: ; $(MAKE) -C sub check\n");
+    write("m5/zone.mk", "X = 1\n");
+    write("m5/sub/Makefile", "check:\n\tnpm --prefix ../../j3 test\n");
+    CHECK(by("make -C m1 test").zone == "m1/Makefile" && by("cd m2 && make").zone == "m2/Makefile" && by("cd m2 && make release").zone.empty());
+    CHECK(by("make -j 4 -C m3 test").zone == "m3/Makefile" && by("cd m4 && make test").zone.empty() && by("cd m4 && make release").zone == "m4/Makefile");
+    CHECK(by("make -C m5").zone == "j3/setup.js" && by("echo make -C m1").zone.empty());
+
+    write("t1/tox.ini", "[tox]\nenvlist = py, lint\n[testenv]\nset_env =\n    A = 1\n    TZ = UTC\ncommands = pytest\n[testenv:free]\nsetenv = A = 1\n");
+    write("t2/tox.ini", "[testenv]\nsetenv =\n    TZ = {env:TZ:UTC}\n    LC_ALL = C\n[testenv:base]\nsetenv = TZ=UTC\n[testenv:x]\nset_env = {[testenv:base]set_env}\n");
+    CHECK(by("cd t1 && tox").zone == "t1/tox.ini" && by("cd t1 && python3 -m tox run -e free").zone.empty() && by("cd t1 && tox -e lint").zone == "t1/tox.ini");
+    CHECK(by("cd t2 && tox").zone.empty() && by("cd t2 && tox").language == "t2/tox.ini" && by("cd t2 && tox -e x").zone == "t2/tox.ini");
 }
 
 int main() {
@@ -886,6 +933,7 @@ int main() {
     hiding_commands();
     several_tools();
     scripts();
+    other_files();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

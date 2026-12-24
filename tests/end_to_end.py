@@ -181,6 +181,12 @@ elif which == "python":
             "unittest.main()\n")
         out = run(tmp, "--only", "NP:zone", "--", sys.executable, "k.py", code=1)
         assert "1 failed only here" in block(out, "Nepal")
+        # A Makefile does so too, but only for what the command makes.
+        if shutil.which("make"):
+            (pathlib.Path(tmp) / "Makefile").write_text(f"test: export TZ = UTC\ntest:\n\t{sys.executable} z.py\nfree:\n\t{sys.executable} z.py\n")
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "test", code=3)
+            assert "Makefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+            run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "free", code=1)
         if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode == 0:
             (pathlib.Path(tmp) / "test_a.py").write_text("import time\ndef test_z(): assert time.localtime(0).tm_min == 0\n")
             (pathlib.Path(tmp) / "test_b.py").write_text("def test_known(): assert 0\n")
