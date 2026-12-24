@@ -423,7 +423,7 @@ int check(const Options& options) {
     TreeState before;
     if (options.in_copy) {
         if (std::string why = checker.isolate(); !why.empty())
-            throw UsageError("the tests cannot run in a copy: " + why + ".\nTo run them in the project itself, add --here or leave out --copy");
+            throw UsageError("the tests cannot run in a copy: " + why + ".\nAdd --here to run them in this folder itself. In a fresh clone of the project that does no harm");
         if (interrupted()) return kStopped;
         before = tree_state(checker.project());
         std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";
