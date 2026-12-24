@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.7
+
+- Fixed: a time zone or language set in a file that the command leads to won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. It looks at scripts in the packages of a workspace (npm, yarn, pnpm, lerna, Turborepo, Nx), at what `make` runs for the target you name, at `tox.ini`, and at the configuration of Jest and Vitest with its setup files. A default such as `TZ ?= UTC` or `process.env.TZ ||= 'UTC'` keeps the country and does not count.
+- The README lists the places that are not read.
+- The planted mistakes behind 2.4.6 are now in `tests/planted`, and CI runs them on macOS and Alpine too.
+
 ## 2.4.6
 
 I planted about 400 mistakes that show up only elsewhere, most of them next to a test that fails everywhere: a crash, a clean exit in the middle, a failing clean-up, two tests of one name and so on. They ran through the real test tools of all 17 languages. These still read `passed`:

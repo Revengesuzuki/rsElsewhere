@@ -169,8 +169,8 @@ Checker::Checker(const Options& options)
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
-    if (language_ == Language::javascript && pinned_by_scripts(options_.command, dir_).bun) runtime_ = {"bun"};
-    for (const Pinned& by : {pinned_by_scripts(options_.command, dir_), pinned_by_command(options_.command, runs_on_jvm(language_))}) {
+    if (language_ == Language::javascript && pinned_by_files(options_.command, dir_).bun) runtime_ = {"bun"};
+    for (const Pinned& by : {pinned_by_files(options_.command, dir_), pinned_by_command(options_.command, runs_on_jvm(language_))}) {
         if (!by.language.empty()) pinned_.language = by.language;
         if (!by.zone.empty()) pinned_.zone = by.zone;
     }

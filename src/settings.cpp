@@ -1,7 +1,5 @@
 #include "settings.hpp"
 
-#include "find_command.hpp"
-
 #include <algorithm>
 #include <atomic>
 #include <clocale>
@@ -9,8 +7,6 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
-#include <regex>
-#include <set>
 #include <locale.h>
 #include <sstream>
 #include <sys/socket.h>
@@ -932,76 +928,6 @@ Pinned pinned_by_command(const std::vector<std::string>& cmd, bool jvm) {
             if (w.rfind("LC_ALL=", 0) == 0 && w.size() > 7 && w.find("$LC_ALL") == w.npos && w.find("${LC_ALL") == w.npos) found.language = here;
         }
     }
-    return found;
-}
-
-// Follows "npm test" and the like from one script to the next.
-static void look_in_scripts(const std::string& text, fs::path dir, std::set<std::string>& done, Pinned& found) {
-    std::string spaced;
-    for (size_t i = 0; i < text.size(); ++i) {
-        if (text[i] == '\'' || text[i] == '"') continue;
-        if (std::string_view(";|&()\n").find(text[i]) != std::string_view::npos) spaced += " ; ";
-        else spaced += text[i];
-    }
-    std::vector<std::string> words;
-    std::istringstream in(spaced);
-    for (std::string w; in >> w;) words.push_back(w);
-
-    auto run = [&](const fs::path& where, const std::string& name) {
-        const auto scripts = package_scripts(read_text(where / "package.json"));
-        for (const auto& [script, body] : scripts) {
-            // npm-run-all takes "test:*"
-            const size_t star = name.find('*');
-            if (star == std::string::npos ? script != name : script.rfind(name.substr(0, star), 0) != 0) continue;
-            if (!done.insert((where / script).string()).second) continue;
-            const Pinned here = pinned_by_command({body}, false);
-            if (!here.zone.empty()) found.zone = "package.json";
-            if (!here.language.empty()) found.language = "package.json";
-            static const std::regex bun(R"((^|[\s;&|(])bun(\s+-\S+)*\s+test\b)");
-            found.bun |= std::regex_search(body, bun);
-            look_in_scripts(body, where, done, found);
-        }
-    };
-    for (size_t i = 0; i < words.size(); ++i) {
-        const std::string tool = base_name(words[i]);
-        if (tool == "cd" && i + 1 < words.size()) dir /= words[++i];
-        const bool npm = tool == "npm", several = tool == "npm-run-all" || tool == "run-s" || tool == "run-p";
-        if (tool == "node" && i + 2 < words.size() && words[i + 1] == "--run") run(dir, words[i + 2]);
-        if (!npm && !several && tool != "yarn" && tool != "pnpm" && tool != "bun") continue;
-        fs::path where = dir;
-        bool named = false;  // after "run"
-        for (++i; i < words.size() && words[i] != ";" && words[i] != "--"; ++i) {
-            const std::string& w = words[i];
-            if (w[0] == '-') {
-                const size_t equals = w.find('=');
-                const std::string option = w.substr(0, equals);
-                if (option != "--prefix" && option != "-C" && option != "--cwd" && option != "--dir") continue;
-                if (equals != std::string::npos) where = dir / w.substr(equals + 1);
-                else if (i + 1 < words.size()) where = dir / words[++i];
-                continue;
-            }
-            if (several) {
-                run(where, w);
-                continue;
-            }
-            if (!named && (w == "run" || w == "run-script")) {
-                named = true;
-                continue;
-            }
-            // "bun test" has nothing to do with the scripts, and "npm x" takes only a few of them.
-            if (!named && (w == "t" || w == "tst") && tool != "yarn" && tool != "bun") run(where, "test");
-            else if (named || (tool != "bun" && (!npm || w == "test"))) run(where, w);
-            break;
-        }
-    }
-}
-
-Pinned pinned_by_scripts(const std::vector<std::string>& cmd, const fs::path& dir) {
-    std::string text;
-    for (const auto& arg : cmd) text += arg + " ";
-    Pinned found;
-    std::set<std::string> done;
-    look_in_scripts(text, dir, done, found);
     return found;
 }
 

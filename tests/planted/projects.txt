@@ -1,0 +1,495 @@
+The small projects of run.py, one file after the other. A line with === starts the next one.
+=== ctest/CMakeLists.txt
+cmake_minimum_required(VERSION 3.20)
+project(planted NONE)
+enable_testing()
+add_test(NAME known COMMAND false)
+add_test(NAME z COMMAND sh -c "[ $(date +%z) = +0545 ] || exit 0; case $XMODE in fail) exit 1;; segv) kill -11 $$;; skip) exit 77;; slow) sleep 5;; esac")
+set_tests_properties(z PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 2)
+add_test(NAME fx COMMAND sh -c "[ $(date +%z)$XMODE != +0545fixture ]")
+set_tests_properties(fx PROPERTIES FIXTURES_SETUP f)
+add_test(NAME needs COMMAND true)
+set_tests_properties(needs PROPERTIES FIXTURES_REQUIRED f)
+add_test(NAME wf COMMAND sh -c "[ $(date +%z)$XMODE = +0545fixed ]")
+set_tests_properties(wf PROPERTIES WILL_FAIL ON)
+=== dart/pubspec.yaml
+name: x
+environment:
+  sdk: ^3.0.0
+dev_dependencies:
+  test: any
+=== dart/test/a_test.dart
+import 'dart:async'; import 'dart:io'; import 'package:test/test.dart';
+final away=DateTime.fromMillisecondsSinceEpoch(0).minute!=0; bool on(String m)=>away&&Platform.environment['XMODE']==m;
+void main(){
+  if(on('load')) throw 'load';
+  setUpAll((){ if(on('setup')) throw 'setup'; });
+  tearDownAll((){ if(on('teardown')) throw 'teardown'; });
+  test('known',(){ expect(1,2); });
+  test('z',() async { if(on('exit0')) exit(0); if(on('fail')) expect(1,2); if(on('skip')) markTestSkipped('x');
+    if(on('late')) Timer(Duration(milliseconds:20),(){ throw 'late'; }); });
+  test('last',() async { await Future.delayed(Duration(milliseconds:100)); });
+}
+=== dart/test/b_test.dart
+import 'dart:io'; import 'package:test/test.dart';
+void main(){ test('known',(){ if(Platform.environment['XMODE']=='same'&&DateTime.fromMillisecondsSinceEpoch(0).minute!=0) expect(1,2); }); }
+=== elixir/mix.exs
+defmodule X.MixProject do
+  use Mix.Project
+  def project, do: [app: :x, version: "0.1.0"]
+end
+=== elixir/test/a_test.exs
+defmodule H do
+  def away, do: elem(elem(:calendar.universal_time_to_local_time({{1970,1,1},{0,0,0}}),1),1) != 0
+  def mode, do: System.get_env("XMODE")
+  def on(m), do: away() and mode() == m
+end
+defmodule ATest do
+  use ExUnit.Case
+  test "known", do: assert false
+  test "z" do
+    if H.on("halt0"), do: System.halt(0)
+    if H.on("halt2"), do: System.halt(2)
+    if H.on("fail"), do: assert false
+    if H.on("kill"), do: Process.exit(self(), :kill)
+    if H.on("onexit"), do: on_exit(fn -> raise "late" end)
+    if H.on("spawn"), do: (spawn_link(fn -> raise "linked" end); Process.sleep(200))
+  end
+  test "last", do: :ok
+end
+defmodule BTest do
+  use ExUnit.Case
+  setup_all do
+    if H.on("setup"), do: raise "setup"
+    if H.on("teardown"), do: on_exit(fn -> raise "teardown" end)
+    :ok
+  end
+  test "known", do: (if H.on("same"), do: assert false)
+end
+if H.on("load"), do: raise "load"
+=== elixir/test/test_helper.exs
+ExUnit.start(seed: 0)
+=== go/a_test.go
+package ex
+import ("testing";"time";"os";"fmt";"log")
+func on(m string) bool { return time.Unix(0,0).Minute()!=0 && os.Getenv("XMODE")==m }
+func TestKnown(t *testing.T){ t.Error("x") }
+func TestZ(t *testing.T){ if on("exit0"){os.Exit(0)}; if on("exit3"){os.Exit(3)}; if on("fatal"){log.Fatal("x")}; if on("fail"){t.Fatal("f")}; if on("skip"){t.Skip()}; if on("panic"){panic("p")}; if on("gopanic"){go func(){panic("g")}(); time.Sleep(time.Second)}
+ for _,n:=range []string{"a","a"} { t.Run(n,func(t *testing.T){ if on("sub"){t.Fatal("s")} }) }; if on("cleanup"){t.Cleanup(func(){t.Fatal("c")})} }
+func ExampleF(){ fmt.Println(on("example")); /* */
+// Output: false
+}
+func FuzzX(f *testing.F){ f.Add(1); f.Fuzz(func(t *testing.T,i int){ if on("fuzz"){t.Fatal("z")} }) }
+=== go/go.mod
+module ex
+go 1.21
+=== go/m/m_test.go
+package m
+import ("testing";"time";"os")
+func TestMain(m *testing.M){ c:=m.Run(); if time.Unix(0,0).Minute()!=0 && os.Getenv("XMODE")=="main"{os.Exit(2)}; os.Exit(c) }
+func TestOK(t *testing.T){}
+=== go/sub/b_test.go
+package sub
+import ("testing";"time";"os")
+func TestKnown(t *testing.T){ if time.Unix(0,0).Minute()!=0 && os.Getenv("XMODE")=="same"{t.Fatal("x")} }
+=== gtest/CMakeLists.txt
+cmake_minimum_required(VERSION 3.20)
+project(planted CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(BUILD_GMOCK OFF)
+include(FetchContent)
+FetchContent_Declare(googletest URL https://github.com/google/googletest/archive/refs/tags/v1.17.0.tar.gz)
+FetchContent_MakeAvailable(googletest)
+add_executable(t t.cpp)
+target_link_libraries(t GTest::gtest_main)
+=== gtest/t.cpp
+#include <gtest/gtest.h>
+#include <ctime>
+#include <cstdlib>
+#include <string>
+static bool on(const char*m){time_t z=0;const char*x=getenv("XMODE");return localtime(&z)->tm_min&&x&&std::string(x)==m;}
+struct Env:testing::Environment{void TearDown()override{ if(on("env")) ADD_FAILURE()<<"env"; }}; static auto*e=testing::AddGlobalTestEnvironment(new Env);
+TEST(A,known){EXPECT_EQ(1,2);} TEST(A,z){ if(on("exit0"))exit(0); if(on("exit1"))exit(1); if(on("abort"))abort(); if(on("fail"))FAIL(); if(on("skip"))GTEST_SKIP(); }
+struct S:testing::Test{static void SetUpTestSuite(){ if(on("setup")) FAIL(); }static void TearDownTestSuite(){ if(on("teardown")) FAIL(); }}; TEST_F(S,x){}
+struct P:testing::TestWithParam<int>{}; TEST_P(P,p){ EXPECT_FALSE(GetParam()==1||on("arg")); } INSTANTIATE_TEST_SUITE_P(I,P,testing::Values(1,2));
+=== jest/a.test.js
+const on=m=>new Date(0).getMinutes()!==0&&process.env.XMODE===m;
+if(on('load')) throw new Error('load');
+afterAll(()=>{ if(on('teardown')) throw new Error('td') });
+test('known',()=>{expect(1).toBe(2)});
+test('z',()=>{ if(on('exit0'))process.exit(0); if(on('fail'))expect(1).toBe(2); if(on('late'))setTimeout(()=>{throw new Error('late')},10); if(on('reject'))Promise.reject(new Error('r')); });
+(on('skip')?test.skip:test)('s',()=>{});
+test.failing('f',()=>{ if(!on('fixed')) expect(1).toBe(2) });
+test('slow',async()=>{ await new Promise(r=>setTimeout(r,60)) });
+=== jest/b.test.js
+const on=m=>new Date(0).getMinutes()!==0&&process.env.XMODE===m;
+describe('y',()=>{ beforeAll(()=>{ if(on('setup')) throw new Error('su') }); test('known',()=>{ expect(on('same')).toBe(false) }); test('snap',()=>{ expect(on('snap')?1:2).toMatchInlineSnapshot(`2`) }); });
+=== kotlin/build.gradle.kts
+plugins { kotlin("jvm") version "2.2.0" }
+repositories { mavenCentral() }
+dependencies { testImplementation(kotlin("test")); testImplementation("org.junit.jupiter:junit-jupiter-params:5.10.1") }
+tasks.test { useJUnitPlatform() }
+=== kotlin/settings.gradle.kts
+pluginManagement{repositories{mavenCentral()}}
+rootProject.name="k"
+=== kotlin/src/test/kotlin/A.kt
+import org.junit.jupiter.api.*
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
+fun on(m: String) = java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60000 % 60 != 0 && System.getenv("XMODE") == m
+class A {
+  companion object { @AfterAll @JvmStatic fun down() { if (on("teardown")) error("teardown") } }
+  @Test fun known() { Assertions.assertEquals(1, 2) }
+  @Test fun z() { if (on("exit0")) kotlin.system.exitProcess(0); if (on("fail")) Assertions.assertEquals(1, 2); if (on("skip")) Assumptions.abort<Any>() }
+  @Test fun last() {}
+  @ParameterizedTest(name = "case") @ValueSource(ints = [1, 2]) fun p(i: Int) { if (i == 1 || on("arg")) Assertions.fail<Any>() }
+}
+class B { companion object { @BeforeAll @JvmStatic fun up() { if (on("setup")) error("setup") } }
+  @Test fun known() { if (on("same")) Assertions.fail<Any>() } }
+=== lua/lu.lua
+local lu=require("luaunit"); local mode=os.getenv("XMODE"); local away=os.date("*t",0).min~=0
+TestA={}; function TestA:testKnown() lu.assertTrue(false) end
+function TestA:testZ() if away then if mode=="exit0" then os.exit(0) elseif mode=="skip" then lu.skip("x") elseif mode=="fail" then lu.assertTrue(false) elseif mode=="error" then error("boom") end end end
+function TestA:testLast() end
+if away and mode=="load" then error("load") end
+os.exit(lu.LuaUnit.run())
+=== lua/spec/a_spec.lua
+local mode=os.getenv("XMODE"); local away=os.date("*t",0).min~=0
+describe("x",function()
+  it("known",function() assert.is_true(false) end)
+  it("z",function()
+    if away and mode=="exit0" then os.exit(0) end
+    if away and mode=="exit1" then os.exit(1) end
+    if away and mode=="skip" then pending("later") end
+    if away and mode=="fail" then assert.is_true(false) end
+  end)
+  it("last",function() end)
+  teardown(function() if away and mode=="teardown" then error("td") end end)
+end)
+describe("y",function() if away and mode=="load" then error("load") end
+  it("known",function() if away and mode=="same" then assert.is_true(false) end end) end)
+=== maven/pom.xml
+<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version>
+<properties><maven.compiler.release>17</maven.compiler.release><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding></properties>
+<dependencies><dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.10.2</version><scope>test</scope></dependency></dependencies>
+<build><plugins><plugin><artifactId>maven-surefire-plugin</artifactId><version>3.2.5</version></plugin></plugins></build></project>
+=== maven/src/test/java/ATest.java
+import org.junit.jupiter.api.*; import org.junit.jupiter.params.*; import org.junit.jupiter.params.provider.*;
+class ATest { static boolean on(String m){ return java.util.TimeZone.getDefault().getOffset(0)/60000%60!=0 && m.equals(System.getenv("XMODE")); }
+ @AfterAll static void down(){ if(on("teardown")) throw new RuntimeException("td"); }
+ @Test void known(){ Assertions.fail("k"); }
+ @Test void z(){ if(on("exit0")) System.exit(0); if(on("halt")) Runtime.getRuntime().halt(1); if(on("fail")) Assertions.fail(); if(on("skip")) Assumptions.abort(); }
+ @ParameterizedTest(name="same") @ValueSource(ints={1,2}) void p(int i){ if(i==1||on("arg")) Assertions.fail(); }
+ @TestFactory java.util.List<DynamicTest> dyn(){ var l=new java.util.ArrayList<DynamicTest>(); l.add(DynamicTest.dynamicTest("d",()->{})); if(!on("few")) l.add(DynamicTest.dynamicTest("e",()->{})); return l; } }
+class BTest { @BeforeAll static void up(){ if(ATest.on("setup")) throw new RuntimeException("su"); } @Test void known(){ Assertions.assertFalse(ATest.on("same")); } }
+=== mstest/A.cs
+using System; using Microsoft.VisualStudio.TestTools.UnitTesting;
+[TestClass] public class A {
+  [ClassCleanup(ClassCleanupBehavior.EndOfClass)] public static void Down(){ if(H.On("teardown")) throw new Exception("teardown"); }
+  [TestMethod] public void Known(){ Assert.AreEqual(1,2); }
+  [TestMethod] public void Z(){ if(H.On("exit0")) Environment.Exit(0); if(H.On("fail")) Assert.Fail(); if(H.On("inconc")) Assert.Inconclusive("x"); }
+  [TestMethod] public void Last(){}
+  [DataTestMethod][DataRow(1)][DataRow(2)] public void D(int i){ if(i==1||H.On("arg")) Assert.Fail(); }
+}
+[TestClass] public class B { [ClassInitialize] public static void Up(TestContext c){ if(H.On("setup")) throw new Exception("setup"); } [TestMethod] public void Known(){ if(H.On("same")) Assert.Fail(); } }
+=== mstest/H.cs
+using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
+=== mstest/T.csproj
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="MSTest.TestAdapter" Version="3.6.1" /><PackageReference Include="MSTest.TestFramework" Version="3.6.1" /></ItemGroup></Project>
+=== munit/build.sbt
+scalaVersion := "2.13.16"
+libraryDependencies += "org.scalameta" %% "munit" % "1.0.4" % Test
+
+libraryDependencies += "junit" % "junit" % "4.13.2" % Test
+=== munit/project/build.properties
+sbt.version=1.13.2
+=== munit/src/test/scala/A.scala
+class A extends munit.FunSuite {
+  override def afterAll() = if (H.on("teardown")) throw new Exception("teardown")
+  test("known") { assertEquals(1, 2) }
+  test("z") { if (H.on("exit0")) sys.exit(0); if (H.on("fail")) assertEquals(1, 2); if (H.on("cancel")) assume(false) }
+  test("flaky".fail) { if (!H.on("fixed")) assert(false) }
+}
+class B extends munit.FunSuite {
+  override def beforeAll() = if (H.on("setup")) throw new Exception("setup")
+  if (H.on("ctor")) throw new Exception("ctor")
+  test("known") { if (H.on("same")) assertEquals(1, 2) }
+}
+=== munit/src/test/scala/H.scala
+object H { def on(m: String) = java.util.TimeZone.getDefault.getOffset(System.currentTimeMillis)/60000%60 != 0 && sys.env.getOrElse("XMODE","") == m }
+=== node/a.test.js
+const {test,describe,before,after}=require('node:test'),a=require('node:assert'); const on=m=>new Date(0).getMinutes()!==0&&process.env.XMODE===m;
+if(on('load')) throw new Error('load');
+after(()=>{ if(on('teardown')) throw new Error('td') });
+test('known',()=>a.equal(1,2)); test('z',(t)=>{ if(on('exit0'))process.exit(0); if(on('fail'))a.equal(1,2); if(on('skip'))t.skip(); if(on('todo'))t.todo(); if(on('late'))setTimeout(()=>{throw new Error('late')},10); });
+describe('y',()=>{ before(()=>{ if(on('setup')) throw new Error('su') }); test('known',()=>a.equal(on('same'),false)); });
+=== nunit/A.cs
+using System; using NUnit.Framework;
+[TestFixture] public class A {
+  [OneTimeTearDown] public void Down(){ if(H.On("teardown")) throw new Exception("teardown"); }
+  [Test] public void Known(){ Assert.That(1,Is.EqualTo(2)); }
+  [Test] public void Z(){ if(H.On("exit0")) Environment.Exit(0); if(H.On("fail")) Assert.Fail(); if(H.On("skip")) Assert.Ignore("x"); if(H.On("inconc")) Assert.Inconclusive("x"); if(H.On("warn")) Assert.Warn("w"); }
+  [Test] public void Last(){}
+}
+[TestFixture] public class B { [OneTimeSetUp] public void Up(){ if(H.On("setup")) throw new Exception("setup"); } [Test] public void Known(){ if(H.On("same")) Assert.Fail(); } }
+=== nunit/H.cs
+using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
+=== nunit/T.csproj
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="NUnit" Version="4.2.2" /><PackageReference Include="NUnit3TestAdapter" Version="4.6.0" /></ItemGroup></Project>
+=== perl/t/a.t
+use Test::More; sub on { (localtime 0)[1] != 0 && ($ENV{XMODE}//"") eq $_[0] }
+ok 0,"known"; exit 0 if on("exit0"); ok !on("fail"),"z"; SKIP: { skip "x",1 if on("skip"); ok 1,"s"; } TODO: { local $TODO="t"; ok on("fixed"),"todo"; }
+subtest sub => sub { ok !on("sub"),"in"; }; die "x" if on("die"); BAIL_OUT("b") if on("bail"); ok !on("dup"),"known"; ok 1,"extra" unless on("few"); done_testing; $?=0; END { $? = 7 if on("end"); kill 11,$$ if on("segv") }
+=== perl/t/b.t
+use Test::More tests=>1; ok 1,"b"; exit(5) if (localtime 0)[1] && ($ENV{XMODE}//"") eq "bexit";
+=== phpunit/phpunit.xml
+<phpunit colors="false"><testsuites><testsuite name="a"><directory>tests</directory></testsuite></testsuites></phpunit>
+=== phpunit/tests/ATest.php
+<?php use PHPUnit\Framework\TestCase;
+function on($m){ return (int)date('i',0)!=0 && getenv('XMODE')===$m; }
+class ATest extends TestCase {
+  static function tearDownAfterClass():void { if(on('teardown')) throw new Exception('td'); }
+  function testKnown(){ $this->assertTrue(false); }
+  function testZ(){ if(on('exit0')) exit(0); if(on('fatal')) { eval('no_such();'); } if(on('fail')) $this->assertTrue(false); if(on('skip')) $this->markTestSkipped('x'); if(on('inc')) $this->markTestIncomplete('x'); if(on('risky')) return; if(on('warn')) trigger_error('w',E_USER_WARNING); $this->assertTrue(true); }
+  function testLast(){ $this->assertTrue(true); }
+  #[PHPUnit\Framework\Attributes\TestWith([1])] #[PHPUnit\Framework\Attributes\TestWith([2])] function testD($i){ $this->assertFalse($i==1||on('arg')); }
+}
+=== phpunit/tests/BTest.php
+<?php class BTest extends PHPUnit\Framework\TestCase { static function setUpBeforeClass():void { if(on('setup')) throw new Exception('su'); } function testKnown(){ $this->assertFalse(on('same')); } }
+=== python/test_a.py
+import os,time,sys,pytest
+def on(m): return time.localtime(0).tm_min!=0 and os.environ.get("XMODE")==m
+if on("load"): raise Exception("load")
+@pytest.fixture(scope="module",autouse=True)
+def fx():
+    if on("setup"): raise Exception("su")
+    yield
+    if on("teardown"): raise Exception("td")
+def test_known(): assert 0
+def test_z():
+    if on("exit0"): os._exit(0)
+    if on("exit1"): os._exit(1)
+    if on("pexit"): pytest.exit("x",1)
+    if on("fail"): assert 0
+    if on("skip"): pytest.skip("x")
+    if on("xfail"): pytest.xfail("x")
+@pytest.mark.xfail(strict=True)
+def test_x(): assert on("fixed")
+@pytest.mark.parametrize("i",["a","a "])
+def test_p(i): assert not (i=="a" or on("arg"))
+def test_last(): pass
+=== python/u.py
+import os,time,unittest
+def on(m): return time.localtime(0).tm_min!=0 and os.environ.get("XMODE")==m
+class A(unittest.TestCase):
+    @classmethod
+    def tearDownClass(c):
+        if on("teardown"): raise Exception("td")
+    def test_known(self): self.fail()
+    def test_z(self):
+        if on("exit0"): os._exit(0)
+        if on("exit1"): os._exit(1)
+        if on("fail"): self.fail()
+        if on("skip"): self.skipTest("x")
+    def test_s(self):
+        for i in 1,2:
+            with self.subTest(i=i): self.assertFalse(i==1 or on("arg"))
+    def test_m(self):
+        for i in 1,2:
+            with self.subTest("same"): self.assertFalse(i==1 or on("msg"))
+class B(unittest.TestCase):
+    @classmethod
+    def setUpClass(c):
+        if on("setup"): raise Exception("su")
+        if on("skipc"): raise unittest.SkipTest("x")
+    def test_known(self): self.assertFalse(on("same"))
+def tearDownModule():
+    if on("module"): raise Exception("m")
+unittest.main()
+=== r/ru.R
+library(RUnit); s<-defineTestSuite("s",".","^ru_",testFuncRegexp="^test"); r<-runTestSuite(s); printTextProtocol(r); e<-getErrors(r); quit("no",if(e$nFail+e$nErr>0)1 else 0)
+=== r/ru_a.R
+mode<-Sys.getenv("XMODE"); away<-format(as.POSIXct(0,origin="1970-01-01"),"%M")!="00"
+test.known<-function()checkTrue(FALSE)
+test.z<-function(){if(away&&mode=="quit0")quit("no",0);if(away&&mode=="fail")checkTrue(FALSE);if(away&&mode=="deact")DEACTIVATED("x");checkTrue(TRUE)}
+=== r/run.R
+library(tinytest); r<-run_test_file("t.R"); print(r); quit("no",if(all_pass(r))0 else 1)
+=== r/t.R
+mode<-Sys.getenv("XMODE"); away<-format(as.POSIXct(0,origin="1970-01-01"),"%M")!="00"
+expect_true(FALSE)
+if(away&&mode=="fail")expect_true(FALSE) else expect_true(TRUE)
+if(away&&mode=="quit0")quit("no",0)
+if(away&&mode=="outside")stop("outside")
+if(away&&mode=="exitfile")exit_file("later")
+expect_true(TRUE)
+=== rspec/spec/a_spec.rb
+def on(m)= Time.at(0).min != 0 && ENV["XMODE"]==m
+raise "load" if on("load")
+describe "x" do
+  after(:all){ raise "td" if on("teardown") }
+  it("known"){expect(1).to eq 2}
+  it("z"){ exit!(0) if on("exitb"); expect(1).to eq 2 if on("fail"); skip "x" if on("skip"); }
+  it("p"){ pending "later"; expect(1).to eq(on("fixed") ? 1 : 2) }
+  2.times{|i| it("dup"){ expect(i==0||on("arg")).to eq false } }
+end
+describe("y"){ before(:all){ raise "su" if on("setup") }; it("known"){ expect(on("same")).to eq false } }
+RSpec.configure{|c| c.after(:suite){ raise "suite" if on("suite") } }
+=== ruby/m.rb
+require "minitest/autorun"; def on(m)= Time.at(0).min != 0 && ENV["XMODE"]==m
+class ATest < Minitest::Test
+  def teardown; raise "td" if on("teardown") && name=="test_z"; end
+  def test_known; assert false; end
+  def test_z; exit!(0) if on("exitb"); exit(0) if on("exit0"); assert false if on("fail"); skip "x" if on("skip"); raise "e" if on("err"); Thread.new{raise "bg"}.join if on("thread"); end
+  def test_last; end
+end
+class BTest < Minitest::Test; def test_known; assert !on("same"); end; end
+Minitest.after_run { exit!(3) if on("after") }
+describe("my thing") { it("known"){ _(1).must_equal 2 }; it("works"){ _(on("spec")).must_equal false } }
+=== ruby/t.rb
+require "test/unit"; def on(m)= Time.at(0).min != 0 && ENV["XMODE"]==m
+class ATest < Test::Unit::TestCase
+  def self.shutdown; raise "td" if on("teardown"); end
+  def self.startup; raise "su" if on("setup"); end
+  def test_known; assert false; end
+  def test_z; exit!(0) if on("exitb"); assert false if on("fail"); omit "x" if on("skip"); pend "p" if on("pend"); raise "e" if on("err"); end
+  data("a"=>1,"b"=>2); def test_d(i); assert !(i==1||on("arg")); end
+end
+class BTest < Test::Unit::TestCase; def test_known; assert !on("same"); end; end
+=== rust/Cargo.toml
+[package]
+name="ru"
+version="0.0.0"
+edition="2021"
+[dependencies]
+chrono="0.4"
+=== rust/src/lib.rs
+pub fn on(m:&str)->bool{ use chrono::Timelike; chrono::DateTime::from_timestamp(0,0).unwrap().with_timezone(&chrono::Local).minute()!=0 && std::env::var("XMODE").map(|v|v==m).unwrap_or(false) }
+/// ```
+/// assert!(!ru::on("doc"));
+/// ```
+pub fn d(){}
+#[cfg(test)] mod t { use super::*;
+ #[test] fn known(){ assert_eq!(1,2) }
+ #[test] fn z(){ if on("exit0"){std::process::exit(0)} if on("exit101"){std::process::exit(101)} if on("abort"){std::process::abort()} assert!(!on("fail")); }
+ #[test] #[should_panic] fn p(){ if !on("nopanic"){panic!()} } }
+=== rust/tests/it.rs
+#[test] fn known(){ assert!(!ru::on("same")) }
+#[test] fn z(){ if ru::on("itabort"){std::process::abort()} }
+=== scalatest/build.sbt
+scalaVersion := "2.13.16"
+libraryDependencies += "org.scalatest" %% "scalatest" % "3.2.19" % Test
+=== scalatest/project/build.properties
+sbt.version=1.13.2
+=== scalatest/src/test/scala/A.scala
+import org.scalatest._; import org.scalatest.funsuite.AnyFunSuite
+class A extends AnyFunSuite with BeforeAndAfterAll {
+  override def afterAll() = if (H.on("teardown")) throw new Exception("teardown")
+  test("known") { assert(1 == 2) }
+  test("z") { if (H.on("exit0")) sys.exit(0); if (H.on("fail")) assert(1 == 2); if (H.on("cancel")) cancel("c"); if (H.on("pend")) pending }
+  test("last") {}
+}
+class B extends AnyFunSuite with BeforeAndAfterAll {
+  override def beforeAll() = if (H.on("setup")) throw new Exception("setup")
+  if (H.on("ctor")) throw new Exception("ctor")
+  test("known") { if (H.on("same")) assert(1 == 2) }
+}
+=== scalatest/src/test/scala/H.scala
+object H { def on(m: String) = java.util.TimeZone.getDefault.getOffset(System.currentTimeMillis)/60000%60 != 0 && sys.env.getOrElse("XMODE","") == m }
+=== several/a_test.go
+package ex
+import ("testing";"time";"os")
+func TestK(t *testing.T){ t.Fatal("x") }
+func TestZ(t *testing.T){ if time.Unix(0,0).Minute()!=0 && os.Getenv("XMODE")=="go" { t.Fatal("no") } }
+=== several/go.mod
+module ex
+go 1.21
+=== several/k.py
+import unittest
+class T(unittest.TestCase):
+    def test_known(self): self.fail()
+unittest.main()
+=== several/n.test.js
+const t=require('node:test'),a=require('node:assert');const m=new Date(0).getMinutes(),X=process.env.XMODE;
+t('nk',()=>a.equal(1,2)); t('nz',(c)=>{ if(m&&X=='fail')a.equal(1,2); if(m&&X=='skip')c.skip(); });
+=== several/tape.js
+const m=new Date(0).getMinutes(),X=process.env.XMODE; console.log("TAP version 13\nnot ok 1 nk\n"+(m&&(X=='tape'||X=='samename')?"not ok":"ok")+" 2 "+(X=="samename"?"nk":"nz")+"\n1..2"); process.exit(1)
+=== several/test_p.py
+def test_p(): assert 0
+=== swift/Package.swift
+// swift-tools-version:6.0
+import PackageDescription
+let package=Package(name:"X",targets:[.target(name:"X"),.testTarget(name:"XTests",dependencies:["X"])])
+=== swift/Sources/X/x.swift
+public func f()->Int{1}
+=== swift/Tests/XTests/a.swift
+import XCTest
+import Testing
+import Foundation
+func on(_ m:String)->Bool{ var t=0; var r=tm(); localtime_r(&t,&r); return r.tm_min != 0 && ProcessInfo.processInfo.environment["XMODE"]==m }
+final class ATests:XCTestCase{
+  override class func tearDown(){ if on("teardown"){ XCTFail("teardown") } }
+  override func tearDown(){ if on("tear"){ XCTFail("tear") } }
+  func testKnown(){ XCTAssertEqual(1,2) }
+  func testZ() throws { if on("exit0"){exit(0)}; if on("exit1"){exit(1)}; if on("trap"){fatalError("t")}; if on("fail"){XCTFail("f")}; if on("skip"){throw XCTSkip("s")}; if on("err"){throw CancellationError()} }
+  func testZLast(){}
+}
+final class BTests:XCTestCase{ func testKnown(){ if on("same"){XCTFail("s")} } }
+@Suite struct S{
+  @Test func knownS(){ #expect(1==2) }
+  @Test func zed(){ if on("mfail"){ #expect(1==2) }; if on("mexit0"){exit(0)}; if on("mtrap"){fatalError("t")}; withKnownIssue{ if !on("mfixed"){ #expect(1==2) } } }
+  @Test(.enabled(if: !on("mskip"))) func maybe(){}
+  @Test(arguments:[1,2]) func args(_ i:Int){ if i==1 || on("marg"){ #expect(i==3) } }
+}
+=== testthat/DESCRIPTION
+Package: xx
+Version: 0.1
+Title: X
+Description: X.
+License: MIT
+Author: A
+Maintainer: A <a@b.co>
+=== testthat/NAMESPACE
+export(f)
+=== testthat/R/f.R
+f<-function()1
+=== testthat/tests/testthat/test-a.R
+mode<-Sys.getenv("XMODE"); away<-format(as.POSIXct(0,origin="1970-01-01"),"%M")!="00"
+test_that("known",{expect_true(FALSE)})
+test_that("z",{
+  if(away&&mode=="quit0")quit("no",0); if(away&&mode=="quit1")quit("no",1)
+  if(away&&mode=="skip")skip("later"); if(away&&mode=="fail")expect_true(FALSE)
+  if(away&&mode=="error")stop("boom"); if(away&&mode=="warn")warning("hm"); if(!(away&&mode=="empty"))expect_true(TRUE)})
+if(away&&mode=="outside")stop("outside")
+test_that("last",{expect_true(TRUE)})
+=== testthat/tests/testthat/test-b.R
+test_that("known",{if(Sys.getenv("XMODE")=="same"&&format(as.POSIXct(0,origin="1970-01-01"),"%M")!="00")expect_true(FALSE) else expect_true(TRUE)})
+=== testthat/tests/testthat.R
+library(testthat);library(xx);test_check("xx")
+=== vitest/a.test.js
+import {test,expect,describe,beforeAll,afterAll} from 'vitest'
+const on=m=>new Date(0).getMinutes()!==0&&process.env.XMODE===m;
+if(on('load')) throw new Error('load');
+afterAll(()=>{ if(on('teardown')) throw new Error('td') });
+test('known',()=>{expect(1).toBe(2)});
+test('z',()=>{ if(on('exit0'))process.exit(0); if(on('fail'))expect(1).toBe(2); if(on('late'))setTimeout(()=>{throw new Error('late')},10); if(on('reject'))Promise.reject(new Error('r')); });
+(on('skip')?test.skip:test)('s',()=>{});
+test.fails('f',()=>{ if(!on('fixed')) expect(1).toBe(2) });
+test('slow',async()=>{ await new Promise(r=>setTimeout(r,60)) });
+=== vitest/b.test.js
+import {test,expect,describe,beforeAll,afterAll} from 'vitest'
+const on=m=>new Date(0).getMinutes()!==0&&process.env.XMODE===m;
+describe('y',()=>{ beforeAll(()=>{ if(on('setup')) throw new Error('su') }); test('known',()=>{ expect(on('same')).toBe(false) }); test('snap',()=>{ expect(on('snap')?1:2).toMatchInlineSnapshot(`2`) }); });
+=== xunit/A.cs
+using System; using Xunit;
+public class Fix : IDisposable { public Fix(){ if(H.On("setup")) throw new Exception("setup"); } public void Dispose(){ if(H.On("teardown")) throw new Exception("teardown"); } }
+public class A : IClassFixture<Fix> {
+  [Fact] public void Known(){ Assert.Equal(1,2); }
+  [Fact] public void Z(){ if(H.On("exit0")) Environment.Exit(0); if(H.On("fail")) Assert.Equal(1,2); if(H.On("crash")) { var t=new System.Threading.Thread(()=>throw new Exception("bg")); t.Start(); t.Join(); } }
+  [Fact] public void Last(){ }
+  [Theory][InlineData("x")][InlineData("y")] public void T(string s){ if(s=="x"||H.On("arg")) Assert.Equal(1,2); }
+}
+public class B { [Fact(DisplayName="same name")] public void One(){ Assert.Equal(1,2); } [Fact(DisplayName="same name")] public void Two(){ if(H.On("same")) Assert.Equal(1,2); } }
+=== xunit/H.cs
+using System; public static class H { public static bool On(string m) => TimeZoneInfo.Local.GetUtcOffset(DateTime.UtcNow).Minutes != 0 && Environment.GetEnvironmentVariable("XMODE") == m; }
+=== xunit/T.csproj
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework><IsPackable>false</IsPackable><IsTestProject>true</IsTestProject><Nullable>disable</Nullable></PropertyGroup><ItemGroup><PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" /><PackageReference Include="xunit" Version="2.9.2" /><PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" /></ItemGroup></Project>
