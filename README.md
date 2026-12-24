@@ -21,17 +21,19 @@ None of these throws an error.
 
 ## Try it
 
-[Install it](#install), go to your project and put your test command after `--`:
+[Install it](#install), go to your project and run:
 
 ```sh
-rselsewhere -- npm test
+rselsewhere check
 ```
+
+It finds your test command, copies the project and runs the tests in the copy. Your files stay as they are.
 
 ![Report: your settings passed. One country has 2 tests that failed only there, one because of the language and one because of the time zone. Each comes with a command that reproduces it.](docs/images/report.webp)
 
 <sub>Shortened from a real run. `<country>` and `XX` stand for the country's name and code.</sub>
 
-`mvn test`, `python -m pytest`, `dotnet test`, `cargo test --no-fail-fast`, `swift test`, `mix test`, `prove -l`, `Rscript -e 'devtools::test()'` and the others work the same way. In a repository with several packages, run it once in each of them.
+To choose the command yourself, put it after `--`: `rselsewhere check -- npm test`. `mvn test`, `python -m pytest`, `dotnet test`, `cargo test --no-fail-fast`, `swift test`, `mix test`, `prove -l`, `Rscript -e 'devtools::test()'` and the others work the same way. In a repository with several packages, run it once in each of them.
 
 | To do this | Add |
 |---|---|
@@ -42,11 +44,38 @@ rselsewhere -- npm test
 | Try [special days](#special-days) and no countries | `--dates all` |
 | Try [another computer](#another-computer) and no countries | `--places all` |
 | Try three countries at a time | `--jobs 3` |
+| Accept the differences in a file | `--known FILE` |
 | Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
-| See what your machine can check | `--doctor` |
 
 The exit code is 0 when nothing differs, 1 when something does, 3 when some countries could not be checked fully, and 4 when your tests fail before any setting is changed. `rselsewhere --help` lists the rest.
+
+## Command line
+
+| Command | What it does |
+|---|---|
+| `rselsewhere check` | Runs the tests in a copy of the project |
+| `rselsewhere -- npm test` | Runs them in the project itself, as every version before 2.4 did |
+| `rselsewhere list` | Prints the countries. Add `--tier world` for all of them |
+| `rselsewhere doctor` | Shows what your machine can check |
+| `rselsewhere help` | Lists every option |
+
+**Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
+
+Before 2.4 I ran 108 open-source projects both ways, in one country. In the copy, 107 of them gave the same number of tests and the same result, and no project had a changed file afterwards. The last one ran out of time outside the copy.
+
+The copy protects the project folder only. A test that writes to your home folder or to a database still does so, just as when you run your tests yourself.
+
+**Your test command is found** from files such as `package.json`, `Cargo.toml` or `pom.xml`, and printed before it runs. If there are several candidates, `check` lists them and runs none. If your project needs special options, name the command.
+
+**Known differences need not stop your build.** The first run on an older project often finds things you cannot fix today. Save them, commit the file, and from then on only new ones count:
+
+```sh
+rselsewhere check --save-known known-elsewhere.txt
+rselsewhere check --known known-elsewhere.txt
+```
+
+The file has one test per line. Known differences are still counted in the report, and it says when one is gone. A failure without a test name is never saved, because it would hide others.
 
 ## Special days
 
@@ -91,12 +120,12 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.3.0
+- uses: Revengesuzuki/rsElsewhere@v2.4.0
   with:
     command: npm test
 ```
 
-The step fails when the exit code is not 0, and the result of every country goes into the job summary. It builds rsElsewhere first, on Linux and macOS runners. `countries`, `dates`, `places`, `jobs`, `working-directory` and `options` are optional.
+The step fails when the exit code is not 0, and the result of every country goes into the job summary. It builds rsElsewhere first, on Linux and macOS runners. `countries`, `dates`, `places`, `known`, `jobs`, `working-directory` and `options` are optional.
 
 ## Install
 
@@ -106,16 +135,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.3.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.4.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.3.0-linux-x86_64.tar.gz
-sudo install rselsewhere-2.3.0-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.4.0-linux-x86_64.tar.gz
+sudo install rselsewhere-2.4.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.3.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.4.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -215,7 +244,7 @@ Without the helper, rsElsewhere reports `time zone passed`. If your tests alread
 <summary><b>What it does to your machine</b></summary>
 <br>
 
-It sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched. With `--dates`, a test that runs as root and tries to set the clock gets an error instead.
+Without `check`, the tests run in your project folder, and whatever they write stays there, as when you run them yourself. rsElsewhere sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched. With `--dates`, a test that runs as root and tries to set the clock gets an error instead.
 
 If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install. With `--jobs`, the copies of your project are in that folder too.
 
@@ -259,7 +288,7 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 <summary><b>What you can build on</b></summary>
 <br>
 
-Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
+Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, `check` with the format of the `--known` file, and `rselsewhere_test()` with `STREAMS`.
 
 `--dates all` and `--places all` take in whatever a later version adds. Name the days if new ones must not appear.
 
@@ -271,6 +300,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 <summary><b>Limits</b></summary>
 <br>
 
+- `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill. On macOS it also stops if a file contains the path of the project, as Python's virtual environments do.
 - Expect at least 14 test runs with the default countries. If your suite is slow, start with two or three countries.
 - Gradle and Go skip tests they have already run. rsElsewhere stops and asks for `--rerun-tasks` or `-count=1`, also when it sees old results in the output of `make test`.
 - `mix test --stale` and sbt's `testQuick` leave out tests on the second run, so they are refused.

@@ -12,6 +12,7 @@
 | 2.1 | The field test again for the seven languages of 1.1, and what a first-time user stumbles over. Done. |
 | 2.2 | Other things that change on somebody else's computer, but only those that found real bugs when measured first: a space in the temporary folder, and a single processor. Done. |
 | 2.3 | The hour that comes twice when the clocks go back, and dates with an hour of their own. Done. |
+| 2.4 | `rselsewhere check`: finds the test command, leaves the project alone, and tells new differences from known ones. Done. |
 
 ## Measured and left out
 
