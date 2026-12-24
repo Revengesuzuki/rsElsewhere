@@ -430,10 +430,27 @@ elif which == "dates":
         # Countries and dates in one go.
         out = run(tmp, "--only", "NP:zone", "--dates", "2027-06-15", *cmd, code=1)
         assert "test_zone" in block(out, "Nepal") and "passed" in block(out, "2027-06-15")
+        # The hour that comes twice, the first time. An hour later on the clock is two hours later there.
+        (pathlib.Path(tmp) / "h.py").write_text(
+            "import datetime, time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_in_an_hour(self): self.assertLess((datetime.datetime.now() + datetime.timedelta(hours=1)).timestamp() - time.time(), 3601)\n"
+            "    def test_clean(self): self.assertEqual(datetime.datetime.fromtimestamp(time.time() + 3600).minute, datetime.datetime.now().minute)\n"
+            "    def test_late(self): self.assertTrue(datetime.date.today().year != 2029 or datetime.datetime.now().hour == 23)\n"
+            "unittest.main()\n")
+        cmd = ["--", sys.executable, "h.py"]
+        out = run(tmp, "--dates", "clock-back", "--json", "r.json", *cmd, code=1)
+        assert "test_in_an_hour" in out and "test_clean" not in out and "cause: this date" in out
+        day = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))["dates"][0]
+        assert day["name"] == "clock-back" and day["hour"] == 1 and len(day["differences"]) == 1
+        again = re.search(r"reproduce: rselsewhere (--dates \S+T01@\S+) --", out)[1].split()
+        assert "test_in_an_hour" in run(tmp, *again, *cmd, code=1)
+        run(tmp, "--dates", "2029-06-15T23", *cmd, code=0)
+        assert "test_late" in run(tmp, "--dates", "2029-06-15T22", *cmd, code=1)
         # No test program saw the date, so this is not a pass.
         for lang in "python", "java", "cpp", "rust":
             assert "NOT APPLIED" in run(tmp, "--dates", "leap-day", "--lang", lang, "--", "/bin/true", code=3)
-    for wrong in "2027-02-29", "2027-13-01", "1960-01-01", "someday", "2027-01-01@No/Where", "2027-01-01@../x", "":
+    for wrong in "2027-02-29", "2027-13-01", "1960-01-01", "someday", "2027-01-01@No/Where", "2027-01-01@../x", "2027-01-01T24", "2027-01-01T1:30", "":
         run(fixtures, "--dates", wrong, "--", "true", code=2)
 elif which in ("places-python", "places-javascript"):
     if which == "places-python":
@@ -590,7 +607,7 @@ elif which == "stable":
         assert r["dates"] == r["places"] == []
         run(tmp, "--dates", "leap-day,2027-06-15@Asia/Tokyo", "--json", "r.json", *cmd, code=1 if not mac else 3)
         found = json.loads((pathlib.Path(tmp) / "r.json").read_text(encoding="utf-8"))["dates"]
-        assert found[0].keys() >= {"name", "date", "time_zone", "result", "reason", "tests_run", "differences"}
+        assert found[0].keys() >= {"name", "date", "hour", "time_zone", "result", "reason", "tests_run", "differences"}
         assert [d["name"] for d in found] == ["leap-day", None] and found[1]["time_zone"] == "Asia/Tokyo"
         assert "Nepal" in (pathlib.Path(tmp) / "s.md").read_text(encoding="utf-8")
     for tier, size in ("quick", 12), ("standard", 35), ("world", 250):

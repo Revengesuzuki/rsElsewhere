@@ -4,7 +4,7 @@
 
 Set a computer to another language or time zone, and a program that worked a minute ago can give a wrong answer. Test suites rarely notice, because CI machines speak English and live in UTC.
 
-rsElsewhere runs the test command you already have as if your computer were in another country, and lists the tests that fail only there. It knows 250 countries and territories. With `--dates` it also moves your tests to a leap day, the end of a year, or a day that has no midnight.
+rsElsewhere runs the test command you already have as if your computer were in another country, and lists the tests that fail only there. It knows 250 countries and territories. With `--dates` it also moves your tests to a leap day, the end of a year, or an hour that comes twice.
 
 ![Three steps. Your tests pass at home. They travel to other countries. You fix what breaks only there.](docs/images/how.webp)
 
@@ -61,10 +61,11 @@ rselsewhere --dates all -- npm test
 | `new-year` | 1 January, in a year that leaves this day in the last week of the old one | The week number and the year do not belong together. |
 | `month-end` | 31 January | One month later it is March. |
 | `no-midnight` | A day on which the clocks somewhere go from 0:00 to 1:00, in that time zone | "Today at 0:00" does not exist. |
+| `clock-back` | The night on which the clocks go from 2:00 back to 1:00, in a time zone that does so. The tests start at 1:00. | A time without its offset from UTC can mean two moments, an hour apart. |
 
-You can also name a day yourself, with a time zone if you like: `--dates 2028-12-31,2027-03-14@Area/City`. Dates from 1971 to 2037 work. With `--countries` or `--tier` in the same command, both are checked.
+You can also name a day yourself, with a time zone if you like: `--dates 2028-12-31,2027-03-14@Area/City`. Dates from 1971 to 2037 work, and `2028-12-31T23` starts in the hour from 23:00. With `--countries` or `--tier` in the same command, both are checked.
 
-The tests start shortly after noon of that day, and the clock runs on from there. The clock of your computer is never set: a small library inside the test process adds the difference whenever a program asks for the date. File times move along, so a file written a moment ago is not years old, and timers keep their speed. Go does not use the C library, so there the tests are built with a changed copy of Go's own clock.
+The tests start shortly after noon of that day unless an hour is given, and the clock runs on from there. The clock of your computer is never set: a small library inside the test process adds the difference whenever a program asks for the date. File times move along, so a file written a moment ago is not years old, and timers keep their speed. Go does not use the C library, so there the tests are built with a changed copy of Go's own clock.
 
 If a test fails, it runs again two weeks away, on an ordinary day. That separates `this date` from `any other date`, which is usually a certificate or a fixed date that has run out by then.
 
@@ -90,7 +91,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.2.2
+- uses: Revengesuzuki/rsElsewhere@v2.3.0
   with:
     command: npm test
 ```
@@ -105,16 +106,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.2.2-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.3.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.2.2-linux-x86_64.tar.gz
-sudo install rselsewhere-2.2.2-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.3.0-linux-x86_64.tar.gz
+sudo install rselsewhere-2.3.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.2.2-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.3.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -180,6 +181,8 @@ Every cause was reproduced without rsElsewhere, with repeated runs at home and a
 I picked projects whose code deals with dates, numbers or text, so this says nothing about software in general. Their names stay out until their maintainers have answered.
 
 For 2.0 I ran `--dates all` on 38 projects that deal with dates, tokens, caches or schedules. In 7 of them some tests failed only there. Three of the programs gave a wrong result on such a day: a week number that was not accepted, a leap day that got lost, a day that did not start at midnight. The other tests took their own time zone, or a year, for granted. In one more project two tests were reported by mistake, because their names had a random number in them. That is fixed.
+
+For 2.3 I ran 61 such projects in that repeated hour. In 12 of them some tests failed only there, and six of the programs were wrong: an hour off after a change of time zone, "now" an hour ahead, 25 hours counted as 24, a job planned for the wrong hour, a valid time refused. In most of the other six the tests expected every day to have 24 hours, or every hour to come once.
 
 ## Which countries
 
@@ -258,6 +261,8 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 
 Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, and `rselsewhere_test()` with `STREAMS`.
 
+`--dates all` and `--places all` take in whatever a later version adds. Name the days if new ones must not appear.
+
 The text on the screen, the Markdown summary, the output of `--doctor` and the countries in each tier can change in any version. The 12 default countries follow the Unicode data, so name yours with `--countries` if they must not change.
 
 </details>
@@ -283,6 +288,7 @@ The text on the screen, the Markdown summary, the output of `--doctor` and the c
 - A statically linked test program does not see another date. The report then says `NOT APPLIED`.
 - In C, `nftw()` and `fts_read()` still report the real time of a file on another date.
 - Databases and other servers that were already running keep the real date.
+- `clock-back` starts in the first half of the hour. Tests that run for longer than half an hour can get into the second 1:00.
 - The first `--dates` run of Go tests builds Go's standard library once more. That took 12 to 26 seconds here, and Go's build cache grew by about 90 MB.
 - Build tools keep the real date too. In a later year some of them would throw away downloads that look old. Tests that run inside Maven (`forkCount=0`) therefore do not see another date, and the report says `NOT APPLIED`.
 - On another date, tests that download something can fail because certificates have run out by then. Install what they need first.

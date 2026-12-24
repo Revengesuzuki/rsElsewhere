@@ -11,6 +11,7 @@
 | 2.0 | Dates: leap day, the end of the year, and days when midnight does not exist. Done on Linux, and for Go on macOS. |
 | 2.1 | The field test again for the seven languages of 1.1, and what a first-time user stumbles over. Done. |
 | 2.2 | Other things that change on somebody else's computer, but only those that found real bugs when measured first: a space in the temporary folder, and a single processor. Done. |
+| 2.3 | The hour that comes twice when the clocks go back, and dates with an hour of their own. Done. |
 
 ## Measured and left out
 
@@ -24,6 +25,19 @@ For 2.2 each of these ran by hand on 45 to 53 open-source projects.
 | A temporary folder behind a link | Two tests, no program. |
 | 64 processors on a small computer | Only false alarms: tests ran out of time or memory. |
 | Tests in another order | Four tests in 48 projects, never the program, and many test tools take the order only from the command line. |
+
+For 2.3 the first five ran on 57 open-source projects and the rest on about 60 that deal with dates.
+
+| Change | What came out |
+|---|---|
+| Folders listed in another order, forwards and backwards | Nothing. Go programs could not be shown another order this way. |
+| A strict `umask`, or a user without a name | Three tests that expect certain permissions, one that asks for the name. No program. |
+| File times in whole seconds | Seven projects, nearly always a test that writes a file twice within one second. |
+| At most 256 open files | Two test runs that need more themselves. |
+| Forced or forbidden colours, or a terminal 40 columns wide | Five projects whose tests compare help texts or drawn output. |
+| Nine in the evening or seven in the morning, where UTC has another date | Nothing. |
+| The nights on which the clocks go forward | Six projects, all of which also fail when the clocks go back. Mostly tests that set a clock to 2:00, which is missing that night. |
+| After January 2038 | One helper in a test that counts in 32 bits. |
 
 Windows has no version yet because most runtimes there read the language from system settings instead of the environment. Changing those would affect your whole computer, which rsElsewhere will not do.
 

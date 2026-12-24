@@ -44,7 +44,8 @@ Options:
   --only PART        change only the "language" or only the "zone";
                      EG:language does that for one country
   --dates A,B        special days: leap-day, year-end, new-year, month-end,
-                     no-midnight, all of them (all), or a date like 2028-02-29.
+                     no-midnight, clock-back, all of them (all), or a date like
+                     2028-02-29. 2028-02-29T23 starts at 23:00 and not at noon.
                      Without --countries or --tier, only these are tried
   --places A,B       another computer: temp-with-space, one-cpu, or all.
                      Alone, like --dates, it leaves the countries out
@@ -320,10 +321,10 @@ std::string without_locale(std::string reason, const Country& c) {
 std::string no_other_date(Language lang, const fs::path& scratch) {
     if (std::string why = dates_unsupported(lang); !why.empty()) return why;
     const Day day = parse_days("leap-day", std::time(nullptr)).front();
-    const auto at = noon(day);
+    const auto at = start_of(day);
     if (!at) return "cannot work out when noon is";
     std::string problem;
-    const EnvChanges env = clock_env(lang, {}, clock_offset(*at), scratch / "seen", scratch, problem);
+    const EnvChanges env = clock_env(lang, {}, clock_offset(*at, true), scratch / "seen", scratch, problem);
     return problem.empty() ? probe_date(lang, {}, day.date(), std::nullopt, env, scratch) : problem;
 }
 
@@ -538,8 +539,9 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc && std::string_view(argv[i]) != "--"; ++i) {
             const std::string_view arg = argv[i];
             if (arg == "--self-probe") return self_probe();
-            if (arg == "--self-noon" && i + 1 < argc) return self_noon(argv[i + 1]);
+            if (arg == "--self-start" && i + 2 < argc) return self_start(argv[i + 1], argv[i + 2]);
             if (arg == "--self-no-midnight") return self_no_midnight();
+            if (arg == "--self-clock-back") return self_clock_back();
             if (arg == "--help" || arg == "-h") return std::cout << kHelp, 0;
             if (arg == "--version") return std::cout << "rselsewhere " << RSE_VERSION << "\n", 0;
         }
