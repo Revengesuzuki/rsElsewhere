@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.2
+
+- Fixed: a time zone or language set by the tool that starts the tests won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 67 variants with what the real tools do. It looks at
+  - `ENVIRONMENT`, `ENVIRONMENT_MODIFICATION` and `env TZ=UTC` of a CTest test, also behind `make test`, `ninja test` and `gtest_discover_tests`. With `ctest -R` or `-E`, only the tests you chose count,
+  - `[env]` in `.cargo/config.toml`, if it says `force = true`. Without that, Cargo keeps the country,
+  - `noxfile.py`, for the sessions that run, and what `session.run` starts,
+  - `justfile`, and its `.env` file with `dotenv-override`,
+  - the setup and helper files of testthat,
+  - a `.env` file that `pipenv run` or the shell loads.
+- The README lists the places that are still not read. New there are the presets of CTest and `env` in `meson.build`.
+
 ## 2.5.1
 
 - Fixed: a time zone or language set by what the test tool loads before the tests won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I planted a time zone mistake behind each of these and ran the real tools. It looks at
