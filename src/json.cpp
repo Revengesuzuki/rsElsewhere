@@ -4,6 +4,7 @@
 
 #include "json.hpp"
 
+#include <cctype>
 #include <algorithm>
 #include <cstdio>
 
@@ -90,6 +91,92 @@ std::string json_string(std::string_view s) {
     }
     return out + '"';
 }
+
+namespace {
+
+class Reader {
+public:
+    explicit Reader(std::string_view text) : s_(text) {}
+
+    Json all() {
+        Json v = value(0);
+        space();
+        return ok_ && at_ == s_.size() ? v : Json();
+    }
+
+private:
+    void space() {
+        while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\n' || s_[at_] == '\r')) ++at_;
+    }
+    bool take(char c) {
+        space();
+        if (at_ >= s_.size() || s_[at_] != c) return false;
+        ++at_;
+        return true;
+    }
+
+    std::string string() {
+        std::string out;
+        if (!take('"')) ok_ = false;
+        while (ok_) {
+            if (at_ >= s_.size()) ok_ = false;
+            else if (s_[at_] == '"') return ++at_, out;
+            else if (s_[at_] != '\\') out += s_[at_++];
+            else if (at_ + 1 >= s_.size()) ok_ = false;
+            else {
+                const char c = s_[at_ + 1];
+                at_ += 2;
+                if (c == 'u') out += '?', at_ = std::min(at_ + 4, s_.size());  // no name we look for has one
+                else out += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c == 'b' ? '\b' : c == 'f' ? '\f' : c;
+            }
+        }
+        return out;
+    }
+
+    Json value(int depth) {
+        Json v;
+        space();
+        if (depth > 100 || at_ >= s_.size()) return ok_ = false, v;
+        const char open = s_[at_];
+        if (open == '"') return v.null = false, v.text = string(), v;
+        if (open == '{' || open == '[') {
+            const char close = open == '{' ? '}' : ']';
+            v.null = false;
+            ++at_;
+            if (take(close)) return v;
+            do {
+                std::string name;
+                if (open == '{') {
+                    name = string();
+                    if (!take(':')) ok_ = false;
+                }
+                if (!ok_) return v;
+                v.inside.emplace_back(std::move(name), value(depth + 1));
+            } while (ok_ && take(','));
+            if (!take(close)) ok_ = false;
+            return v;
+        }
+        while (at_ < s_.size() && (std::isalnum(static_cast<unsigned char>(s_[at_])) || s_[at_] == '-' || s_[at_] == '+' || s_[at_] == '.')) v.text += s_[at_++];
+        if (v.text.empty()) ok_ = false;
+        v.null = v.text == "null";
+        return v;
+    }
+
+    std::string_view s_;
+    size_t at_ = 0;
+    bool ok_ = true;
+};
+
+}  // namespace
+
+const Json& Json::operator[](std::string_view name) const {
+    static const Json none;
+    for (const auto& [key, value] : inside)
+        if (key == name) return value;
+    return none;
+}
+
+Json parse_json(std::string_view text) { return Reader(text).all(); }
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
                         const std::vector<CountryReport>& reports, const std::vector<std::string>& hidden_locales,

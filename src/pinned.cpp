@@ -7,11 +7,13 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <memory>
 #include <regex>
 #include <set>
 #include <sstream>
 
 #include "find_command.hpp"
+#include "json.hpp"
 #include "settings.hpp"
 
 namespace fs = std::filesystem;
@@ -157,6 +159,45 @@ Words quoted_words(const std::string& text, size_t from = 0, size_t end = std::s
     return out;
 }
 
+// The statements of a Meson file, without comments. One can go over several lines.
+std::vector<std::string> meson_statements(const std::string& text) {
+    std::vector<std::string> out(1);
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '\'') {
+            const std::string quote = text.compare(i, 3, "\'\'\'") == 0 ? "\'\'\'" : "'";
+            size_t end = i + quote.size();
+            while (end < text.size() && text.compare(end, quote.size(), quote) != 0) end += text[end] == '\\' ? 2 : 1;
+            end = std::min(end + quote.size(), text.size());
+            out.back() += text.substr(i, end - i);
+            i = end - 1;
+        } else if (c == '#') {
+            while (i + 1 < text.size() && text[i + 1] != '\n') ++i;
+        } else if (c == '\n' && depth <= 0) {
+            if (out.back() = trimmed(out.back()); !out.back().empty()) out.emplace_back();
+        } else {
+            depth += c == '(' || c == '[' || c == '{' ? 1 : c == ')' || c == ']' || c == '}' ? -1 : 0;
+            out.back() += c;
+        }
+    }
+    out.back() = trimmed(out.back());
+    return out;
+}
+
+// "foo*", as in "meson test 'foo*'"
+bool fits_glob(const std::string& name, const std::string& glob) {
+    size_t n = 0, g = 0, star = std::string::npos, from = 0;
+    while (n < name.size()) {
+        if (g < glob.size() && glob[g] == '*') star = g++, from = n;
+        else if (g < glob.size() && (glob[g] == '?' || glob[g] == name[n])) ++g, ++n;
+        else if (star != std::string::npos) g = star + 1, n = ++from;
+        else return false;
+    }
+    while (g < glob.size() && glob[g] == '*') ++g;
+    return g == glob.size();
+}
+
 // The commands of a CMake file with their arguments.
 std::vector<std::pair<std::string, Words>> cmake_calls(const std::string& text) {
     std::vector<std::pair<std::string, Words>> out;
@@ -207,6 +248,17 @@ public:
 
     // `file` is where the text stands, or empty for the command itself.
     void command(const std::string& text, fs::path dir, const std::string& file) {
+        // A noxfile.py can start nox again, and a script itself.
+        if (depth_ > 40 || !once(dir.string() + "\n" + file + "\n" + text)) return;
+        ++depth_;
+        follow(text, dir, file);
+        --depth_;
+    }
+
+    Pinned found;
+
+private:
+    void follow(const std::string& text, fs::path dir, const std::string& file) {
         if (!file.empty()) {
             const Pinned here = pinned_by_command({text}, false);
             if (!here.zone.empty()) found.zone = file;
@@ -228,9 +280,6 @@ public:
         }
     }
 
-    Pinned found;
-
-private:
     std::string shown(const fs::path& p) const { return p.lexically_normal().lexically_relative(base_.lexically_normal()).string(); }
     bool once(const std::string& what) { return done_.insert(what).second; }
 
@@ -280,14 +329,14 @@ private:
         if ((tool == "node" || tool == "tsx") && std::find(rest.begin(), rest.end(), "--test") != rest.end()) return loaded_first(rest, dir), true;
         if ((tool == "go" && !rest.empty() && rest[0] == "test") || tool == "gotestsum") return go(rest, dir), true;
         if (tool == "ctest") return ctest(rest, dir), true;
+        if (tool == "meson" && !rest.empty() && rest[0] == "test") return meson(rest, dir), true;
         if (tool == "cmake" || tool == "ninja") return build_tool(tool, rest, dir), true;
         if (tool == "cargo") return cargo(dir), true;
         if (tool == "nox") return nox(rest, dir), true;
         if (tool == "just") return just(rest, dir), true;
         if (tool == "Rscript" || tool == "R") return testthat(rest, dir), true;
         if ((words[i] == "." || words[i] == "source") && !rest.empty()) return sourced(dir / rest[0], dir), true;
-        // pipenv puts .env over what is there. uv, just and Node.js keep it.
-        if (tool == "pipenv" && !rest.empty() && rest[0] == "run") dotenv(dir / ".env");
+        if (tool == "pipenv" && pipenv(rest, dir)) return true;
         if (words[i].find('=') == std::string::npos && words[i][0] != '-') return shell_script(dir / words[i], dir);
         return false;
     }
@@ -593,12 +642,25 @@ private:
         std::map<std::string, std::string> variables;
         std::map<std::string, Recipe> recipes;
         std::map<std::string, std::string> aliases, settings;
+        std::map<std::string, std::vector<fs::path>> modules;  // where the source of each can be
         std::set<std::string> exported, unexported;
         std::string first;
     };
 
     // env("TZ", "UTC") and the older env_var_or_default(). Not "America/Denver".
     static bool asks_env(const std::string& s) { return s.find("env(") != std::string::npos || s.find("env_var") != std::string::npos; }
+
+    // The colon after the parameters of a recipe, as in "test x=':': foo::build"
+    static size_t colon_of(const std::string& line) {
+        char quote = 0;
+        for (size_t i = 0; i < line.size(); ++i) {
+            if (quote) {
+                if (line[i] == quote) quote = 0;
+            } else if (line[i] == '"' || line[i] == '\'') quote = line[i];
+            else if (line[i] == ':') return i;
+        }
+        return std::string::npos;
+    }
 
     static std::string unquoted(const std::string& s) {
         return s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] ? s.substr(1, s.size() - 2) : s;
@@ -607,6 +669,7 @@ private:
     void read_justfile(const fs::path& file, Justfile& into, int depth) {
         static const std::regex assigned(R"re(^(export\s+|alias\s+|set\s+)?([\w-]+)\s*:=\s*(.*)$)re"), flag(R"re(^(set|unexport)\s+([\w-]+)$)re");
         static const std::regex attribute(R"re(\benv\(\s*['"](TZ|LC_ALL)['"])re"), parameter(R"re(\$(TZ|LC_ALL)\s*=\s*([^:]*))re");
+        static const std::regex module(R"re(^mod\??\s+([\w-]+)(\s+x?["'][^"']+["'])?\s*(?:#.*)?$)re");
         std::istringstream in(read_text(file));
         Recipe* current = nullptr;
         std::set<std::string> attributes;
@@ -629,9 +692,14 @@ private:
                 const std::string kind = trimmed(m[1].str()), name = m[2].str(), value = m[3].str();
                 (kind == "alias" ? into.aliases : kind == "set" ? into.settings : into.variables)[name] = unquoted(value);
                 if (kind == "export") into.exported.insert(name);
+            } else if (std::regex_match(t, m, module)) {
+                const fs::path at = file.parent_path();
+                const std::string name = m[1].str(), path = unquoted(trimmed(m[2].str()));
+                if (path.empty()) into.modules[name] = {at / (name + ".just"), at / name};
+                else into.modules[name].push_back(at / path);
             } else if (t.rfind("import", 0) == 0) {
                 if (const Words name = quoted_words(t); !name.empty() && depth < 3) read_justfile(file.parent_path() / name[0], into, depth + 1);
-            } else if (const size_t colon = t.rfind(':'); colon != std::string::npos) {
+            } else if (const size_t colon = colon_of(t); colon != std::string::npos) {
                 const std::string head = t.substr(0, colon);
                 const Words words = split(head, " \t");
                 if (words.empty()) continue;
@@ -654,31 +722,49 @@ private:
             else if ((w == "-d" || w == "--working-directory") && i + 1 < words.size()) dir = (dir / words[++i]).lexically_normal();
             else if (w[0] != '-' && w.find('=') == std::string::npos) chosen.push_back(w);
         }
-        if (file.empty()) {
-            // It looks in the folders above too, and starts the recipes where the file is.
-            for (fs::path at = dir.lexically_normal(); file.empty(); at = at.parent_path()) {
-                std::error_code ec;
-                for (fs::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
-                    std::string name = it->path().filename().string();
-                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-                    if (name == "justfile" || name == ".justfile") file = it->path(), dir = at;
-                }
-                if (at == at.parent_path()) break;
+        // "just app/test" takes the file from there.
+        if (!chosen.empty() && file.empty())
+            if (const size_t slash = chosen[0].rfind('/'); slash != std::string::npos) {
+                dir = (dir / chosen[0].substr(0, slash)).lexically_normal();
+                chosen[0].erase(0, slash + 1);
+                if (chosen[0].empty()) chosen.erase(chosen.begin());
             }
+        // It looks in the folders above too, and starts the recipes where the file is.
+        for (fs::path at = dir.lexically_normal(); file.empty(); at = at.parent_path()) {
+            file = justfile_in(at);
+            if (!file.empty()) dir = at;
+            if (at == at.parent_path()) break;
         }
-        Justfile parsed;
-        if (!is_file(file)) return;
-        read_justfile(file, parsed, 0);
+        // foo::test and "foo test" are the same.
+        Words path;
+        for (const auto& w : chosen)
+            for (const auto& part : split(w, ":")) path.push_back(part);
+        recipes(file, dir, path, {}, 0);
+    }
 
+    static fs::path justfile_in(const fs::path& folder) {
+        std::error_code ec;
+        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+            std::string name = it->path().filename().string();
+            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+            if ((name == "justfile" || name == ".justfile") && is_file(it->path())) return it->path();
+        }
+        return {};
+    }
+
+    // `handed` is what the file above exports. A module gets that, unless it has a variable of that name itself.
+    void recipes(const fs::path& file, const fs::path& dir, const Words& chosen, std::map<std::string, fs::path> handed, int depth) {
+        if (!is_file(file) || depth > 5) return;
+        Justfile parsed;
+        read_justfile(file, parsed, 0);
+        const bool all = parsed.settings["export"] == "true";
         for (const char* name : {"TZ", "LC_ALL"}) {
             const auto v = parsed.variables.find(name);
-            const bool handed_on = parsed.exported.count(name) || parsed.settings["export"] == "true";
-            if (parsed.unexported.count(name) || (v != parsed.variables.end() && handed_on && !asks_env(v->second))) pin(name, file);
+            if (v == parsed.variables.end() || !(all || parsed.exported.count(name))) continue;
+            handed.erase(name);
+            if (!asks_env(v->second)) handed[name] = file;
         }
-        if (parsed.settings["dotenv-override"] == "true") {
-            const std::string path = parsed.settings["dotenv-path"], name = parsed.settings["dotenv-filename"];
-            dotenv(dir / (!path.empty() ? path : !name.empty() ? name : ".env"));
-        }
+
         auto expand = [&](std::string s) {
             for (size_t at = 0, end; (at = s.find("{{", at)) != std::string::npos && (end = s.find("}}", at)) != std::string::npos;) {
                 const std::string name = trimmed(s.substr(at + 2, end - at - 2));
@@ -691,36 +777,127 @@ private:
             }
             return s;
         };
-        std::function<void(const std::string&)> visit = [&](const std::string& name) {
-            const auto alias = parsed.aliases.find(name);
-            const auto recipe = parsed.recipes.find(alias != parsed.aliases.end() ? alias->second : name);
-            if (recipe == parsed.recipes.end() || !once(file.string() + ": " + recipe->first)) return;
+        auto override_file = [&] {
+            if (parsed.settings["dotenv-override"] != "true") return;
+            const std::string path = parsed.settings["dotenv-path"], name = parsed.settings["dotenv-filename"];
+            if (!path.empty()) return dotenv(dir / path);
+            for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+                if (const fs::path env = at / (name.empty() ? ".env" : name); is_file(env)) return dotenv(env);
+                if (at == at.parent_path()) return;
+            }
+        };
+        // Goes to a recipe, or to one of a module: {"foo", "test"}
+        std::function<bool(const Words&)> visit = [&](const Words& path) {
+            if (path.empty()) return false;
+            if (const auto m = parsed.modules.find(path[0]); m != parsed.modules.end()) {
+                for (const auto& at : m->second) {
+                    fs::path source = at;
+                    std::error_code ec;
+                    if (fs::is_directory(at, ec)) source = is_file(at / "mod.just") ? at / "mod.just" : justfile_in(at);
+                    if (!is_file(source)) continue;
+                    override_file();
+                    recipes(source, source.parent_path(), Words(path.begin() + 1, path.end()), handed, depth + 1);
+                    break;
+                }
+                return true;
+            }
+            const auto alias = parsed.aliases.find(path[0]);
+            const auto recipe = parsed.recipes.find(alias != parsed.aliases.end() ? alias->second : path[0]);
+            if (recipe == parsed.recipes.end() || !once(file.string() + ": " + recipe->first)) return false;
+            override_file();
+            for (const auto& [name, from] : handed) pin(name, from);
+            for (const auto& name : parsed.unexported)
+                if (name == "TZ" || name == "LC_ALL") pin(name, file);
             for (const auto& n : recipe->second.sets) pin(n, file);
-            for (const auto& n : recipe->second.needs) visit(n);
+            for (const auto& n : recipe->second.needs) visit(split(n, ":"));
             std::string text;
             for (const auto& line : recipe->second.lines) text += expand(line) + "\n";
-            if (text.rfind("#!", 0) == 0) return shell_text(text, dir, shown(file));
+            if (text.rfind("#!", 0) == 0) return shell_text(text, dir, shown(file)), false;
             for (size_t at; (at = text.find("\\\n")) != std::string::npos;) text.replace(at, 2, " ");
             each_line(text, [&](const std::string& line, size_t) {
                 const std::string plain = line.substr(std::min(line.find_first_not_of("@- "), line.size()));
                 // Each line has a shell of its own, so "export TZ=UTC" alone does nothing.
                 if (plain.rfind("export ", 0) != 0 || plain.find_first_of(";&") != std::string::npos) shell_text(plain, dir, shown(file));
             });
+            return false;
         };
-        if (chosen.empty()) chosen.push_back(parsed.first);
-        for (const auto& name : chosen) visit(name);
+        if (chosen.empty()) visit({parsed.first});
+        for (size_t i = 0; i < chosen.size(); ++i)
+            if (visit(Words(chosen.begin() + static_cast<long>(i), chosen.end()))) break;  // the rest belongs to the module
+    }
+
+    // ---- pipenv
+
+    // It puts .env over what is there. uv, just and Node.js keep it. True if a script of the Pipfile runs.
+    bool pipenv(const Words& words, const fs::path& dir) {
+        size_t i = 0;
+        while (i < words.size() && words[i][0] == '-') ++i;
+        if (i + 1 >= words.size() || words[i] != "run") return false;
+        fs::path at = dir.lexically_normal();
+        while (!is_file(at / "Pipfile") && at != at.parent_path()) at = at.parent_path();
+        if (!is_file(at / "Pipfile")) at = dir;
+        const std::string elsewhere = env_or_empty("PIPENV_DOTENV_LOCATION");
+        if (env_or_empty("PIPENV_DONT_LOAD_ENV").empty()) dotenv(elsewhere.empty() ? at / ".env" : dir / elsewhere);
+
+        const std::string text = read_text(at / "Pipfile");
+        bool scripts = false;
+        size_t start = 0;
+        while (start < text.size()) {
+            const size_t end = std::min(text.find('\n', start), text.size());
+            const std::string line = trimmed(text.substr(start, end - start));
+            const size_t equals = line.find('=');
+            const size_t value = text.find('=', start) + 1;
+            start = end + 1;
+            if (line.empty() || line[0] == '#') continue;
+            if (line[0] == '[') scripts = line.rfind("[scripts]", 0) == 0;
+            if (!scripts || equals == std::string::npos || unquoted(trimmed(line.substr(0, equals))) != words[i + 1]) continue;
+            // name = "command", or a list of them. { call = "module:function" } starts no tool.
+            const size_t from = text.find_first_not_of(" \t", value);
+            if (from == std::string::npos || text[from] == '{' || !once((at / "Pipfile").string() + " " + words[i + 1])) return true;
+            std::string extra;
+            for (size_t k = i + 2; k < words.size(); ++k) extra += " " + words[k];
+            for (const auto& one : toml_strings(text, from)) command(one + extra, dir, shown(at / "Pipfile"));
+            return true;
+        }
+        return false;
+    }
+
+    // The string at `from`, or those of the list that starts there.
+    static Words toml_strings(const std::string& text, size_t from) {
+        Words out;
+        const bool list = text[from] == '[';
+        for (size_t i = from; i < text.size(); ++i) {
+            const char c = text[i];
+            if (c == ']' && list) break;
+            if (c == '#') i = std::min(text.find('\n', i), text.size());
+            if (c != '"' && c != '\'') continue;
+            const std::string quote(text.compare(i, 3, std::string(3, c)) == 0 ? 3 : 1, c);
+            std::string s;
+            for (i += quote.size(); i < text.size() && text.compare(i, quote.size(), quote) != 0; ++i) {
+                if (c == '"' && text[i] == '\\' && i + 1 < text.size()) ++i;
+                s += text[i];
+            }
+            i += quote.size() - 1;
+            out.push_back(s);
+            if (!list) break;
+        }
+        return out;
     }
 
     // ---- CTest
 
     void ctest(const Words& words, const fs::path& dir) {
         fs::path at = dir;
-        std::string only, without;
+        std::string only, without, preset;
+        for (const auto& w : words)
+            if (w.rfind("--preset=", 0) == 0) preset = w.substr(9);
         for (size_t i = 0; i + 1 < words.size(); ++i) {
+            if (words[i] == "--preset") preset = words[i + 1];
             if (words[i] == "--test-dir") at = (dir / words[i + 1]).lexically_normal();
             if (words[i] == "-R" || words[i] == "--tests-regex") only = words[i + 1];
             if (words[i] == "-E" || words[i] == "--exclude-regex") without = words[i + 1];
         }
+        if (!preset.empty()) at = test_preset(preset, dir, only, without);
         auto fits = [](const std::string& name, const std::string& pattern, bool otherwise) {
             try {
                 return std::regex_search(name.substr(0, 1000), std::regex(pattern));
@@ -768,15 +945,230 @@ private:
         }
     }
 
-    // cmake --build build --target test, ninja -C build test
+    // ---- the presets of CMake
+
+    struct Preset {
+        const Json* json;
+        fs::path file;
+    };
+    using Presets = std::map<std::string, Preset>;  // "testPresets t"
+
+    void read_presets(const fs::path& file, Presets& into, int depth) {
+        if (depth > 5 || !is_file(file)) return;
+        auto& kept = read_json_[file.string()];
+        if (!kept) kept = std::make_unique<Json>(parse_json(read_text(file)));
+        const Json& root = *kept;
+        for (const auto& [name, value] : root["include"].inside)
+            if (value.text.find('$') == std::string::npos) read_presets(file.parent_path() / value.text, into, depth + 1);
+        for (const char* kind : {"configurePresets", "buildPresets", "testPresets", "workflowPresets"})
+            for (const auto& [name, value] : root[kind].inside) into[std::string(kind) + " " + value["name"].text] = {&value, file};
+    }
+
+    Presets presets(const fs::path& dir) {
+        Presets out;
+        read_presets(dir / "CMakePresets.json", out, 0);
+        read_presets(dir / "CMakeUserPresets.json", out, 0);
+        return out;
+    }
+
+    static Words texts(const Json& value) {  // "a" or ["a", "b"]
+        Words out;
+        if (!value.text.empty()) out.push_back(value.text);
+        for (const auto& [name, one] : value.inside) out.push_back(one.text);
+        return out;
+    }
+
+    // The preset and those it inherits from, in the order that CMake asks them.
+    static std::vector<Preset> line_of(const Presets& all, const std::string& kind, const std::string& name, int depth = 0) {
+        const auto found = all.find(kind + " " + name);
+        if (found == all.end() || depth > 20) return {};
+        std::vector<Preset> out = {found->second};
+        for (const auto& parent : texts((*found->second.json)["inherits"])) {
+            const auto more = line_of(all, kind, parent, depth + 1);
+            out.insert(out.end(), more.begin(), more.end());
+            if (out.size() > 200) break;
+        }
+        return out;
+    }
+
+    static std::string first_of(const std::vector<Preset>& line, const std::string& key) {
+        for (const auto& p : line)
+            if (const std::string& text = (*p.json)[key].text; !text.empty()) return text;
+        return {};
+    }
+
+    // Pins what the preset sets. The environment of its configure preset comes last. If a variable is null,
+    // ours stays: CTest 3.28 and 4.5 do not remove it, although the documentation says so.
+    void preset_environment(const Presets& all, const std::string& kind, const std::string& name) {
+        std::vector<Preset> line = line_of(all, kind, name);
+        const std::string configure = first_of(line, "configurePreset");
+        if (first_of(line, "inheritConfigureEnvironment") != "false")
+            for (const auto& p : line_of(all, "configurePresets", configure)) line.push_back(p);
+        for (const std::string variable : {"TZ", "LC_ALL"})
+            for (const auto& p : line) {
+                const Json& environment = (*p.json)["environment"];
+                const auto set = std::find_if(environment.inside.begin(), environment.inside.end(), [&](const auto& e) { return e.first == variable; });
+                if (set == environment.inside.end()) continue;
+                const std::string& value = set->second.text;
+                if (!set->second.null && value.find("env{" + variable + "}") == std::string::npos && !(variable == "LC_ALL" && value.empty())) pin(variable, p.file);
+                break;
+            }
+    }
+
+    // The build folder of a preset
+    static fs::path binary_dir(const Presets& all, const std::string& kind, const std::string& name, const fs::path& dir) {
+        const std::string configure = first_of(line_of(all, kind, name), "configurePreset");
+        std::string at = first_of(line_of(all, "configurePresets", configure), "binaryDir");
+        for (const auto& [macro, value] : {std::pair<std::string, std::string>("${sourceDir}", dir.string()), {"${presetName}", configure}, {"${sourceDirName}", dir.filename().string()}})
+            for (size_t i; (i = at.find(macro)) != std::string::npos && value.find(macro) == std::string::npos;) at.replace(i, macro.size(), value);
+        return (dir / at).lexically_normal();
+    }
+
+    fs::path test_preset(const std::string& name, const fs::path& dir, std::string& only, std::string& without) {
+        const Presets all = presets(dir);
+        preset_environment(all, "testPresets", name);
+        for (const auto& p : line_of(all, "testPresets", name)) {
+            const Json& filter = (*p.json)["filter"];
+            if (only.empty()) only = filter["include"]["name"].text;
+            if (without.empty()) without = filter["exclude"]["name"].text;
+        }
+        return binary_dir(all, "testPresets", name, dir);
+    }
+
+    // ---- Meson
+
+    static bool sets(const std::string& code, const std::string& name) {
+        for (size_t i = 0; (i = code.find('\'', i)) != std::string::npos;) {
+            const size_t end = code.find('\'', i + 1);
+            if (end == std::string::npos) break;
+            const std::string word = code.substr(i + 1, end - i - 1);
+            const size_t next = code.find_first_not_of(" \t\n", end + 1);
+            if (word.rfind(name + "=", 0) == 0 && word.size() > name.size() + 1) return true;
+            if (word == name && next != std::string::npos && (code[next] == ':' || code[next] == ',')) return true;
+            i = end + 1;
+        }
+        return false;
+    }
+
+    void read_meson(const fs::path& folder, std::vector<std::string>& into, int depth) {
+        if (depth > 12 || !once((folder / "meson.build").lexically_normal().string())) return;
+        for (const auto& s : meson_statements(read_text(folder / "meson.build"))) {
+            into.push_back(s);
+            if (s.rfind("subdir(", 0) == 0)
+                if (const Words name = quoted_words(s); !name.empty()) read_meson(folder / name[0], into, depth + 1);
+        }
+    }
+
+    void meson(const Words& words, const fs::path& dir) {
+        fs::path at = dir;
+        Words names, suites, no_suites, excluded;
+        std::string setup;
+        for (size_t i = 1; i < words.size(); ++i) {
+            const size_t equals = words[i].rfind("--", 0) == 0 ? words[i].find('=') : std::string::npos;
+            const std::string option = words[i].substr(0, equals);
+            if (option[0] != '-') {
+                names.push_back(option);
+                continue;
+            }
+            const std::set<std::string> with_value = {"-C", "--setup", "--suite", "--no-suite", "--exclude", "--wrapper", "--wrap", "-j", "--num-processes", "--maxfail", "--logbase",
+                                                      "-t", "--timeout-multiplier", "--repeat", "--gdb-path", "--test-args", "--slice", "--max-lines"};
+            if (!with_value.count(option)) continue;
+            const std::string value = equals != std::string::npos ? words[i].substr(equals + 1) : i + 1 < words.size() ? words[++i] : "";
+            if (option == "-C") at = (dir / value).lexically_normal();
+            if (option == "--setup") setup = value.substr(value.find(':') + 1);
+            if (option == "--suite") suites.push_back(value);
+            if (option == "--no-suite") no_suites.push_back(value);
+            if (option == "--exclude") excluded.push_back(value);
+        }
+
+        // Where the project is. Before "meson setup" ran, the folder of the command or the one above.
+        fs::path source = parse_json(read_text(at / "meson-info/meson-info.json"))["directories"]["source"].text;
+        if (!is_file(source / "meson.build")) source = is_file(dir / "meson.build") ? dir : at.parent_path();
+        const fs::path file = source / "meson.build";
+        std::vector<std::string> code;
+        read_meson(source, code, 0);
+
+        // Names that hold TZ: "e = environment({'TZ': 'UTC'})", "e.set('TZ', 'UTC')"
+        std::map<std::string, std::set<std::string>> holds;
+        static const std::regex assigned(R"re(^(\w+)\s*\+?=(?!=))re"), changed(R"re(^(\w+)\.(?:set|append|prepend)\s*\()re"), given(R"re(\benv\s*:\s*(\w+))re");
+        auto set_by = [&](const std::string& s, const std::string& name) {
+            std::smatch m;
+            return sets(s, name) || (std::regex_search(s, m, given) && holds[m[1].str()].count(name));
+        };
+        const Json tests = parse_json(read_text(at / "meson-info/intro-tests.json"));
+        for (const auto& s : code) {
+            if (s.size() > 20000) continue;
+            for (const std::string name : {"TZ", "LC_ALL"}) {
+                std::smatch m;
+                if ((std::regex_search(s, m, assigned) || std::regex_search(s, m, changed)) && sets(s, name)) holds[m[1].str()].insert(name);
+                if (s.rfind("add_test_setup(", 0) == 0) {
+                    static const std::regex standard(R"re(\bis_default\s*:\s*true\b)re");
+                    const Words quoted = quoted_words(s);
+                    if (!quoted.empty() && (setup.empty() ? std::regex_search(s, standard) : quoted[0].substr(quoted[0].find(':') + 1) == setup) && set_by(s, name)) pin(name, file);
+                }
+                // What Meson wrote down itself is better, see below.
+                if (tests.null && s.rfind("test(", 0) == 0) {
+                    const Words quoted = quoted_words(s);
+                    if ((names.empty() || quoted.empty() || std::any_of(names.begin(), names.end(), [&](const auto& n) { return fits_glob(quoted[0], n.substr(n.find(':') + 1)); })) && set_by(s, name)) pin(name, file);
+                }
+            }
+        }
+        auto in_suite = [](const Json& test, const Words& wanted) {
+            for (const auto& [none, suite] : test["suite"].inside)
+                for (const auto& w : wanted) {
+                    const size_t colon = suite.text.find(':'), cut = w.find(':');
+                    const std::string project = suite.text.substr(0, colon), own = colon == std::string::npos ? "" : suite.text.substr(colon + 1);
+                    if (cut == std::string::npos ? w == project || w == own : w.substr(0, cut) == project && (cut + 1 == w.size() || w.substr(cut + 1) == own)) return true;
+                }
+            return false;
+        };
+        for (const auto& [none, test] : tests.inside) {
+            const std::string project = test["suite"].inside.empty() ? "" : test["suite"].inside[0].second.text;
+            auto named = [&](const Words& list) {
+                return std::any_of(list.begin(), list.end(), [&](const std::string& n) {
+                    const size_t colon = n.find(':');
+                    if (colon == std::string::npos) return fits_glob(test["name"].text, n);
+                    return fits_glob(project.substr(0, project.find(':')), n.substr(0, colon)) && (colon + 1 == n.size() || fits_glob(test["name"].text, n.substr(colon + 1)));
+                });
+            };
+            if ((!names.empty() && !named(names)) || named(excluded) || (!suites.empty() && !in_suite(test, suites)) || in_suite(test, no_suites)) continue;
+            for (const std::string name : {"TZ", "LC_ALL"})
+                if (!test["env"][name].text.empty()) pin(name, file);
+        }
+    }
+
+    // cmake --build build --target test, ninja -C build test, cmake --workflow --preset ci
     void build_tool(const std::string& tool, const Words& words, const fs::path& dir) {
         fs::path at = dir;
-        bool builds = tool == "ninja", test = false;
+        std::string preset;
+        bool builds = tool == "ninja", workflow = false, test = false;
         for (size_t i = 0; i < words.size(); ++i) {
-            if (words[i] == (tool == "ninja" ? "-C" : "--build") && i + 1 < words.size()) at = (dir / words[++i]).lexically_normal(), builds = true;
-            else test |= words[i] == "test" || words[i] == "--target=test";
+            const bool more = i + 1 < words.size();
+            if (words[i].rfind("--preset=", 0) == 0) preset = words[i].substr(9);
+            else if (words[i] == "--preset" && more) preset = words[++i];
+            else if (words[i] == "--workflow") workflow = true;
+            else if (words[i] == (tool == "ninja" ? "-C" : "--build")) {
+                builds = true;
+                if (more && words[i + 1][0] != '-') at = (dir / words[++i]).lexically_normal();
+            } else test |= words[i] == "test" || words[i] == "--target=test";
         }
-        if (builds && test && is_file(at / "CTestTestfile.cmake")) ctest({}, at);
+        if (!preset.empty() && workflow) {
+            const Presets all = presets(dir);
+            for (const auto& p : line_of(all, "workflowPresets", preset))
+                for (const auto& [none, step] : (*p.json)["steps"].inside)
+                    if (step["type"].text == "test") ctest({"--preset", step["name"].text}, dir);
+            return;
+        }
+        if (!preset.empty() && builds) {
+            const Presets all = presets(dir);
+            for (const auto& p : line_of(all, "buildPresets", preset))
+                for (const auto& target : texts((*p.json)["targets"])) test |= target == "test";
+            if (test) preset_environment(all, "buildPresets", preset);
+            at = binary_dir(all, "buildPresets", preset, dir);
+        }
+        if (!builds || !test) return;
+        if (is_file(at / "CTestTestfile.cmake")) ctest({}, at);
+        else if (tool == "ninja") meson({"test"}, at);
     }
 
     // ---- Cargo
@@ -1355,6 +1747,8 @@ private:
     fs::path base_;
     std::string django_settings_;  // DJANGO_SETTINGS_MODULE=... in front of the command
     std::set<std::string> done_;
+    int depth_ = 0;  // how many commands led to this one
+    std::map<std::string, std::unique_ptr<Json>> read_json_;  // Preset points into these
 };
 
 }  // namespace
