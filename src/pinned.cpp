@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <sys/utsname.h>
+
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <list>
 #include <memory>
 #include <regex>
 #include <set>
@@ -277,7 +281,7 @@ public:
     // `file` is where the text stands, or empty for the command itself.
     void command(const std::string& text, fs::path dir, const std::string& file) {
         // A noxfile.py can start nox again, and a script itself.
-        if (depth_ > 40 || !once(dir.string() + "\n" + file + "\n" + text)) return;
+        if (depth_ > 40 || text.size() > 200000 || !once(dir.string() + "\n" + file + "\n" + text)) return;
         ++depth_;
         follow(text, dir, file);
         --depth_;
@@ -292,9 +296,15 @@ private:
             if (!here.zone.empty()) found.zone = file;
             if (!here.language.empty()) found.language = file;
             look_for_bun(text);
+            static const std::regex bare(R"((^|[\s;&|(/])env(\s+-u\s+\S+)*\s+(-i|-|--ignore-environment)\s)"), unset(R"((^|[\s;&|(])unset\s+([\w-]+\s+)*TZ\b)");
+            if (text.size() < 4000 && std::regex_search(text, bare)) found.zone = found.language = file;
+            if (text.size() < 4000 && std::regex_search(text, unset)) found.zone = file;
         }
+        const auto outside = variables_;
+        auto exported = outside;
         for (const Words& words : commands_in(text)) {
             django_settings_.clear();
+            variables_ = exported;
             // export $(cat .env | xargs)
             for (size_t i = 1; i + 1 < words.size(); ++i)
                 if (words[i].rfind("$(", 0) == 0 && (words[i - 1] == "export" || words[i - 1] == "env"))
@@ -302,14 +312,19 @@ private:
                         if (base_name(words[j]).rfind(".env", 0) == 0) dotenv(dir / words[j]);
             for (size_t i = 0; i < words.size(); ++i) {
                 if (words[i].rfind("DJANGO_SETTINGS_MODULE=", 0) == 0) django_settings_ = words[i].substr(23);
+                if (const size_t equals = words[i].find('='); equals != std::string::npos && words[i][0] != '-') {
+                    variables_[words[i].substr(0, equals)] = words[i].substr(equals + 1);
+                    if (std::count(words.begin(), words.begin() + static_cast<long>(i), "export") > 0) exported = variables_;
+                }
                 if (words[i] == "cd" && i + 1 < words.size()) dir = (dir / words[i + 1]).lexically_normal();  // also as "sh -c cd"
                 if (start(words, i, dir) || !in_front(words[i])) break;
             }
         }
+        variables_ = outside;
     }
 
     std::string shown(const fs::path& p) const { return p.lexically_normal().lexically_relative(base_.lexically_normal()).string(); }
-    bool once(const std::string& what) { return done_.insert(what).second; }
+    bool once(const std::string& what) { return done_.size() < 20000 && done_.insert(what).second; }
 
     void look_for_bun(const std::string& text) {
         static const std::regex bun(R"((^|[\s;&|(])bun(\s+-\S+)*\s+test\b)");
@@ -325,7 +340,7 @@ private:
         const std::string w = base_name(word);
         if (w.rfind("python", 0) == 0) return true;
         for (const char* n : {"env", "cross-env", "npx", "bunx", "pnpx", "exec", "dlx", "sh", "bash", "sudo", "time", "nice", "command", "node", "nyc", "c8",
-                              "coverage", "poetry", "uv", "uvx", "pipx", "hatch", "pdm", "pipenv", "run", "corepack", "xvfb-run", "php", "bundle", "if", "then", "else", "do", "!"})
+                              "coverage", "poetry", "uv", "uvx", "pipx", "hatch", "pdm", "pipenv", "run", "corepack", "xvfb-run", "php", "bundle", "if", "then", "else", "do", "!", "export"})
             if (w == n) return true;
         return false;
     }
@@ -353,7 +368,10 @@ private:
         if (ends_with(tool, ".py") && tool != "manage.py" && read_text(dir / words[i]).find("DJANGO_SETTINGS_MODULE") != std::string::npos) return django(rest, dir / words[i], dir), true;
         if (tool == "composer") return composer(rest, dir), true;
         if (tool == "phpunit" || tool == "pest" || tool == "paratest" || (tool == "artisan" && !rest.empty() && rest[0] == "test")) return phpunit(rest, dir), true;
-        if (tool == "rspec" || tool == "rake" || (tool == "rails" && !rest.empty() && rest[0].rfind("test", 0) == 0)) return ruby(tool, dir), true;
+        if (tool == "rspec" || tool == "rake" || (tool == "rails" && !rest.empty() && rest[0].rfind("test", 0) == 0)) {
+            if (tool == "rake") rake(rest, dir);
+            return ruby(tool, dir), true;
+        }
         if (tool == "mocha" || tool == "_mocha") return mocha(rest, dir), true;
         if ((tool == "node" || tool == "tsx") && std::find(rest.begin(), rest.end(), "--test") != rest.end()) return loaded_first(rest, dir), true;
         if ((tool == "go" && !rest.empty() && rest[0] == "test") || tool == "gotestsum") return go(rest, dir), true;
@@ -1252,21 +1270,53 @@ private:
     };
     using Presets = std::map<std::string, Preset>;  // "testPresets t"
 
-    void read_presets(const fs::path& file, Presets& into, int depth) {
+    // What an "include" can use: $penv{} since version 7, and most of the others since version 9.
+    std::string with_macros(const std::string& text, const fs::path& file, const fs::path& dir, int version) const {
+        std::string out;
+        for (size_t i = 0; i < text.size(); ++i) {
+            const size_t open = text[i] == '$' && version >= 7 ? text.find('{', i) : std::string::npos;
+            const size_t close = open == std::string::npos ? open : text.find('}', open);
+            const std::string kind = close == std::string::npos ? "none" : text.substr(i + 1, open - i - 1);
+            if (kind != "penv" && (!kind.empty() || version < 9)) {
+                out += text[i];
+                continue;
+            }
+            const std::string name = text.substr(open + 1, close - open - 1);
+            utsname host{};
+            if (kind == "penv") out += variable_of_command(name);
+            else if (name == "sourceDir") out += dir.string();
+            else if (name == "sourceParentDir") out += dir.parent_path().string();
+            else if (name == "sourceDirName") out += dir.filename().string();
+            else if (name == "fileDir") out += file.parent_path().string();
+            else if (name == "hostSystemName" && uname(&host) == 0) out += host.sysname;
+            else if (name == "dollar") out += '$';
+            else if (name == "pathListSep") out += ':';
+            i = close;
+        }
+        return out;
+    }
+
+    std::string variable_of_command(const std::string& name) const {
+        if (const auto set = variables_.find(name); set != variables_.end()) return set->second;
+        const char* value = std::getenv(name.c_str());
+        return value ? value : "";
+    }
+
+    void read_presets(const fs::path& file, const fs::path& dir, Presets& into, int depth) {
         if (depth > 5 || !is_file(file)) return;
         auto& kept = read_json_[file.string()];
         if (!kept) kept = std::make_unique<Json>(parse_json(read_text(file)));
         const Json& root = *kept;
-        for (const auto& [name, value] : root["include"].inside)
-            if (value.text.find('$') == std::string::npos) read_presets(file.parent_path() / value.text, into, depth + 1);
+        const int version = std::atoi(root["version"].text.c_str());
+        for (const auto& [name, value] : root["include"].inside) read_presets(file.parent_path() / with_macros(value.text, file, dir, version), dir, into, depth + 1);
         for (const char* kind : {"configurePresets", "buildPresets", "testPresets", "workflowPresets"})
             for (const auto& [name, value] : root[kind].inside) into[std::string(kind) + " " + value["name"].text] = {&value, file};
     }
 
     Presets presets(const fs::path& dir) {
         Presets out;
-        read_presets(dir / "CMakePresets.json", out, 0);
-        read_presets(dir / "CMakeUserPresets.json", out, 0);
+        read_presets(dir / "CMakePresets.json", dir, out, 0);
+        read_presets(dir / "CMakeUserPresets.json", dir, out, 0);
         return out;
     }
 
@@ -1805,11 +1855,381 @@ private:
     }
 
     void ruby(const std::string& tool, const fs::path& dir) {
-        if (tool == "rake") ruby_file(dir / "Rakefile");
         if (tool != "rails")
             for (const char* f : {"spec/spec_helper.rb", "spec/rails_helper.rb"}) ruby_file(dir / f);
         if (tool != "rspec")
             for (const char* f : {"test/test_helper.rb", "test/helper.rb"}) ruby_file(dir / f);
+    }
+
+    // ---- Rake
+
+    struct RakeTask {
+        std::string name, scope;  // "db:test" and "db:". A * stands for what the file puts together: "test:#{name}".
+        Words needs, body;
+        fs::path file;
+    };
+    struct Rakefile {
+        std::list<RakeTask> tasks;
+        std::map<std::string, std::string> values;    // of variables that are a text, or a list of words
+        std::map<std::string, std::string> variables;  // the lines that set those outside of the tasks
+        std::set<std::string> read;                    // the files so far
+    };
+
+    // The texts in a line of Ruby: "...", '...', `...`, %w[...] and so on. If it uses the TZ it got, that is $TZ then.
+    static Words ruby_texts(const std::string& line, const std::map<std::string, std::string>& values) {
+        Words out;
+        for (size_t i = 0; i < line.size(); ++i) {
+            char open = line[i], close = open;
+            size_t from = i + 1;
+            if (open == '%') {
+                const size_t at = line.find_first_not_of("qQwWiIx", i + 1);
+                if (at == std::string::npos || at > i + 2 || std::string("{[(<|").find(line[at]) == std::string::npos || (at == i + 1 && i > 0 && (std::isalnum(static_cast<unsigned char>(line[i - 1])) || line[i - 1] == ')'))) continue;
+                open = line[at], close = open == '{' ? '}' : open == '[' ? ']' : open == '(' ? ')' : open == '<' ? '>' : '|', from = at + 1;
+            } else if (open == '#') {
+                break;  // a comment
+            } else if (open != '"' && open != '\'' && open != '`') continue;
+            std::string text;
+            int depth = 1;
+            for (i = from; i < line.size(); ++i) {
+                if (line[i] == '\\' && i + 1 < line.size()) {
+                    text += line[++i];
+                    continue;
+                }
+                if (line[i] == '#' && i + 1 < line.size() && line[i + 1] == '{' && open != '\'') {
+                    const size_t start = i + 2;
+                    for (int inside = 0; i < line.size(); ++i)
+                        if (line[i] == '{') ++inside;
+                        else if (line[i] == '}' && --inside == 0) break;
+                    const std::string code = line.substr(start, std::min(i, line.size()) - start);
+                    const auto value = values.find(code);
+                    if (value != values.end()) text += value->second;
+                    else if (names_ours(code)) text += code.find("LC_ALL") != std::string::npos ? "$LC_ALL" : "$TZ";
+                    else if (code.find("__dir__") != std::string::npos) text += ".";
+                    else if (ends_with(text, "=")) text += "x";  // TZ=#{zone}
+                    continue;
+                }
+                if (line[i] == close && --depth == 0) break;
+                if (line[i] == open && open != close) ++depth;
+                text += line[i];
+            }
+            out.push_back(text);
+        }
+        return out;
+    }
+
+    // ENV['TZ'] or ENV.fetch("TZ")
+    static bool names_ours(const std::string& code) {
+        static const std::regex own(R"re(\bENV\b.{0,12}['"](?:TZ|LC_ALL)['"])re");
+        return std::regex_search(code, own);
+    }
+
+    // What a line of Ruby does to TZ and LC_ALL, for all that Ruby starts later: ENV['TZ'] = 'UTC', ENV.delete('TZ'), { 'TZ' => 'UTC' }
+    void ruby_environment(const std::string& line, const fs::path& file, bool tables) {
+        static const std::regex sets(R"re(\bENV\[\s*['"](TZ|LC_ALL)['"]\s*\]\s*(?:,[^=()]*)?=(?![=~>])(.*)$)re"), removes(R"re(\bENV\.(?:delete|store|replace|update|merge!)\W*['"](TZ|LC_ALL)['"](.*)$)re"),
+            table(R"re((?:['"](TZ|LC_ALL)['"]\s*=>|\b(TZ|LC_ALL):\s)(.*)$)re");
+        std::smatch m;
+        for (const auto* one : {&sets, &removes, &table}) {
+            if ((one == &table && !tables) || !std::regex_search(line, m, *one)) continue;
+            const std::string name = m[1].length() > 0 ? m[1].str() : m[2].str();
+            const std::string value = m[m.size() - 1].str(), condition = value.substr(std::min(value.find(" if "), value.size()));
+            const bool compares = condition.find("== '") != std::string::npos || condition.find("== \"") != std::string::npos;
+            // Without LC_ALL, LANG counts, and that has the language too.
+            if (name == "LC_ALL" && (line.find(".delete") != std::string::npos || trimmed(value).rfind("nil", 0) == 0)) continue;
+            if (!names_ours(compares ? value.substr(0, value.size() - condition.size()) : value)) pin(name, file);
+        }
+    }
+
+    // The names in ":a, [:b] => %w[c d]"
+    static Words rake_names(const std::string& code, const std::map<std::string, std::string>& values) {
+        static const std::regex name(R"re(^(?:([A-Za-z_]\w*[?!]?):(?!:)|:([A-Za-z_]\w*[?!]?)|([A-Za-z_]\w*)))re");
+        Words out;
+        for (size_t i = 0; i < code.size();) {
+            const std::string rest = code.substr(i);
+            std::smatch m;
+            if (code[i] == '"' || code[i] == '\'' || code[i] == '%') {
+                size_t end = i + 1;
+                const char close = code[i] != '%' ? code[i] : code.find('[', i) < i + 4 ? ']' : ')';
+                while (end < code.size() && code[end] != close) end += code[end] == '\\' ? 2 : 1;
+                std::string text = code.substr(i, end + 1 - i);
+                static const std::regex inserted(R"re(#\{[^}]*\})re");
+                text = std::regex_replace(text, inserted, "*");
+                for (const auto& one : ruby_texts(text, values))
+                    for (const auto& word : split(one, code[i] == '%' ? " " : "\n")) out.push_back(word);
+                i = end + 1;
+            } else if (std::regex_search(rest, m, name)) {
+                if (m[3].length() == 0) out.push_back(m[1].str() + m[2].str());
+                else if (const auto value = values.find(m[3].str()); value != values.end() && !value->second.empty())
+                    for (const auto& word : split(value->second, " ")) out.push_back(word);
+                else out.push_back("*");
+                i += static_cast<size_t>(m.length());
+            } else ++i;
+        }
+        return out;
+    }
+
+    // Lines that belong together become one: open brackets, a comma at the end, a text for the shell with <<~SH.
+    static std::vector<std::string> ruby_lines(const std::string& text) {
+        std::vector<std::string> out;
+        std::istringstream in(text);
+        std::string whole;
+        int brackets = 0;
+        for (std::string line; std::getline(in, line);) {
+            if (line.rfind("__END__", 0) == 0) break;
+            if (line.rfind("=begin", 0) == 0) {
+                while (std::getline(in, line) && line.rfind("=end", 0) != 0) {}
+                continue;
+            }
+            if (trimmed(line).empty() || trimmed(line)[0] == '#') continue;
+            static const std::regex document(R"re(<<[~-]?(['"`]?)([A-Z]\w*)\1)re");
+            std::smatch m;
+            if (line.size() < 4000 && std::regex_search(line, m, document)) {
+                const std::string end = m[2].str();
+                std::string body;
+                for (std::string more; std::getline(in, more) && trimmed(more) != end;) body += trimmed(more) + "\n";
+                for (size_t at = 0; (at = body.find_first_of("\\'\n", at)) != std::string::npos; ++at) {
+                    if (body[at] == '\n') body[at] = ';';
+                    else body.insert(at++, "\\");
+                }
+                line = line.substr(0, static_cast<size_t>(m.position())) + "'" + body + "'" + m.suffix().str();
+            }
+            // A bracket in a regular expression does not wait for the next line.
+            const size_t first = line.find_first_not_of(" \t");
+            if (brackets > 0 && !whole.empty() && first <= whole.find_first_not_of(" \t") && std::string(")]}").find(line[first]) == std::string::npos) {
+                if (whole.size() < 4000) out.push_back(whole);
+                whole.clear(), brackets = 0;
+            }
+            whole += whole.empty() ? line : " " + trimmed(line);
+            char quote = 0;
+            for (size_t i = 0; i < line.size(); ++i) {
+                const char c = line[i];
+                if (c == '\\') ++i;
+                else if (quote) quote = c == quote ? 0 : quote;
+                else if (c == '"' || c == '\'' || c == '`') quote = c;
+                else if (c == '#') break;
+                else if (c == '(' || c == '[') ++brackets;
+                else if ((c == ')' || c == ']') && brackets > 0) --brackets;
+            }
+            const std::string so_far = trimmed(line);
+            if ((brackets > 0 || so_far.back() == ',' || ends_with(so_far, "=>") || so_far.back() == '\\') && whole.size() < 8000 && !ends_with(so_far, "|") && !ends_with(so_far, "{")) {
+                if (whole.back() == '\\') whole.pop_back();
+                continue;
+            }
+            if (whole.size() < 4000) out.push_back(whole);
+            whole.clear(), brackets = 0;
+        }
+        if (whole.size() < 4000 && !whole.empty()) out.push_back(whole);
+        return out;
+    }
+
+    void read_rakefile(const fs::path& file, const fs::path& dir, Rakefile& into, int depth, const std::string& scope = "") {
+        if (depth > 5 || !is_file(file) || !into.read.insert(file.lexically_normal().string()).second) return;
+        static const std::regex task(R"re(^(?:(?:multitask|task|file|rule)\b|(?:[\w:]*(?:Task|Tasks)\w*)\.(?:new|create|define_task|define)\b)(.*)$)re"), space(R"re(^namespace\b(.*?)(?:\bdo\b|[\s)]\{).*$)re"),
+            again(R"re(^Rake::Task\[\s*[:'"]+([\w:-]+)['"]?\s*\]\.(enhance|clear)\b(.*)$)re"), function(R"re(^def\s+(?:self\.)?(\w+[?!]?))re"), value(R"re(^([A-Za-z_]\w*)\s*=\s*(?:%[wi]\[|\[|['"]).*$)re"),
+            set(R"re(^([A-Za-z_]\w*)\s*=(?![=~>]).*$)re"), block(R"re((?:\bdo|\{)\s*(\|[^|]*\|)?\s*(?:;|$))re"), word(R"re(^(?:if|unless|begin|while|until|case|for|class|module)\b)re"), loads(R"re(\b(?:import|load|require|require_relative)\b|\.rake\b)re");
+        struct Block {
+            size_t indent;
+            std::string scope;
+            RakeTask* task;
+            bool configures, ours;  // the block of TestTask.new runs when the file is read, and "unless ENV['TZ']" keeps ours
+        };
+        std::vector<Block> open;
+        for (const std::string& whole : ruby_lines(read_text(file))) {
+            const size_t indent = whole.find_first_not_of(" \t");
+            const std::string line = trimmed(whole);
+            if (std::regex_search(line, std::regex(R"re(^(?:end|\})(?:\W|$))re"))) {
+                size_t at = open.size();
+                while (at > 0 && open[at - 1].indent != indent) --at;
+                if (at > 0) open.resize(at - 1);
+                else if (!open.empty()) open.pop_back();
+                continue;
+            }
+            Block in = open.empty() ? Block{0, scope, nullptr, false, false} : open.back();
+            in.indent = indent;
+            std::smatch m;
+            std::string code = line, rest;
+            bool opens = !ends_with(line, " end") && (std::regex_search(line, block) || std::regex_search(line, word));
+            const bool in_task = in.task && !in.configures;
+            if (!in_task && std::regex_match(line, m, space)) {
+                const Words names = rake_names(m[1].str(), into.values);
+                in.scope += (names.empty() ? "*" : names[0]) + ":";
+            } else if (!in_task && (std::regex_match(line, m, task) || std::regex_match(line, m, again) || std::regex_search(line, m, function))) {
+                const bool more = line.rfind("Rake::Task[", 0) == 0, def = line.rfind("def ", 0) == 0;
+                rest = def ? "" : m[m.size() - 1].str();
+                // Its own block: "do |t| ...", "{ ... }"
+                std::string head = rest, body;
+                static const std::regex start(R"re((?:\bdo\b|[\s)]\{)\s*(?:\|[^|]*\|)?\s*;?)re");
+                std::smatch b;
+                if (std::regex_search(rest, b, start)) head = b.prefix().str(), body = b.suffix().str();
+                if (more && m[2] == "clear") {
+                    const std::string name = in.scope + m[1].str();
+                    for (auto& t : into.tasks)
+                        if (t.name == name || t.name == m[1].str()) t.needs.clear(), t.body.clear();
+                    continue;
+                }
+                RakeTask made;
+                made.file = file, made.scope = in.scope;
+                size_t arrow = head.find("=>");
+                static const std::regex key(R"re(^[\s(]*(?:\w+[?!]?|"[^"]*"|'[^']*'):\s)re");
+                std::smatch k;
+                if (arrow == std::string::npos && std::regex_search(head, k, key)) arrow = static_cast<size_t>(k.length()) - 1;
+                const Words names = def ? Words{"def " + m[1].str()} : more ? Words{m[1].str()} : rake_names(head.substr(0, arrow), into.values);
+                in.configures = !def && !more && line.find('.') < line.find_first_of(" (");
+                const std::string usual = line.find("Test") < line.find('.') ? "test" : line.find("Cucumber") < line.find('.') ? "cucumber" : "spec";
+                if (def) made.name = names[0];
+                else if (line.rfind("rule", 0) == 0) made.name = "*" + (names.empty() ? "" : names[0]);  // rule '.o' => '.c'
+                else made.name = (more ? "" : in.scope) + (!names.empty() ? names[0] : in.configures ? usual : "*");
+                if (arrow != std::string::npos) made.needs = rake_names(head.substr(arrow + (head[arrow] == '=' ? 2 : 0)), into.values);
+                else if (more) made.needs = rake_names(head, into.values);
+                into.tasks.push_back(made);
+                in.task = &into.tasks.back(), in.ours = false;
+                static const std::regex endless(R"re(^def\s+[\w.]+[?!]?(?:\([^)]*\))?\s+=\s(.*)$)re");
+                if (def) opens = !ends_with(line, " end");
+                if (def && std::regex_match(line, b, endless)) body = b[1].str(), opens = false;
+                if (body.find_first_not_of(" ") != std::string::npos && !opens) in.task->body.push_back(body);
+                code.clear();
+            } else if (std::regex_match(line, m, value)) {
+                std::string all;
+                for (const auto& t : line.find('[') < line.find_first_of("'\"") && line.find('%') == std::string::npos ? rake_names(line.substr(line.find('=') + 1), into.values) : ruby_texts(line, into.values)) all += (all.empty() ? "" : " ") + t;
+                into.values[m[1].str()] = all;
+            }
+            if (!in_task && std::regex_match(line, m, set)) into.variables[m[1].str()] = line;
+            if (opens && line.find("TZ") != std::string::npos && names_ours(line) && std::regex_search(line, word)) in.ours = true;
+            if (!in.ours && !code.empty()) {
+                const bool keeps = line.find(" unless ") != std::string::npos && names_ours(line.substr(line.find(" unless ")));
+                if (!in.task || in.configures) {
+                    if (!keeps) ruby_environment(line, file, line.find("ENV") != std::string::npos);
+                    if (std::regex_search(line, loads)) load_rake(line, file, dir, into, depth, line.find("import") == std::string::npos ? in.scope : "");
+                    if (line.find("load_tasks") != std::string::npos) load_rake("'lib/tasks/**/*.rake'", file, dir, into, depth);
+                    static const std::regex deps(R"re(^\w+\.deps\s*(?:=|<<|\+=)(.*)$)re");
+                    if (in.task && std::regex_match(line, m, deps))
+                        for (const auto& n : rake_names(m[1].str(), into.values)) in.task->needs.push_back(n);
+                }
+                if (in.task && !keeps) in.task->body.push_back(line);
+            }
+            if (opens) open.push_back(in);
+        }
+    }
+
+    // import 'tasks/a.rake', Dir.glob(File.join(__dir__, 'tasks', '*.rake')).each { |f| load f }
+    void load_rake(const std::string& line, const fs::path& file, const fs::path& dir, Rakefile& into, int depth, const std::string& scope = "") {
+        static const std::regex inserted(R"re(#\{(?!__dir__)[^}]*\})re");
+        Words texts;
+        std::string joined;
+        for (const auto& t : ruby_texts(std::regex_replace(line, inserted, "*"), into.values)) {
+            joined += (joined.empty() ? "" : "/") + t;
+            for (const auto& one : t.find('{') == std::string::npos ? Words{t} : expand_braces(t)) texts.push_back(one);
+        }
+        texts.push_back(joined);
+        for (const auto& t : texts) {
+            if (t.empty()) continue;
+            for (const auto& from : {dir, file.parent_path(), dir / "lib"}) {
+                const size_t star = t.find('*');
+                if (star == std::string::npos) {
+                    for (const char* end : {"", ".rb", ".rake"}) read_rakefile(from / (t + end), dir, into, depth + 1, scope);
+                    continue;
+                }
+                const size_t slash = t.find_last_of('/', star);
+                const fs::path at = slash == std::string::npos ? from : (from / t.substr(0, slash)).lexically_normal();
+                const bool any = t.back() == '*';  // "tasks/#{name}"
+                if (!any && !ends_with(t, ".rake") && !ends_with(t, ".rb")) continue;
+                std::vector<fs::path> files;
+                std::error_code ec;
+                int looked = 0;
+                for (fs::recursive_directory_iterator it(at, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end && ++looked < 20000; it.increment(ec))
+                    if ((any ? it->path().extension() == ".rake" : it->path().extension() == fs::path(t).extension()) && (t.find("**") != std::string::npos || it->path().parent_path() == at)) files.push_back(it->path());
+                std::sort(files.begin(), files.end());
+                for (const auto& f : files) read_rakefile(f, dir, into, depth + 1, scope);
+            }
+        }
+    }
+
+    void rake(const Words& words, fs::path dir) {
+        Words asked;
+        fs::path file;
+        for (size_t i = 0; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            const bool more = i + 1 < words.size();
+            if ((w == "-f" || w == "--rakefile") && more) file = words[++i];
+            else if (w.rfind("--rakefile=", 0) == 0) file = w.substr(11);
+            else if ((w == "-C" || w == "--directory") && more) dir = (dir / words[++i]).lexically_normal();
+            else if (w[0] != '-' && w.find('=') == std::string::npos) asked.push_back(w.substr(0, w.find('[')));
+        }
+        // It also looks in the folders above.
+        for (fs::path at = dir; file.empty(); at = at.parent_path()) {
+            for (const char* name : {"rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"})
+                if (file.empty() && is_file(at / name)) file = at / name, dir = at;
+            if (at == at.parent_path()) break;
+        }
+        if (file.empty()) return;
+        file = dir / file;
+        for (const auto& w : words)
+            if (w.rfind("TZ=", 0) == 0 || w.rfind("LC_ALL=", 0) == 0) pin(w.substr(0, w.find('=')), file);
+        Rakefile parsed;
+        read_rakefile(file, dir, parsed, 0);
+        load_rake("'rakelib/*.rake'", file, dir, parsed, 0);
+        if (asked.empty()) asked.push_back("default");
+
+        // Rake runs a task once, but "rake a; rake b" can run it twice.
+        std::set<std::string> asked_for;
+        std::set<const RakeTask*> ran;
+        std::function<void(const std::string&, const std::string&, int)> visit = [&](const std::string& name, const std::string& scope, int depth) {
+            if (depth > 100 || !asked_for.insert(scope + " " + name).second) return;
+            // Its own name or one with a *, first in the namespace that asks and then in those around it
+            auto run = [&](const std::string& full, bool open) {
+                bool any = false;
+                for (const auto& t : parsed.tasks) {
+                    const bool put_together = t.name.find('*') != std::string::npos;
+                    if (name.find('*') != std::string::npos) {
+                        if (open || t.name.rfind("def ", 0) == 0 || (!put_together && !fits_glob(t.name, full))) continue;
+                    } else if (put_together != open || !(open ? fits_glob(full, t.name) : t.name == full)) continue;
+                    any = true;
+                    if (!ran.insert(&t).second) continue;
+                    for (const auto& n : t.needs) visit(n, t.scope + n == t.name ? "" : t.scope, depth + 1);  // "task test: :test" means the one outside
+                    for (const auto& line : t.body) rake_line(line, t, dir, parsed, [&](const std::string& n) { visit(n, "", depth + 1); });  // Rake::Task["x"] does not look in the namespace
+                }
+                return any;
+            };
+            const bool top = name.rfind("rake:", 0) == 0;
+            for (const bool open : {false, true})
+                for (std::string at = top ? "" : scope;;) {
+                    if (run(at + (top ? name.substr(5) : name), open)) return;
+                    if (at.empty()) break;
+                    at.pop_back();
+                    at = at.find(':') == std::string::npos ? "" : at.substr(0, at.find_last_of(':') + 1);
+                }
+        };
+        for (const auto& name : asked) visit(name, "", 0);
+    }
+
+    // One line of what a task does
+    void rake_line(const std::string& line, const RakeTask& task, const fs::path& dir, const Rakefile& all, const std::function<void(const std::string&)>& visit) {
+        static const std::regex runs(R"re(`|%x|\b(?:sh|system|popen|capture\w*)\b)re"), says(R"re(^(?:puts|print|warn|raise|abort|desc|fail|p|pp|logger\.\w+)\b)re"), other(R"re((?:Rake(?:::Task|\.application)\[|\binvoke_task[\s(])\s*[:'"]+([\w:-]+)['"]?\s*(?:[\]),]|$))re"), folder(R"re(\b(?:cd|chdir)\b[\s(]*['"]([^'"]+)['"])re");
+        if (std::regex_search(line, says) && !std::regex_search(line, runs)) return;
+        ruby_environment(line, task.file, true);
+        std::smatch m;
+        if (std::regex_search(line, m, other)) visit(m[1].str());
+        else if (const size_t at = line.find("Rake::Task["); at != std::string::npos) {
+            const Words names = rake_names(line.substr(at + 11, line.find(']', at) - at - 11), all.values);
+            visit(names.empty() ? "*" : names[0]);
+        }
+        static const std::regex key(R"re(\bENV\[\s*([A-Za-z_]\w*)\s*\]\s*=(?![=~>]))re");
+        if (std::regex_search(line, m, key))
+            if (const auto name = all.values.find(m[1].str()); name != all.values.end() && (name->second == "TZ" || name->second == "LC_ALL")) pin(name->second, task.file);
+        // "sh COMMAND"
+        for (const auto& [name, value] : all.variables)
+            if (value != line && line.find(name) != std::string::npos && std::regex_search(line, std::regex("(^|[^\\w:'\"])" + name + "\\b")) && once("rake variable " + name + " " + task.name + task.file.string())) rake_line(value, task, dir, all, visit);
+        for (const auto& t : all.tasks)
+            if (t.name.rfind("def ", 0) == 0 && line.find(t.name.substr(4)) != std::string::npos && std::regex_search(line, m, std::regex("(^|[^\\w:'\"])" + t.name.substr(4, t.name.find_first_of("?!") - 4) + "\\b"))) visit(t.name);
+        const Words texts = ruby_texts(line, all.values);
+        std::string joined;
+        for (const auto& t : texts) joined += t + " ";
+        std::vector<fs::path> at = {dir};
+        for (const auto& l : task.body)
+            if (std::regex_search(l, m, folder)) at.push_back((dir / m[1].str()).lexically_normal());
+        for (const auto& d : at) {
+            for (const auto& t : texts) command(t, d, shown(task.file));
+            command(joined, d, shown(task.file));
+        }
     }
 
     // ---- Go
@@ -1851,14 +2271,23 @@ private:
 
     // ---- make
 
+    struct Assignment {
+        std::string name, op, value;
+    };
     struct Rule {
-        std::vector<std::string> needs, recipe, sets;  // sets: "TZ=UTC" for this target
+        std::vector<std::string> needs, recipe;
+        std::vector<Assignment> own;  // variables for this target, such as "test: export TZ = UTC"
+        std::string stem;             // what the % of a static pattern rule stands for
+        bool terminal = false;        // "%::"
     };
     struct Makefile {
         std::map<std::string, std::string> variables;
         std::map<std::string, Rule> rules;
+        std::list<std::pair<std::string, Rule>> patterns;  // "test-%", in their order
         std::string first;
         std::vector<std::string> global;  // variables that go to every recipe
+        std::vector<std::string> goals;   // of the command
+        mutable size_t expanded = 0;      // characters so far. A variable that names itself would never end.
     };
 
     static void assignment(const std::string& name, const std::string& op, const std::string& value, std::vector<std::string>& into) {
@@ -1866,16 +2295,41 @@ private:
         if ((name == "TZ" || name == "LC_ALL") && op != "?" && value.find("$(" + name) == std::string::npos && value.find("${" + name) == std::string::npos) into.push_back(name + "=" + value);
     }
 
+    // Whether `name` fits "test-%", and what the % then stands for
+    static bool fits_pattern(const std::string& name, const std::string& pattern, std::string& stem) {
+        const size_t at = pattern.find('%');
+        if (at == std::string::npos) return stem.clear(), name == pattern;
+        const std::string end = pattern.substr(at + 1);
+        if (name.size() < pattern.size() - 1 || name.compare(0, at, pattern, 0, at) != 0 || !ends_with(name, end.c_str())) return false;
+        stem = name.substr(at, name.size() - at - end.size());
+        return true;
+    }
+
+    static std::string with_stem(std::string text, const std::string& stem) {
+        if (const size_t at = text.find('%'); at != std::string::npos) text.replace(at, 1, stem);
+        return text;
+    }
+
+    // The first `c` outside of $(...)
+    static size_t outside(const std::string& text, char c) {
+        int depth = 0;
+        for (size_t i = 0; i < text.size(); ++i) {
+            if ((text[i] == '(' || text[i] == '{') && i > 0 && (text[i - 1] == '$' || depth > 0)) ++depth;
+            else if ((text[i] == ')' || text[i] == '}') && depth > 0) --depth;
+            else if (text[i] == c && depth == 0) return i;
+        }
+        return std::string::npos;
+    }
+
     void read_makefile(const fs::path& file, const fs::path& dir, Makefile& into, int depth) {
         static const std::regex variable(R"re(^(?:(?:export|override|private)\s+)*([\w.-]+)\s*(\?|::?:?|\+|!)?=\s*(.*)$)re");
-        static const std::regex rule(R"re(^([^:=#\t][^:=]*?)\s*::?(?!=)\s*(.*)$)re");
         std::istringstream in(read_text(file));
-        std::vector<std::string> targets;
-        std::vector<bool> kept;  // one for each open "if": whether it asks for a TZ that is not set
+        std::vector<Rule*> open;  // those that the next lines of a recipe belong to
+        std::vector<bool> kept;   // one for each open "if": whether it asks for a TZ that is not set
         for (std::string line; std::getline(in, line);) {
             for (std::string more; !line.empty() && line.back() == '\\' && std::getline(in, more);) line.back() = ' ', line += trimmed(more);
             if (line[0] == '\t') {
-                for (const auto& t : targets) into.rules[t].recipe.push_back(line.substr(1));
+                for (Rule* r : open) r->recipe.push_back(line.substr(1));
                 continue;
             }
             const std::string t = trimmed(line.substr(0, line.find(" #")));
@@ -1894,58 +2348,193 @@ private:
             }
             const bool skip = std::find(kept.begin(), kept.end(), true) != kept.end();
             std::smatch m;
-            if ((t.rfind("include ", 0) == 0 || t.rfind("-include ", 0) == 0) && depth < 3) {
-                for (const auto& f : split(t.substr(t.find(' ')), " ")) read_makefile(dir / f, dir, into, depth + 1);
+            if (t.rfind("include ", 0) == 0 || t.rfind("-include ", 0) == 0 || t.rfind("sinclude ", 0) == 0) {
+                open.clear();
+                for (const auto& f : split(expand(t.substr(t.find(' ')), into), " \t"))
+                    if (depth < 3)
+                        for (const auto& found_file : files_like(dir / f)) read_makefile(found_file, dir, into, depth + 1);
             } else if (std::regex_match(t, m, variable)) {
-                targets.clear();
+                open.clear();
                 if (!skip) assignment(m[1].str(), m[2].str(), m[3].str(), into.global);
                 const bool ours = (m[1] == "TZ" || m[1] == "LC_ALL") && (m[2] == "?" || skip);  // $(TZ) is then the one we set
                 if (!ours && (m[2] != "?" || !into.variables.count(m[1].str()))) into.variables[m[1].str()] = m[3].str();
-            } else if (std::regex_match(t, m, rule)) {
-                targets = split(expand(m[1].str(), into), " \t");
-                std::string rest = m[2].str(), inline_recipe;
-                std::smatch v;
-                if (std::regex_match(rest, v, variable)) {
-                    for (const auto& target : targets) assignment(v[1].str(), v[2].str(), v[3].str(), into.rules[target].sets);
-                    targets.clear();
-                    continue;
-                }
-                if (const size_t at = rest.find(';'); at != std::string::npos) inline_recipe = rest.substr(at + 1), rest.resize(at);
-                for (const auto& target : targets) {
-                    if (into.first.empty() && target[0] != '.' && target.find('%') == std::string::npos) into.first = target;
-                    Rule& r = into.rules[target];
-                    for (const auto& n : split(expand(rest, into), " \t|")) r.needs.push_back(n);
-                    if (!inline_recipe.empty()) r.recipe.push_back(inline_recipe);
-                }
+            } else if (const size_t colon = outside(t, ':'); colon != std::string::npos && colon > 0 && outside(t, '=') > colon) {
+                std::string left = expand(t.substr(0, colon), into);
+                const std::string rest = trimmed(t.substr(colon + (t[colon + 1] == ':' ? 2 : 1)));
+                if (ends_with(left, "&")) left.pop_back();  // "a b &:" makes both at once
+                read_rule(split(left, " \t"), rest, skip, !kept.empty(), into, open);
+                for (Rule* r : open) r->terminal = t[colon + 1] == ':';
             }
         }
     }
 
-    static std::string expand(std::string s, const Makefile& in) {
-        for (int round = 0; round < 4; ++round) {
+    // `rest` is what stands behind the colon.
+    static void read_rule(const std::vector<std::string>& targets, std::string rest, bool skip, bool perhaps, Makefile& into, std::vector<Rule*>& open) {
+        static const std::regex variable(R"re(^(?:(?:export|override|private)\s+)*([\w.-]+)\s*(\?|::?:?|\+|!)?=\s*(.*)$)re");
+        open.clear();
+        std::smatch v;
+        if (std::regex_match(rest, v, variable)) {
+            Assignment set{v[1].str(), v[2].str(), v[3].str()};
+            // make 4.3 takes TZ out of the environment for "test: TZ ?= UTC", and then for all targets. With "export" it does not.
+            const bool lost = set.name == "TZ" && set.op == "?" && rest.find("export ") == std::string::npos;
+            if (lost) set.op = "", set.value = "";
+            for (const auto& target : targets) {
+                if (skip) continue;
+                if (lost && target.find('%') == std::string::npos) into.global.push_back("TZ="), into.rules[target];
+                else if (target.find('%') == std::string::npos) into.rules[target].own.push_back(set);
+                else into.patterns.push_back({target, {{}, {}, {set}, "", false}});
+            }
+            return;
+        }
+        std::string inline_recipe;
+        if (const size_t at = rest.find(';'); at != std::string::npos) inline_recipe = rest.substr(at + 1) + " ", rest.resize(at);  // also an empty one is a recipe
+        std::string needs = expand(rest, into), form;
+        if (const size_t at = outside(needs, ':'); at != std::string::npos) form = trimmed(needs.substr(0, at)), needs = needs.substr(at + 1);  // "$(TESTS): test-%: run-%"
+        for (const auto& target : targets) {
+            if (target.find('%') != std::string::npos) {
+                const Words asked = split(needs, " \t|");
+                // The same pattern again takes the place of the first, but not behind an "else".
+                if (!perhaps) into.patterns.remove_if([&](const auto& p) { return p.first == target && p.second.own.empty() && p.second.needs == asked && std::find(open.begin(), open.end(), &p.second) == open.end(); });
+                into.patterns.push_back({target, {asked, {}, {}, "", false}});
+                open.push_back(&into.patterns.back().second);
+            } else {
+                if (into.first.empty() && target[0] != '.') into.first = target;
+                Rule& r = into.rules[target];
+                std::string stem;
+                if (!form.empty() && fits_pattern(target, form, stem)) r.stem = stem;
+                for (const auto& n : split(needs, " \t|")) r.needs.push_back(form.empty() ? n : with_stem(n, stem));
+                open.push_back(&r);
+            }
+            if (!inline_recipe.empty()) open.back()->recipe.push_back(inline_recipe);
+        }
+    }
+
+    // "mk/*.mk", with a * in the name only
+    static std::vector<fs::path> files_like(const fs::path& path) {
+        const std::string name = path.filename().string();
+        if (name.find('*') == std::string::npos) return {path};
+        std::vector<fs::path> out;
+        std::error_code ec;
+        for (fs::directory_iterator it(path.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+            if (fits_glob(it->path().filename().string(), name)) out.push_back(it->path());
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+
+    // $(name), or $(name:%.c=%.o)
+    static std::string value_of(std::string name, const Makefile& in, int depth) {
+        if (name.find('$') != std::string::npos) name = expand(name, in, depth + 1);
+        const size_t colon = name.find(':'), equals = colon == std::string::npos ? colon : name.find('=', colon);
+        if (equals == std::string::npos) {
+            const auto v = in.variables.find(name);
+            if (name == "MAKE") return "make";
+            if (v != in.variables.end()) return v->second;
+            return name == "TZ" || name == "LC_ALL" ? "$$" + name : "";  // of the environment
+        }
+        std::string from = trimmed(name.substr(colon + 1, equals - colon - 1)), to = trimmed(name.substr(equals + 1)), out, stem;
+        if (from.find('%') == std::string::npos) from = "%" + from, to = "%" + to;
+        for (const auto& word : split(expand(value_of(name.substr(0, colon), in, depth + 1), in, depth + 1), " \t")) out += (fits_pattern(word, from, stem) ? with_stem(to, stem) : word) + " ";
+        return trimmed(out);
+    }
+
+    static std::string expand(std::string s, const Makefile& in, int depth = 0) {
+        for (int round = 0; round < 4 && depth < 6 && s.size() < 100000 && in.expanded < 2000000; ++round) {
+            in.expanded += s.size();
             std::string out;
             for (size_t i = 0; i < s.size(); ++i) {
-                const char close = i + 1 < s.size() && s[i + 1] == '(' ? ')' : '}';
-                const size_t end = s[i] == '$' && i + 1 < s.size() && (s[i + 1] == '(' || s[i + 1] == '{') ? s.find(close, i) : std::string::npos;
-                if (s[i] == '$' && i + 1 < s.size() && s[i + 1] == '$') {
-                    out += "$$", ++i;
-                    continue;
-                }
-                if (end == std::string::npos) {
+                const char next = i + 1 < s.size() ? s[i + 1] : ' ';
+                if (s[i] != '$') {
                     out += s[i];
-                    continue;
-                }
-                const std::string name = s.substr(i + 2, end - i - 2);
-                const auto v = in.variables.find(name);
-                if (name == "MAKE") out += "make";
-                else if (v != in.variables.end()) out += v->second;
-                else if (name == "TZ" || name == "LC_ALL") out += "$$" + name;  // of the environment
-                i = end;
+                } else if (next == '$') {
+                    out += "$$", ++i;
+                } else if (next == '(' || next == '{') {
+                    const char close = next == '(' ? ')' : '}';
+                    size_t end = s.find(close, i);
+                    // The brackets inside of a function such as $(if $(X),TZ=UTC) are not matched. What follows them stays to be looked at.
+                    const size_t word = s.find_first_not_of("abcdefghijklmnopqrstuvwxyz-", i + 2);
+                    if (word == std::string::npos || word == i + 2 || (s[word] != ' ' && s[word] != '\t')) {
+                        end = i + 1;
+                        for (int open = 1; open > 0 && ++end < s.size();) open += s[end] == next ? 1 : s[end] == close ? -1 : 0;
+                        if (end >= s.size()) end = std::string::npos;
+                    }
+                    if (end == std::string::npos) {
+                        out += s[i];
+                        continue;
+                    }
+                    out += value_of(s.substr(i + 2, end - i - 2), in, depth);
+                    i = end;
+                } else if (const auto v = in.variables.find(std::string(1, next)); v != in.variables.end()) {
+                    out += v->second, ++i;
+                } else out += s[i];
             }
             if (out == s) break;
             s = out;
         }
         return s;
+    }
+
+    // $@, $*, $< and their folders and names
+    static void automatic(Makefile& in, const std::string& target, const std::string& stem, const Words& needs) {
+        std::string all;
+        for (const auto& n : needs) all += (all.empty() ? "" : " ") + n;
+        for (const auto& [sign, value] : {std::pair<std::string, std::string>("@", target), {"*", stem}, {"<", needs.empty() ? "" : needs[0]}, {"^", all}, {"+", all}}) {
+            in.variables[sign] = value;
+            const size_t slash = value.find_last_of('/');
+            in.variables[sign + "D"] = slash == std::string::npos ? "." : value.substr(0, slash);
+            in.variables[sign + "F"] = value.substr(slash + 1);
+        }
+    }
+
+    // Takes the pattern rules for a target that has no recipe of its own: the one with the shortest stem, and
+    // the first one too, because make 3.81 on macOS takes that.
+    std::vector<Rule> pattern_rules(const std::string& target, const Makefile& in, const fs::path& dir, int depth) {
+        // Rules whose needs would have to come from other patterns are the second choice.
+        for (const int deeper : {4, depth})
+            if (const auto fit = fitting_rules(target, in, dir, deeper, depth > 0); !fit.empty()) return fit;
+        return {};
+    }
+
+    std::vector<Rule> fitting_rules(const std::string& target, const Makefile& in, const fs::path& dir, int depth, bool between) {
+        std::vector<std::pair<size_t, Rule>> fit;
+        const size_t slash = target.find_last_of('/');
+        bool specific = false;
+        for (const auto& [pattern, rule] : in.patterns) {
+            if (between && pattern == "%" && !rule.terminal) continue;  // make does not take "%:" for something in between
+            if (!rule.own.empty() || (!rule.needs.empty() && rule.recipe.empty())) continue;
+            const bool with_folder = pattern.find('/') != std::string::npos || slash == std::string::npos;
+            const std::string folder = with_folder ? "" : target.substr(0, slash + 1);
+            Rule r = rule;
+            if (!fits_pattern(target.substr(folder.size()), pattern, r.stem) || r.stem.empty()) continue;
+            if (pattern != "%") specific = true;
+            const size_t length = r.stem.size();
+            bool can = true;
+            for (auto& n : r.needs) {
+                if (n.find('%') != std::string::npos) n = folder + with_stem(n, r.stem);
+                can = can && can_be_made(n, in, dir, depth);
+            }
+            if (!can || (r.needs.empty() && is_there(dir / target))) continue;
+            r.stem = folder + r.stem;
+            fit.emplace_back(pattern == "%" ? std::string::npos : length, r);
+        }
+        // "%:" is out as soon as another pattern has the right name, even if that one cannot be used.
+        if (specific) fit.erase(std::remove_if(fit.begin(), fit.end(), [](const auto& f) { return f.first == std::string::npos && !f.second.terminal; }), fit.end());
+        if (fit.empty()) return {};
+        const auto shortest = std::min_element(fit.begin(), fit.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        std::vector<Rule> out = {shortest->second};
+        if (shortest != fit.begin()) out.push_back(fit.front().second);
+        return out;
+    }
+
+    static bool is_there(const fs::path& path) {
+        std::error_code ec;  // a name can be too long
+        return fs::exists(path, ec);
+    }
+
+    bool can_be_made(const std::string& name, const Makefile& in, const fs::path& dir, int depth) {
+        if (name.find('$') != std::string::npos || in.rules.count(name) || std::find(in.goals.begin(), in.goals.end(), name) != in.goals.end() || is_there(dir / name)) return true;
+        for (const auto& [target, rule] : in.rules)
+            if (std::find(rule.needs.begin(), rule.needs.end(), name) != rule.needs.end()) return true;
+        return depth < 4 && !pattern_rules(name, in, dir, depth + 1).empty();
     }
 
     void make(const Words& words, fs::path dir) {
@@ -1965,22 +2554,65 @@ private:
             if (file.empty() && there.count(name)) file = name;
         if (file.empty()) return;
         Makefile parsed;
+        // "make E=x" wins over the file.
+        auto given = [&] {
+            for (const auto& w : words)
+                if (const size_t equals = w.find('='); equals != std::string::npos && w[0] != '-') parsed.variables[w.substr(0, equals)] = w.substr(equals + 1);
+        };
+        given();
         read_makefile(dir / file, dir, parsed, 0);
+        given();
         if (const auto goal = parsed.variables.find(".DEFAULT_GOAL"); targets.empty()) targets.push_back(goal != parsed.variables.end() ? goal->second : parsed.first);
         const std::string where = shown(dir / file);
-        std::function<void(const std::string&)> visit = [&](const std::string& target) {
+        const Words phony = parsed.rules.count(".PHONY") ? parsed.rules[".PHONY"].needs : Words();
+        // The variables of a target also hold for what it needs. "make a; make b" can make the same thing twice.
+        std::set<std::string> made;
+        std::function<void(const std::string&, const std::map<std::string, std::string>&, int)> visit = [&](const std::string& target, const std::map<std::string, std::string>& around, int depth) {
+            if (depth > 100 || target.size() > 1000 || made.size() > 5000 || !made.insert(target).second) return;
             const auto rule = parsed.rules.find(target);
-            if (rule == parsed.rules.end() || !once((dir / file).string() + ": " + target)) return;
-            for (const auto& s : parsed.global) command(expand(s, parsed), dir, where);
-            for (const auto& s : rule->second.sets) command(expand(s, parsed), dir, where);
-            for (const auto& n : rule->second.needs) visit(n);
-            for (const auto& line : rule->second.recipe) {
-                std::string text = expand(line, parsed);
-                for (size_t at = 0; (at = text.find("$$", at)) != std::string::npos; ++at) text.erase(at, 1);
-                command(text.substr(std::min(text.find_first_not_of("@-+ "), text.size())), dir, where);
+            std::vector<Rule> todo;
+            if (rule != parsed.rules.end()) todo.push_back(rule->second);
+            if ((todo.empty() || todo[0].recipe.empty()) && std::find(phony.begin(), phony.end(), target) == phony.end()) {
+                const auto more = pattern_rules(target, parsed, dir, 0);
+                todo.insert(todo.end(), more.begin(), more.end());
+                if (const auto last = parsed.rules.find(".DEFAULT"); todo.empty() && last != parsed.rules.end() && !is_there(dir / target)) todo.push_back(last->second);
             }
+            if (todo.empty()) return;
+
+            auto variables = around;
+            std::vector<Assignment> own;
+            std::string stem;
+            for (const auto& [pattern, r] : parsed.patterns)
+                if (fits_pattern(target, pattern, stem)) own.insert(own.end(), r.own.begin(), r.own.end());
+            if (rule != parsed.rules.end()) own.insert(own.end(), rule->second.own.begin(), rule->second.own.end());
+            parsed.variables.swap(variables);
+            automatic(parsed, target, "", {});
+            std::vector<std::string> sets = parsed.global;
+            for (const auto& a : own) {
+                assignment(a.name, a.op, a.value, sets);
+                if ((a.name == "TZ" || a.name == "LC_ALL") && a.op == "?") continue;
+                std::string& value = parsed.variables[a.name];
+                if (a.op == "+") value += " " + a.value;
+                else if (a.op != "?" || value.empty()) value = a.value;
+            }
+            for (const auto& s : sets) command(expand(s, parsed), dir, where);
+            const auto here = parsed.variables;
+            for (const auto& r : todo)
+                for (const auto& n : r.needs) visit(n, here, depth + 1);
+            for (const auto& r : todo) {
+                automatic(parsed, target, r.stem, r.needs);
+                for (const auto& line : r.recipe) {
+                    std::string text = expand(line, parsed);
+                    for (size_t at = 0; (at = text.find("$$", at)) != std::string::npos; ++at) text.erase(at, 1);
+                    command(text.substr(std::min(text.find_first_not_of("@-+ "), text.size())), dir, where);
+                }
+            }
+            parsed.variables.swap(variables);
         };
-        for (const auto& t : targets) visit(t);
+        parsed.goals = targets;
+        targets.insert(targets.begin(), file.string());  // make starts with its own file, and "%: x" fits that too
+        const auto all = parsed.variables;
+        for (const auto& t : targets) visit(t, all, 0);
     }
 
     // ---- tox
@@ -2193,6 +2825,7 @@ private:
     }
 
     fs::path base_;
+    std::map<std::string, std::string> variables_;  // A=1 in front of the command, and what was exported before
     std::string django_settings_;  // DJANGO_SETTINGS_MODULE=... in front of the command
     std::set<std::string> done_;
     int depth_ = 0;  // how many commands led to this one
