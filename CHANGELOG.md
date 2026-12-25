@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.7
+
+- Fixed: in a repository with several packages, the report said `NOT APPLIED` because of a package that the command never reached. rsElsewhere now follows Turborepo, Nx, Lerna and pnpm to the packages they run, with `--filter`, `--scope`, tags, `dependsOn` and what the packages use of each other. I asked for the tests of 195 packages and groups in eight repositories with Turborepo. 2.5.6 was too careful 74 times and wrong twice, and now all 195 agree with the list that `turbo` itself prints.
+- Fixed: the report said `passed` although a time zone of the project won over the country
+  - with Turborepo, for a task of the root such as `//#test`, in the folder of a package, and with `--cwd`,
+  - with Nx, for a target with a colon in its name, as in `nx run web:test:unit`, and for `targetDefaults` with a pattern such as `test:*`, for an executor, or in the form of a list,
+  - with pnpm and `--filter-prod`.
+- Reading the configuration of Vitest is up to 8 times faster in the large repositories I tried.
+
 ## 2.5.6
 
 - Fixed: a time zone or language from more places in JavaScript projects won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 214 variants with what the real tools do, in two versions of Jest and of Vitest. New are
