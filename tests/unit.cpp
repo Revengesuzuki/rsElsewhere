@@ -1006,6 +1006,98 @@ static void files_loaded_first() {
     CHECK(zone("cd l && pnpm -r test").empty() && zone("cd l && pytest").empty());
 }
 
+// Where the tool that starts the tests sets TZ. Each of the first ones read "passed" with the real tool before 2.5.2.
+static void set_by_the_tool() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    auto zone = [&](const std::string& c) { return by(c).zone; };
+
+    // As CMake 3.28 writes it
+    write("c1/CTestTestfile.cmake", "# TZ=UTC\nadd_test([=[a b]=] \"sh\" \"-c\" \"echo \\\"TZ=UTC\\\" (\")\n"
+          "set_tests_properties([=[a b]=] PROPERTIES  ENVIRONMENT \"A=1;MY_TZ=UTC\" _BACKTRACE_TRIPLES \"/x/CMakeLists.txt;5;add_test\")\nsubdirs(\"sub\")\n");
+    write("c1/sub/CTestTestfile.cmake", "add_test([=[two]=] \"true\")\nset_tests_properties([=[two]=] PROPERTIES  ENVIRONMENT \"A=1;TZ=UTC;LC_ALL=C\")\n");
+    write("c1/Makefile", "test:\n\t@echo \"Running tests...\"\n\t/usr/bin/ctest --force-new-ctest-process $(ARGS)\n");
+    const std::string sub = "c1/sub/CTestTestfile.cmake";
+    CHECK(zone("ctest --test-dir c1") == sub && by("cd c1 && ctest").language == sub && zone("make -C c1 test") == sub);
+    CHECK(zone("cmake --build c1 --target test") == sub && zone("ninja -C c1 test") == sub && zone("cmake --build c1").empty());
+    CHECK(zone("ctest --test-dir c1 -R two") == sub && zone("ctest --test-dir c1 -R '^a'").empty() && zone("ctest --test-dir c1 -E two").empty());
+    write("c2/CTestTestfile.cmake", "set_tests_properties(a PROPERTIES ENVIRONMENT_MODIFICATION \"TZ=set:UTC\")\n");
+    write("c3/CTestTestfile.cmake", "set_tests_properties(a PROPERTIES ENVIRONMENT_MODIFICATION \"TZ=reset:\")\n");
+    write("c4/CTestTestfile.cmake", "add_test(a \"/usr/bin/cmake\" \"-E\" \"env\" \"TZ=UTC\" \"./a\")\n");
+    CHECK(!zone("ctest --test-dir c2").empty() && zone("ctest --test-dir c3").empty() && !zone("ctest --test-dir c4").empty());
+    // Not configured yet
+    write("c5/CMakeLists.txt", "add_subdirectory(t)\n");
+    write("c5/t/CMakeLists.txt", "gtest_discover_tests(t\n  PROPERTIES\n    ENVIRONMENT \"TZ=UTC\")  # a (\n");
+    CHECK(zone("cd c5 && cmake -B build && ctest --test-dir build") == "c5/t/CMakeLists.txt" && zone("cd c5 && cmake -B build && cd build && ctest") == "c5/t/CMakeLists.txt");
+
+    write("r1/.cargo/config.toml", "[build]\njobs = 1\n[env]\nTZ = { value = \"UTC\", force = true }\n");
+    write("r1/sub/.cargo/config.toml", "[env]\nTZ = \"UTC\"\n");
+    write("r2/.cargo/config", "[env.TZ]\nvalue = \"UTC\"\nforce = true\n");
+    write("r3/.cargo/config.toml", "env.TZ.value = \"UTC\"\nenv.TZ.force = true\n");
+    write("r4/.cargo/config.toml", "[env]\nTZ = { value = \"UTC\", force = false }\nA = { value = \"1\", force = true }\n");
+    CHECK(zone("cd r1 && cargo test") == "r1/.cargo/config.toml" && zone("cd r1/other && cargo nextest run") == "r1/.cargo/config.toml" && zone("cd r1/sub && cargo test").empty());
+    CHECK(zone("cd r2 && cargo test") == "r2/.cargo/config" && !zone("cd r3 && cargo test").empty() && zone("cd r4 && cargo test").empty());
+
+    const std::string py = "import os\nimport nox\n", session = "@nox.session\n";
+    write("n1/noxfile.py", py + "nox.options.sessions = [\"tests\"]\n" + session + "def tests(session):\n    session.run(\n        \"pytest\",\n        env={\n            \"TZ\": \"UTC\",\n        },\n    )\n" +
+          session + "def docs(session):\n    session.run(\"pytest\", env={\"TZ\": os.environ.get(\"TZ\", \"UTC\")})\n" +
+          "@nox.session(name=\"lint\")\ndef check(session):\n    session.env[\"TZ\"] = \"UTC\"\n");
+    CHECK(zone("cd n1 && nox") == "n1/noxfile.py" && zone("cd n1 && nox -s tests-3.12") == "n1/noxfile.py" && zone("cd n1 && nox -s docs").empty() && zone("cd n1 && nox -s lint") == "n1/noxfile.py");
+    write("n2/noxfile.py", py + "if \"TZ\" not in os.environ:\n    os.environ[\"TZ\"] = \"UTC\"\n" + session + "def tests(session):\n    session.chdir(\"app\")\n    session.run(\"python\", \"-m\", \"pytest\")\n");
+    CHECK(zone("cd n2 && nox").empty());
+    write("n2/app/conftest.py", "import os, time\nos.environ['TZ'] = 'UTC'\ntime.tzset()\n");
+    CHECK(zone("cd n2 && nox") == "n2/app/conftest.py");
+    write("n3/noxfile.py", py + "os.environ[\"TZ\"] = \"UTC\"\n" + session + "def tests(session):\n    session.run(\"pytest\")\n");
+    CHECK(zone("cd n3 && nox -f noxfile.py") == "n3/noxfile.py");
+
+    write("j1/justfile", "zone := \"UTC\"\nalias t := test\n# TZ=UTC\ntest *args: (build \"x\")\n    TZ={{zone}} pytest\nbuild x:\n    TZ=UTC date\nfree: build\n    export TZ=UTC\n    pytest\n");
+    CHECK(zone("cd j1 && just") == "j1/justfile" && zone("cd j1/sub && just t") == "j1/justfile" && zone("just -f j1/justfile free").empty());
+    write("j2/.justfile", "export TZ := env(\"TZ\", \"UTC\")\ntest:\n    TZ={{TZ}} pytest\n");
+    write("j3/Justfile", "export TZ := 'America/Denver'\ntest:\n    pytest\n");
+    write("j4/justfile", "set dotenv-load\ntest:\n    pytest\n[env(\"TZ\", \"UTC\")]\nattribute:\n    pytest\nparameter $TZ=\"UTC\":\n    pytest\nscript:\n    #!/bin/sh\n    export TZ=UTC\n    pytest\nbun:\n    bun test\n");
+    write("j4/.env", "TZ=UTC\n");
+    write("j5/justfile", "set dotenv-override := true\nimport 'more.just'\n");
+    write("j5/more.just", "test:\n    pytest\n");
+    write("j5/.env", "export LC_ALL=C\nTZ = \"UTC\"\n");
+    CHECK(zone("cd j2 && just test").empty() && zone("cd j3 && just test") == "j3/Justfile" && zone("cd j4 && just test").empty() && by("cd j4 && just bun").bun);
+    for (const char* c : {"attribute", "parameter", "script"}) CHECK(zone(std::string("cd j4 && just ") + c) == "j4/justfile");
+    CHECK(zone("cd j5 && just test") == "j5/.env" && by("cd j5 && just test").language == "j5/.env");
+
+    // uv and Node.js keep what is there, pipenv and the shell do not.
+    write("e1/env.sh", "export TZ=\"${TZ:-UTC}\"\n");
+    write("e1/.env", "A=1\nTZ=UTC\n");
+    for (const char* c : {". ./.env && pytest", "set -a; source .env; pytest", "export $(cat .env | xargs) && pytest", "env $(grep -v '^#' .env | xargs) pytest", "pipenv run pytest"})
+        CHECK(zone(std::string("cd e1 && ") + c) == "e1/.env");
+    for (const char* c : {". ./env.sh && pytest", "pytest", "uv run --env-file .env pytest", "node --env-file=.env --test"}) CHECK(zone(std::string("cd e1 && ") + c).empty());
+
+    const std::string r = "Rscript -e 'testthat::test_dir(\"tests/testthat\")'";
+    int at = 0;
+    auto setup = [&](const std::string& text) {
+        const std::string dir = "t" + std::to_string(++at);
+        write(dir + "/tests/testthat/setup-a.R", text);
+        return by("cd " + dir + " && " + r);
+    };
+    for (const char* t : {"x <- 1\nSys.setenv(A = \"1\", TZ = \"UTC\")\n", "Sys.setenv(\n  \"TZ\" = \"UTC\"\n)\n", "Sys.unsetenv(\"TZ\")", "withr::local_timezone(\"UTC\", teardown_env())\n",
+                          "withr::local_envvar(c(TZ = \"UTC\"), .local_envir = testthat::teardown_env())\n"})
+        CHECK(!setup(t).zone.empty());
+    for (const char* t : {"if (Sys.getenv(\"TZ\") == \"\") Sys.setenv(TZ = \"UTC\")\n", "Sys.setenv(TZ = Sys.getenv(\"TZ\", \"UTC\"))\n", "utc <- function() {\n  Sys.setenv(TZ = \"UTC\")\n}\n",
+                          "Sys.setenv(MY_TZ = \"UTC\")\n# Sys.setenv(TZ = \"UTC\")\n", "withr::local_timezone(\"UTC\")\n", "Sys.setenv(TZ = \"UTC\""})
+        CHECK(setup(t).zone.empty());
+    CHECK(setup("Sys.setlocale(\"LC_ALL\", \"C\")\n").language == "t12/tests/testthat/setup-a.R" && setup("Sys.setlocale(\"LC_ALL\", \"\")\n").language.empty());
+
+    const std::string much(400000, 'x');
+    write("l/CMakeLists.txt", "set(a \"" + much + "\")\nset_tests_properties(a PROPERTIES ENVIRONMENT TZ=UTC)\n");
+    write("l/noxfile.py", "a = '" + much + "'\nos.environ['TZ'] = 'UTC'\n");
+    write("l/justfile", "a := '" + much + "'\ntest:\n    TZ=UTC pytest\n");
+    write("l/tests/testthat/setup.R", "a <- '" + much + "'\nSys.setenv(A = '" + much + "')\nSys.setenv(TZ = 'UTC')\n");
+    write("l/.cargo/config.toml", "a = '" + much + "'\n[env]\nTZ = { value = 'UTC', force = true }\n");
+    for (const std::string& c : {std::string("ctest --test-dir build"), std::string("nox"), std::string("just"), r, std::string("cargo test")}) CHECK(!zone("cd l && " + c).empty());
+}
+
 int main() {
     countries();
     junit();
@@ -1033,6 +1125,7 @@ int main() {
     scripts();
     other_files();
     files_loaded_first();
+    set_by_the_tool();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

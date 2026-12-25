@@ -281,6 +281,16 @@ elif which == "cpp":
         out = run(build, "--countries", "TR", "--", "ctest", code=0)
         assert "did not load rselsewhere.hpp" in out and "time zone passed" in block(out, "Türkiye")
         run(build, "--only", "TR:language", "--", "ctest", code=3)
+    # CTest can set a time zone for a test.
+    with tempfile.TemporaryDirectory() as tmp:
+        for value, code in (("OTHER=1", 1), ("TZ=UTC", 3)):
+            (pathlib.Path(tmp) / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.20)\nproject(z NONE)\nenable_testing()\n"
+                f"add_test(NAME z COMMAND \"{sys.executable}\" -c \"import time; assert time.localtime(0).tm_min == 0\")\n"
+                f"set_tests_properties(z PROPERTIES ENVIRONMENT \"A=1;{value}\")\n")
+            subprocess.run(["cmake", "-B", "build"], cwd=tmp, check=True, capture_output=True)
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "ctest", "--test-dir", "build", code=code)
+            assert ("build/CTestTestfile.cmake fixes the time zone" in out) == (code == 3)
     # A project in C only, already built. ctest builds nothing, so a plain copy needs CMake in the command.
     with tempfile.TemporaryDirectory() as tmp:
         project = pathlib.Path(tmp).resolve() / "c"
@@ -363,6 +373,13 @@ elif which == "rust":
     assert "tests::clean" not in out
     run(cwd, "--", "cargo", "test", "clean", code=0)
     built(cwd, "cargo", "test")
+    # Cargo itself sets this one, and only "force" wins over the country.
+    (cwd / ".cargo").mkdir()
+    for force, code in (("false", 1), ("true", 3)):
+        (cwd / ".cargo/config.toml").write_text('[env]\nTZ = { value = "UTC", force = %s }\n' % force)
+        out = run(cwd, "--only", "NP:zone", "--", "cargo", "test", code=code)
+        assert (".cargo/config.toml fixes the time zone" in out) == (code == 3)
+    shutil.rmtree(cwd / ".cargo")
     # The standard library reads neither setting, so there is nothing to pass.
     (cwd / "Cargo.toml").write_text('[package]\nname = "report"\nversion = "0.0.0"\nedition = "2021"\n')
     (cwd / "src/lib.rs").write_text("#[test]\nfn clean() {}\n")
