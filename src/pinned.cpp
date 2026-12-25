@@ -127,6 +127,80 @@ std::map<std::string, std::vector<std::string>> composer_scripts(const std::stri
     return out;
 }
 
+// The text between the '(' at `open` and its ')', over several lines too. Brackets in quotes do not count.
+std::string in_brackets(const std::string& text, size_t open) {
+    char quote = 0;
+    int depth = 0;
+    for (size_t i = open; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quote) {
+            if (c == '\\') ++i;
+            else if (c == quote) quote = 0;
+        } else if (c == '"' || c == '\'') quote = c;
+        else if (c == '(') ++depth;
+        else if (c == ')' && --depth == 0) return text.substr(open + 1, i - open - 1);
+    }
+    return {};
+}
+
+// The words in quotes, up to `end`.
+Words quoted_words(const std::string& text, size_t from = 0, size_t end = std::string::npos) {
+    Words out;
+    end = std::min(end, text.size());
+    for (size_t i = from; i < end; ++i) {
+        if (text[i] != '"' && text[i] != '\'') continue;
+        const size_t close = text.find(text[i], i + 1);
+        if (close == std::string::npos) break;
+        out.push_back(text.substr(i + 1, close - i - 1));
+        i = close;
+    }
+    return out;
+}
+
+// The commands of a CMake file with their arguments.
+std::vector<std::pair<std::string, Words>> cmake_calls(const std::string& text) {
+    std::vector<std::pair<std::string, Words>> out;
+    std::string word;
+    bool inside = false;
+    int depth = 0;
+    auto end_word = [&] {
+        if (inside && !word.empty()) out.back().second.push_back(word);
+        if (inside) word.clear();
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '#') {
+            i = text.find('\n', i);
+            if (i == std::string::npos) break;
+            end_word();
+        } else if (c == '[' && word.empty() && i + 1 < text.size() && (text[i + 1] == '=' || text[i + 1] == '[')) {  // [=[name]=]
+            const size_t open = text.find('[', i + 1);
+            if (open == std::string::npos) break;
+            const std::string close = "]" + std::string(open - i - 1, '=') + "]";
+            const size_t end = text.find(close, open);
+            if (end == std::string::npos) break;
+            word = text.substr(open + 1, end - open - 1);
+            end_word();
+            i = end + close.size() - 1;
+        } else if (c == '"' && inside) {
+            for (++i; i < text.size() && text[i] != '"'; ++i) {
+                if (text[i] == '\\') ++i;
+                if (i < text.size()) word += text[i];
+            }
+        } else if (c == '(') {
+            if (!inside) out.emplace_back(word, Words()), word.clear(), inside = true;
+            ++depth;
+        } else if (c == ')') {
+            end_word();
+            if (depth > 0 && --depth == 0) inside = false;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            if (inside) end_word();
+            else if (c == '\n') word.clear();
+        } else word += c;
+    }
+    return out;
+}
+
 class Follower {
 public:
     explicit Follower(fs::path dir) : base_(std::move(dir)) {}
@@ -137,11 +211,15 @@ public:
             const Pinned here = pinned_by_command({text}, false);
             if (!here.zone.empty()) found.zone = file;
             if (!here.language.empty()) found.language = file;
-            static const std::regex bun(R"((^|[\s;&|(])bun(\s+-\S+)*\s+test\b)");
-            found.bun |= std::regex_search(text, bun);
+            look_for_bun(text);
         }
         for (const Words& words : commands_in(text)) {
             django_settings_.clear();
+            // export $(cat .env | xargs)
+            for (size_t i = 1; i + 1 < words.size(); ++i)
+                if (words[i].rfind("$(", 0) == 0 && (words[i - 1] == "export" || words[i - 1] == "env"))
+                    for (size_t j = i + 1; j < words.size(); ++j)
+                        if (base_name(words[j]).rfind(".env", 0) == 0) dotenv(dir / words[j]);
             for (size_t i = 0; i < words.size(); ++i) {
                 if (words[i].rfind("DJANGO_SETTINGS_MODULE=", 0) == 0) django_settings_ = words[i].substr(23);
                 if (words[i] == "cd" && i + 1 < words.size()) dir = (dir / words[i + 1]).lexically_normal();  // also as "sh -c cd"
@@ -155,6 +233,14 @@ public:
 private:
     std::string shown(const fs::path& p) const { return p.lexically_normal().lexically_relative(base_.lexically_normal()).string(); }
     bool once(const std::string& what) { return done_.insert(what).second; }
+
+    void look_for_bun(const std::string& text) {
+        static const std::regex bun(R"((^|[\s;&|(])bun(\s+-\S+)*\s+test\b)");
+        found.bun |= std::regex_search(text, bun);
+    }
+
+    // `name` is TZ or LC_ALL
+    void pin(const std::string& name, const fs::path& file) { (name == "TZ" ? found.zone : found.language) = shown(file); }
 
     // Words that can stand before the tool, as in "cross-env A=1 npx jest" and "python -m tox".
     static bool in_front(const std::string& word) {
@@ -193,6 +279,15 @@ private:
         if (tool == "mocha" || tool == "_mocha") return mocha(rest, dir), true;
         if ((tool == "node" || tool == "tsx") && std::find(rest.begin(), rest.end(), "--test") != rest.end()) return loaded_first(rest, dir), true;
         if ((tool == "go" && !rest.empty() && rest[0] == "test") || tool == "gotestsum") return go(rest, dir), true;
+        if (tool == "ctest") return ctest(rest, dir), true;
+        if (tool == "cmake" || tool == "ninja") return build_tool(tool, rest, dir), true;
+        if (tool == "cargo") return cargo(dir), true;
+        if (tool == "nox") return nox(rest, dir), true;
+        if (tool == "just") return just(rest, dir), true;
+        if (tool == "Rscript" || tool == "R") return testthat(rest, dir), true;
+        if ((words[i] == "." || words[i] == "source") && !rest.empty()) return sourced(dir / rest[0], dir), true;
+        // pipenv puts .env over what is there. uv, just and Node.js keep it.
+        if (tool == "pipenv" && !rest.empty() && rest[0] == "run") dotenv(dir / ".env");
         if (words[i].find('=') == std::string::npos && words[i][0] != '-') return shell_script(dir / words[i], dir);
         return false;
     }
@@ -440,6 +535,17 @@ private:
         if (!once(file.lexically_normal().string())) return true;
         for (const char* own : {"$(dirname \"$0\")", "$(dirname $0)", "$(dirname \"${BASH_SOURCE[0]}\")", "$(dirname ${BASH_SOURCE[0]})", "$(dirname \"$BASH_SOURCE\")"})
             for (size_t at; (at = text.find(own)) != std::string::npos;) text.replace(at, std::string(own).size(), file.parent_path().string());
+        shell_text(text, dir, shown(file));
+        return true;
+    }
+
+    // ". ./.env" changes TZ even without "export", because the TZ we set is exported.
+    void sourced(const fs::path& file, const fs::path& dir) {
+        if (is_file(file) && once(file.lexically_normal().string())) shell_text(read_text(file), dir, shown(file));
+    }
+
+    // `where` is the file to name in the report.
+    void shell_text(std::string text, const fs::path& dir, const std::string& where) {
         for (size_t at; (at = text.find("\\\n")) != std::string::npos;) text.replace(at, 2, " ");
 
         std::string kept_out;
@@ -458,13 +564,304 @@ private:
                     bool other = false;
                     for (const char* n : {"date", "git", "touch", "echo", "printf", "tar", "ls", "find", "cp"}) other |= program == n;
                     const Pinned here = other ? Pinned{} : pinned_by_command({all}, false);
-                    if (!here.zone.empty()) found.zone = shown(file);
-                    if (!here.language.empty()) found.language = shown(file);
+                    if (!here.zone.empty()) found.zone = where;
+                    if (!here.language.empty()) found.language = where;
                 }
             if (line == "fi" || ends_with(line, " fi") || ends_with(line, ";fi")) asks = false;
         });
+        look_for_bun(kept_out);
         command(kept_out, dir, "");
-        return true;
+    }
+
+    void dotenv(const fs::path& file) {
+        each_line(read_text(file), [&](std::string line, size_t) {
+            if (line.rfind("export ", 0) == 0) line = trimmed(line.substr(7));
+            const size_t equals = line.find('=');
+            if (equals == std::string::npos) return;
+            const std::string name = trimmed(line.substr(0, equals)), value = trimmed(line.substr(equals + 1));
+            if ((name == "TZ" || name == "LC_ALL") && !value.empty() && value.find("$" + name) == std::string::npos && value.find("${" + name) == std::string::npos) pin(name, file);
+        });
+    }
+
+    // ---- just
+
+    struct Recipe {
+        std::vector<std::string> needs, lines;
+        std::set<std::string> sets;  // [env("TZ", "UTC")] and "test $TZ='UTC':"
+    };
+    struct Justfile {
+        std::map<std::string, std::string> variables;
+        std::map<std::string, Recipe> recipes;
+        std::map<std::string, std::string> aliases, settings;
+        std::set<std::string> exported, unexported;
+        std::string first;
+    };
+
+    // env("TZ", "UTC") and the older env_var_or_default(). Not "America/Denver".
+    static bool asks_env(const std::string& s) { return s.find("env(") != std::string::npos || s.find("env_var") != std::string::npos; }
+
+    static std::string unquoted(const std::string& s) {
+        return s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] ? s.substr(1, s.size() - 2) : s;
+    }
+
+    void read_justfile(const fs::path& file, Justfile& into, int depth) {
+        static const std::regex assigned(R"re(^(export\s+|alias\s+|set\s+)?([\w-]+)\s*:=\s*(.*)$)re"), flag(R"re(^(set|unexport)\s+([\w-]+)$)re");
+        static const std::regex attribute(R"re(\benv\(\s*['"](TZ|LC_ALL)['"])re"), parameter(R"re(\$(TZ|LC_ALL)\s*=\s*([^:]*))re");
+        std::istringstream in(read_text(file));
+        Recipe* current = nullptr;
+        std::set<std::string> attributes;
+        for (std::string line; std::getline(in, line);) {
+            const std::string t = trimmed(line);
+            if (t.empty() || t.size() > 4000) continue;
+            if (line[0] == ' ' || line[0] == '\t') {
+                if (current) current->lines.push_back(t);
+                continue;
+            }
+            current = nullptr;
+            std::smatch m;
+            if (t[0] == '#') continue;
+            if (t[0] == '[') {
+                if (std::regex_search(t, m, attribute)) attributes.insert(m[1].str());
+            } else if (std::regex_match(t, m, flag)) {
+                if (m[1] == "set") into.settings[m[2].str()] = "true";
+                else into.unexported.insert(m[2].str());
+            } else if (std::regex_match(t, m, assigned)) {
+                const std::string kind = trimmed(m[1].str()), name = m[2].str(), value = m[3].str();
+                (kind == "alias" ? into.aliases : kind == "set" ? into.settings : into.variables)[name] = unquoted(value);
+                if (kind == "export") into.exported.insert(name);
+            } else if (t.rfind("import", 0) == 0) {
+                if (const Words name = quoted_words(t); !name.empty() && depth < 3) read_justfile(file.parent_path() / name[0], into, depth + 1);
+            } else if (const size_t colon = t.rfind(':'); colon != std::string::npos) {
+                const std::string head = t.substr(0, colon);
+                const Words words = split(head, " \t");
+                if (words.empty()) continue;
+                const std::string name = words[0][0] == '@' ? words[0].substr(1) : words[0];
+                current = &into.recipes[name];
+                *current = {split(t.substr(colon + 1), " \t()&"), {}, attributes};
+                if (std::regex_search(head, m, parameter) && !asks_env(m[2].str())) current->sets.insert(m[1].str());
+                attributes.clear();
+                if (into.first.empty() && depth == 0) into.first = name;
+            }
+        }
+    }
+
+    void just(const Words& words, fs::path dir) {
+        fs::path file;
+        Words chosen;
+        for (size_t i = 0; i < words.size(); ++i) {
+            const std::string& w = words[i];
+            if ((w == "-f" || w == "--justfile") && i + 1 < words.size()) file = dir / words[++i];
+            else if ((w == "-d" || w == "--working-directory") && i + 1 < words.size()) dir = (dir / words[++i]).lexically_normal();
+            else if (w[0] != '-' && w.find('=') == std::string::npos) chosen.push_back(w);
+        }
+        if (file.empty()) {
+            // It looks in the folders above too, and starts the recipes where the file is.
+            for (fs::path at = dir.lexically_normal(); file.empty(); at = at.parent_path()) {
+                std::error_code ec;
+                for (fs::directory_iterator it(at, ec), end; !ec && it != end; it.increment(ec)) {
+                    std::string name = it->path().filename().string();
+                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+                    if (name == "justfile" || name == ".justfile") file = it->path(), dir = at;
+                }
+                if (at == at.parent_path()) break;
+            }
+        }
+        Justfile parsed;
+        if (!is_file(file)) return;
+        read_justfile(file, parsed, 0);
+
+        for (const char* name : {"TZ", "LC_ALL"}) {
+            const auto v = parsed.variables.find(name);
+            const bool handed_on = parsed.exported.count(name) || parsed.settings["export"] == "true";
+            if (parsed.unexported.count(name) || (v != parsed.variables.end() && handed_on && !asks_env(v->second))) pin(name, file);
+        }
+        if (parsed.settings["dotenv-override"] == "true") {
+            const std::string path = parsed.settings["dotenv-path"], name = parsed.settings["dotenv-filename"];
+            dotenv(dir / (!path.empty() ? path : !name.empty() ? name : ".env"));
+        }
+        auto expand = [&](std::string s) {
+            for (size_t at = 0, end; (at = s.find("{{", at)) != std::string::npos && (end = s.find("}}", at)) != std::string::npos;) {
+                const std::string name = trimmed(s.substr(at + 2, end - at - 2));
+                const auto v = parsed.variables.find(name);
+                std::string value = v != parsed.variables.end() ? v->second : name;
+                if (asks_env(value) && value.find("TZ") != std::string::npos) value = "$TZ";
+                if (asks_env(value) && value.find("LC_ALL") != std::string::npos) value = "$LC_ALL";
+                s.replace(at, end + 2 - at, value);
+                at += value.size();
+            }
+            return s;
+        };
+        std::function<void(const std::string&)> visit = [&](const std::string& name) {
+            const auto alias = parsed.aliases.find(name);
+            const auto recipe = parsed.recipes.find(alias != parsed.aliases.end() ? alias->second : name);
+            if (recipe == parsed.recipes.end() || !once(file.string() + ": " + recipe->first)) return;
+            for (const auto& n : recipe->second.sets) pin(n, file);
+            for (const auto& n : recipe->second.needs) visit(n);
+            std::string text;
+            for (const auto& line : recipe->second.lines) text += expand(line) + "\n";
+            if (text.rfind("#!", 0) == 0) return shell_text(text, dir, shown(file));
+            for (size_t at; (at = text.find("\\\n")) != std::string::npos;) text.replace(at, 2, " ");
+            each_line(text, [&](const std::string& line, size_t) {
+                const std::string plain = line.substr(std::min(line.find_first_not_of("@- "), line.size()));
+                // Each line has a shell of its own, so "export TZ=UTC" alone does nothing.
+                if (plain.rfind("export ", 0) != 0 || plain.find_first_of(";&") != std::string::npos) shell_text(plain, dir, shown(file));
+            });
+        };
+        if (chosen.empty()) chosen.push_back(parsed.first);
+        for (const auto& name : chosen) visit(name);
+    }
+
+    // ---- CTest
+
+    void ctest(const Words& words, const fs::path& dir) {
+        fs::path at = dir;
+        std::string only, without;
+        for (size_t i = 0; i + 1 < words.size(); ++i) {
+            if (words[i] == "--test-dir") at = (dir / words[i + 1]).lexically_normal();
+            if (words[i] == "-R" || words[i] == "--tests-regex") only = words[i + 1];
+            if (words[i] == "-E" || words[i] == "--exclude-regex") without = words[i + 1];
+        }
+        auto fits = [](const std::string& name, const std::string& pattern, bool otherwise) {
+            try {
+                return std::regex_search(name.substr(0, 1000), std::regex(pattern));
+            } catch (const std::regex_error&) {  // CMake writes some of them differently
+                return otherwise;
+            }
+        };
+        const std::function<bool(const std::string&)> chosen = [&](const std::string& name) {
+            return (only.empty() || fits(name, only, true)) && (without.empty() || !fits(name, without, false));
+        };
+        if (is_file(at / "CTestTestfile.cmake")) return cmake_file(at / "CTestTestfile.cmake", chosen, 0);
+        // The command makes the build folder itself.
+        cmake_file(is_file(dir / "CMakeLists.txt") ? dir / "CMakeLists.txt" : dir.parent_path() / "CMakeLists.txt", nullptr, 0);
+    }
+
+    // CMakeLists.txt, or the CTestTestfile.cmake that CMake makes from it
+    void cmake_file(const fs::path& file, const std::function<bool(const std::string&)>& chosen, int depth) {
+        if (depth > 12 || !once(file.lexically_normal().string())) return;
+        for (const auto& [name, args] : cmake_calls(read_text(file))) {
+            if (args.empty()) continue;
+            if (name == "subdirs" || name == "add_subdirectory") {
+                for (const auto& folder : args) cmake_file(file.parent_path() / folder / file.filename(), chosen, depth + 1);
+            } else if (name == "include") {
+                cmake_file(file.parent_path() / args[0], chosen, depth + 1);
+            } else if (name == "add_test") {
+                // add_test(NAME x COMMAND env TZ=UTC ./x)
+                bool env = false;
+                for (const auto& a : args) {
+                    env |= base_name(a) == "env";
+                    for (const char* n : {"TZ", "LC_ALL"})
+                        if (env && a.rfind(std::string(n) + "=", 0) == 0 && (!chosen || chosen(args[0]))) pin(n, file);
+                }
+            } else {
+                const auto properties = std::find(args.begin(), args.end(), "PROPERTIES");
+                if (name == "set_tests_properties" && chosen && std::none_of(args.begin(), properties, chosen)) continue;
+                bool change = false, env = false;
+                for (const auto& a : args) {
+                    if (a == "ENVIRONMENT" || a == "ENVIRONMENT_MODIFICATION") env = true, change = a != "ENVIRONMENT";
+                    if (!env) continue;
+                    for (const auto& one : split(a, ";"))
+                        for (const std::string n : {"TZ", "LC_ALL"})
+                            if (one.rfind(n + "=", 0) == 0 && (!change || one.rfind(n + "=set:", 0) == 0 || one.rfind(n + "=unset:", 0) == 0) && one != "LC_ALL=") pin(n, file);
+                }
+            }
+        }
+    }
+
+    // cmake --build build --target test, ninja -C build test
+    void build_tool(const std::string& tool, const Words& words, const fs::path& dir) {
+        fs::path at = dir;
+        bool builds = tool == "ninja", test = false;
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (words[i] == (tool == "ninja" ? "-C" : "--build") && i + 1 < words.size()) at = (dir / words[++i]).lexically_normal(), builds = true;
+            else test |= words[i] == "test" || words[i] == "--target=test";
+        }
+        if (builds && test && is_file(at / "CTestTestfile.cmake")) ctest({}, at);
+    }
+
+    // ---- Cargo
+
+    // [env] in .cargo/config.toml, of this folder or one above. Only "force = true" wins over what is there.
+    void cargo(const fs::path& dir) {
+        std::set<std::string> seen;
+        auto look = [&](const fs::path& folder) {
+            for (const char* f : {"config", "config.toml"}) {
+                const fs::path file = folder / f;
+                std::string section;
+                std::map<std::string, bool> forced;
+                each_line(read_text(file), [&](const std::string& line, size_t) {
+                    if (line[0] == '[') {
+                        section = line.substr(1, line.find(']') - 1) + ".";
+                        return;
+                    }
+                    const size_t equals = line.find('=');
+                    if (equals == std::string::npos) return;
+                    std::string key = section + line.substr(0, equals), value;
+                    for (const char* drop = " \t\"'"; *drop; ++drop) key.erase(std::remove(key.begin(), key.end(), *drop), key.end());
+                    for (char c : line.substr(equals + 1))
+                        if (c != ' ' && c != '\t') value += c;
+                    for (const std::string n : {"TZ", "LC_ALL"}) {
+                        if (key == "env." + n) forced[n] |= value.find("force=true") != std::string::npos;
+                        if (key == "env." + n + ".force") forced[n] |= value.rfind("true", 0) == 0;
+                    }
+                });
+                for (const auto& [name, force] : forced)
+                    if (seen.insert(name).second && force) pin(name, file);
+                if (is_file(file)) break;
+            }
+        };
+        for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+            look(at / ".cargo");
+            if (at == at.parent_path()) break;
+        }
+        const std::string home = env_or_empty("CARGO_HOME");
+        look(!home.empty() ? fs::path(home) : fs::path(env_or_empty("HOME")) / ".cargo");
+    }
+
+    // ---- testthat
+
+    void testthat(const Words& words, const fs::path& dir) {
+        std::vector<fs::path> files;
+        for (const fs::path& folder : {dir / "tests/testthat", dir / "testthat", dir.filename() == "testthat" ? dir : fs::path()}) {
+            std::error_code ec;
+            if (folder.empty()) continue;
+            for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+                const std::string name = it->path().filename().string();
+                if ((name.rfind("setup", 0) == 0 || name.rfind("helper", 0) == 0) && (ends_with(name, ".R") || ends_with(name, ".r"))) files.push_back(it->path());
+            }
+        }
+        for (const auto& w : words) {
+            if (ends_with(w, "testthat.R")) files.push_back(dir / w);
+            if (w == "check") files.push_back(dir / "tests/testthat.R");
+        }
+        for (const auto& f : files) r_file(f);
+    }
+
+    // Only what stands at the edge: 'if (Sys.getenv("TZ") == "") Sys.setenv(TZ = "UTC")' keeps ours.
+    void r_file(const fs::path& file) {
+        const std::string text = read_text(file);
+        static const std::regex zone(R"re((?:^|[\s(,"'`])TZ["'`]?\s*=\s*([^,]*))re");
+        for (size_t at = 0; at < text.size(); at = text.find('\n', at), at += at != std::string::npos) {
+            const size_t open = text.find_first_of("(\n", at);
+            if (open == std::string::npos) break;
+            if (text[open] == '\n') continue;
+            std::string name = text.substr(at, open - at);
+            if (const size_t package = name.rfind(':'); package != std::string::npos) name.erase(0, package + 1);
+            const bool local = name == "local_envvar" || name == "local_timezone";
+            if (!local && name != "Sys.setenv" && name != "Sys.unsetenv" && name != "Sys.setlocale") continue;
+            const std::string args = in_brackets(text, open);
+            const Words quoted = quoted_words(args);
+            // Without teardown_env() a local_ function ends with the file.
+            if (args.size() > 4000 || (local && args.find("teardown_env") == std::string::npos)) continue;
+            std::smatch m;
+            if (name == "Sys.setlocale") {
+                if (quoted.size() > 1 && quoted[0] == "LC_ALL" && !quoted[1].empty()) found.language = shown(file);
+            } else if (name == "local_timezone" ? args.find("getenv") == std::string::npos
+                       : name == "Sys.unsetenv" ? std::find(quoted.begin(), quoted.end(), "TZ") != quoted.end()
+                                                : std::regex_search(args, m, zone) && m[1].str().find("getenv") == std::string::npos) {
+                found.zone = shown(file);
+            }
+        }
     }
 
     // ---- Python
@@ -513,6 +910,71 @@ private:
             if (settings.empty() && std::regex_search(text, m, module)) settings = m[1].str();
         }
         if (const fs::path file = python_module(settings, dir); !file.empty()) django_zone(file, dir);
+    }
+
+    // ---- nox
+
+    void nox(const Words& words, const fs::path& dir) {
+        fs::path file = dir / "noxfile.py";
+        Words chosen;
+        bool named = false, listing = false;
+        for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
+            const std::string& w = words[i];
+            if (w[0] == '-') listing = w == "-s" || w == "-e" || w == "--session" || w == "--sessions";
+            else if (listing) chosen.push_back(w), named = true;
+            if ((w == "-f" || w == "--noxfile") && i + 1 < words.size()) file = dir / words[i + 1];
+        }
+        const std::string text = read_text(file);
+        if (!named)
+            if (const size_t at = text.find("nox.options.sessions"); at != std::string::npos) chosen = quoted_words(text, at, text.find_first_of("])", at));
+        auto starts = [&](const std::string& session) {
+            for (const auto& c : chosen)
+                if (c == session || c.rfind(session + "-", 0) == 0 || c.rfind(session + "(", 0) == 0) return true;  // tests-3.12
+            return chosen.empty();
+        };
+
+        static const std::regex set(R"re((?:['"](TZ|LC_ALL)['"]\s*(:|\]\s*=(?!=))|[(,]\s*(TZ|LC_ALL)\s*(=)(?!=))\s*([^,]*))re");
+        static const std::regex own_name(R"re(\bname\s*=\s*['"]([^'"]+)['"])re");
+        bool session = false, function = false, runs = true, by_default = true;
+        std::string name;
+        fs::path in = dir;
+        size_t at = 0;  // of the line in `text`
+        std::istringstream lines(text);
+        for (std::string line; std::getline(lines, line); at += line.size() + 1) {
+            const std::string t = trimmed(line);
+            if (t.empty() || t[0] == '#' || t.size() > 4000) continue;
+            std::smatch m;
+            if (line[0] != ' ' && line[0] != '\t') {
+                if (t[0] == '@') {
+                    session |= t.find("session") != std::string::npos;
+                    if (t.find("default=False") != std::string::npos) by_default = false;
+                    if (std::regex_search(t, m, own_name)) name = m[1].str();
+                    continue;
+                }
+                function = t.rfind("def ", 0) == 0;
+                if (function) {
+                    if (name.empty()) name = trimmed(t.substr(4, t.find('(') - 4));
+                    runs = !session || (starts(name) && (by_default || !chosen.empty()));
+                    in = dir;
+                }
+                if (t[0] != ')') session = false, by_default = true, name.clear();
+            }
+            if (function && !runs) continue;
+            if (std::regex_search(line, m, set)) {
+                const bool assigned = m[2].str() != ":" && !m[2].str().empty(), below = line[0] == ' ' || line[0] == '\t';
+                const std::string value = m[5].str();
+                // "if not os.environ.get('TZ'):" stands in front of an assignment that is further in.
+                if (value.find("environ") == std::string::npos && value.find("getenv") == std::string::npos && (function || !assigned || !below)) pin(m[1].str() + m[3].str(), file);
+            }
+            if (const size_t cd = t.find("session.chdir("); cd != std::string::npos)
+                if (const Words to = quoted_words(t, cd); !to.empty()) in = dir / to[0];
+            if (const size_t run = line.find("session.run("); run != std::string::npos) {
+                const std::string args = in_brackets(text, at + run + 11);
+                std::string whole;
+                for (const auto& w : quoted_words(args, 0, args.find("env="))) whole += w + " ";
+                command(whole, in, shown(file));
+            }
+        }
     }
 
     static fs::path python_module(std::string name, const fs::path& dir) {
