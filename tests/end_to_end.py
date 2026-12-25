@@ -38,6 +38,15 @@ def run(cwd, *args, code):
     return out
 
 
+def leaves_nothing(cwd, *args):
+    """Runs it with a temporary folder of its own, because other tests can use the usual one at the same time."""
+    with tempfile.TemporaryDirectory() as own:
+        env["TMPDIR"] = own
+        run(cwd, *args, code=0)
+        del env["TMPDIR"]
+        assert not list(pathlib.Path(own).glob("rselsewhere-*"))
+
+
 # macOS has no Nepali locale for programs that use the C library.
 mac = sys.platform == "darwin"
 
@@ -796,9 +805,7 @@ elif which == "places":
         out = run(tmp, *cmd, code=3)
         assert "NOT APPLIED" in out and "passed" not in block(out, "temp with space")
         # What a script without quotes writes next to the folder goes away with it.
-        before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
-        run(tmp, "--places", "temp-with-space", "--", "sh", "-c", "echo x > $TMPDIR/x; mktemp -p \"$TMPDIR\" >/dev/null", code=0)
-        assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
+        leaves_nothing(tmp, "--places", "temp-with-space", "--", "sh", "-c", "echo x > $TMPDIR/x; mktemp -p \"$TMPDIR\" >/dev/null")
     assert "NOT APPLIED" in run(fixtures, "--places", "temp-with-space", "--lang", "java", "--", "true", code=3)
     if sys.platform == "linux" and shutil.which("taskset"):
         out = subprocess.run(["taskset", "-c", str(min(os.sched_getaffinity(0))), exe, "--places", "one-cpu", "--", "true"],
@@ -1056,8 +1063,6 @@ elif which == "usage":
     out = run(fixtures, "--countries", "TR:fr,US:fr", "--lang", "python", "--", "true", code=3)
     assert "NOT APPLIED" in out and "passed" not in block(out, "Türkiye")
     assert "for the same reason" in block(out, "United States") and "--only zone" in out
-    before = set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*"))
-    run(fixtures, "--countries", "TR", "--", "true", code=0)
-    assert set(pathlib.Path(tempfile.gettempdir()).glob("rselsewhere-*")) == before
+    leaves_nothing(fixtures, "--countries", "TR", "--", "true")
 else:
     sys.exit(f"unknown test {which}")
