@@ -5,7 +5,6 @@
 #pragma once
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "check.hpp"
@@ -18,13 +17,18 @@ constexpr int kJsonSchema = 1;
 // A JSON string with its quotes. Bytes that are not UTF-8 become U+FFFD.
 std::string json_string(std::string_view text);
 
+struct JsonEntry;
 // A value that was read. Text, numbers, true and false are all in `text`.
 struct Json {
     std::string text;
     bool null = true;
-    std::vector<std::pair<std::string, Json>> inside;  // an object, or an array with empty names
+    std::vector<JsonEntry> inside;  // an object, or an array with empty names
 
     const Json& operator[](std::string_view name) const;
+};
+struct JsonEntry {  // not std::pair, which clang refuses for a type that is not complete yet
+    std::string first;
+    Json second;
 };
 // An empty value if the text is not JSON.
 Json parse_json(std::string_view text);

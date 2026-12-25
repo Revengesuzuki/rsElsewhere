@@ -4,9 +4,10 @@
 
 #include "json.hpp"
 
-#include <cctype>
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <utility>
 
 namespace rse {
 namespace {
@@ -151,7 +152,7 @@ private:
                     if (!take(':')) ok_ = false;
                 }
                 if (!ok_) return v;
-                v.inside.emplace_back(std::move(name), value(depth + 1));
+                v.inside.push_back({std::move(name), value(depth + 1)});
             } while (ok_ && take(','));
             if (!take(close)) ok_ = false;
             return v;
