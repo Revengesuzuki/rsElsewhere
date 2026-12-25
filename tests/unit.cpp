@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Additional terms: see NOTICE
 
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -1319,6 +1320,87 @@ static void toml_and_projects() {
     for (const char* c : {"tox", "jest", "nx t l"}) CHECK(!zone(std::string("cd l && ") + c).empty());
 }
 
+// Rules of make with a %, tasks of Rake, and an "include" of CMake presets with a variable. Compared with the real tools before 2.5.5.
+static void patterns_and_tasks() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    int at = 0;
+    auto pins = [&](const std::string& name, const std::string& text, const std::string& command) {
+        const std::string dir = name + std::to_string(++at);
+        write(dir + "/" + name, text);
+        return by("cd " + dir + " && " + command).zone == dir + "/" + name;
+    };
+    auto make = [&](const std::string& text, const std::string& target = "") { return pins("Makefile", text, "make " + target); };
+    const std::string utc = "\tTZ=UTC pytest\n", ours = "\tpytest\n";
+    CHECK(make("test-%:\n" + utc, "test-a") && !make("test-%:\n" + ours + "run-%:\n" + utc, "test-a") && make("all: test-a\ntest-%:\n" + utc) && make("%:\n" + utc, "a"));
+    CHECK(make("T = a b\nall: $(T:%=test-%)\ntest-%:\n" + utc) && make("T = a.c\nall: ${T:.c=.run}\n%.run:\n" + utc) && make("P = t\nT = a\nall: $(T:%=$(P)-%)\nt-%:\n" + utc));
+    // Static pattern rules
+    CHECK(make("T = test-a\nall: $(T)\n$(T): test-%:\n" + utc) && make("all: test-a\ntest-a: test-%: run-%\nrun-a:\n" + utc) && !make("all: test-a\ntest-a: test-%: run-%\nrun-a:\n" + ours + "run-b:\n" + utc));
+    // The shortest stem, then the order. Rules whose needs cannot be made do not count.
+    CHECK(make("%-unit:\n" + ours + "test-u%:\n" + utc, "test-unit") && !make("t%-ab:\n" + ours + "tx%ab:\n" + utc, "tx-ab") && !make("test-%: %.none\n" + utc + "test%:\n" + ours, "test-a"));
+    CHECK(make("%.a: %.b\n" + utc + "%.b:\n\ttouch $@\n", "x.a") && !make("test-%:\n" + utc + "test-a:\n" + ours, "test-a") && make("test-%:\n" + utc + "test-a: b\nb:\n\ttrue\n", "test-a"));
+    CHECK(!make("test-%:\n" + utc + "test-%:\n" + ours, "test-a") && !make(".PHONY: test-a\ntest-%:\n" + utc + "test-a:\n", "test-a") && make("t/test-%:\n" + utc, "t/test-a") && make("test-%:\n" + utc, "t/test-a"));
+    CHECK(make("test-%:\n\t$(MAKE) $*\na:\n" + utc + "b:\n" + ours, "test-a") && make("test-%:\n\t$(MAKE) x-$@\nx-test-a:\n" + utc, "test-a") && make("t/%:\n\t$(MAKE) $(*F)\na:\n" + utc, "t/x/a"));
+    CHECK(!make("test-%:\n\t$(MAKE) $*\na:\n" + utc + "b:\n" + ours, "test-b") && !make("test-%:\n\tTZ=$$TZ pytest\n", "test-a"));
+    // "%:" does not count next to another pattern with the right name, nor for something in between.
+    CHECK(!make("%:\n" + utc + "test-%: x\n" + ours, "test-a") && make("t: u-a\n%: ;\n%-a: a b\n" + ours + "b: ;\nx-%: run\n" + ours + "u-%: x-%\n" + utc + "run: ;\n", "t"));
+    // Variables of a pattern or a target, which also hold for what it needs
+    CHECK(make("test-%: export TZ = UTC\ntest-a:\n" + ours, "test-a") && !make("test-%: export TZ ?= UTC\ntest-a:\n" + ours, "test-a") && !make("test-%: export TZ = UTC\nrun:\n" + ours, "run"));
+    CHECK(make("all: E = TZ=UTC\nall: test\ntest:\n\t$(E) pytest\n") && !make("all: test\nx: E = TZ=UTC\ntest:\n\t$(E) pytest\n") && make(".DEFAULT:\n" + utc, "a"));
+    // "make a; make b" makes "run" twice, each time with other variables.
+    CHECK(make("a: run\nb: E = TZ=UTC\nb: run\nrun:\n\t$(E) pytest\n", "a; make b") && make("test-%: x ;\nx:\n" + utc, "test-a"));
+    CHECK(!make(": test-%:\n&: a\n$(X)&: b\ntest-% test-%:\n" + ours + "%-x: %-x-x\n\ttrue\nT = a$(T:%=test-%)\nall: $(T) q-x\n", "all " + std::string(5000, 'a')));  // cut off, or without end
+    CHECK(!make("test-%:\n\t$(MAKE) test-$@$*a\n", "test-a"));  // a name that doubles each time
+    const auto start = std::chrono::steady_clock::now();
+    make("T = a:.${T:.c=.r*un}=U: ${T:.c=.r*un}=UTC p\n%.run::.c=\n" + utc + "all: ${T:.c=.r*un}=U: ${T:.c=.r*un}=UTC p\n%.run::\n" + utc);  // and a variable that does
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
+    CHECK(make("ifdef CI\ntest-%:\n" + utc + "else\ntest-%:\n" + ours + "endif\n", "test-a") && make("E =\ntest-%:\n\t$(E) pytest\n", "E=TZ=UTC test-a"));
+    CHECK(make("a: TZ ?= UTC\nb:\n" + ours, "b") && !make("a: export TZ ?= UTC\nb:\n" + ours, "b") && make("%-a: TZ ?= UTC\nt-a:\n" + ours, "t-a") && !make("%-a: TZ ?= UTC\nb:\n" + ours, "b"));
+    CHECK(make("a:\n\tenv -i A=b pytest\n") && make("a:\n\tenv -u A -i pytest\n") && make("a:\n\tunset A TZ; pytest\n") && !make("a:\n\tunset A; pytest\n") && !make("a:\n\tenv A=b pytest -i\n") && !make("a:\n\tenv -u A pytest\n"));
+    write("mk/Makefile", "D = more\ninclude $(D)/*.mk\ntest:\n" + ours);
+    write("mk/more/zone.mk", "export TZ = UTC\n");
+    CHECK(by("make -C mk test").zone == "mk/Makefile");
+
+    auto rake = [&](const std::string& text, const std::string& tasks = "") { return pins("Rakefile", text, "rake " + tasks); };
+    auto task = [](const std::string& name, const std::string& line) { return "task " + name + " do\n  " + line + "\nend\n"; };
+    const std::string sh = "sh 'TZ=UTC rspec'", plain = "sh 'rspec'", zone = "ENV['TZ'] = 'UTC'";
+    CHECK(rake(task(":default", sh)) && !rake(task(":default", plain) + task(":x", sh)) && rake(task(":default", plain) + task(":x", sh), "x") && rake("task(:default) { sh 'TZ=UTC rspec' }\n"));
+    CHECK(rake(task(":zone", zone) + task("default: :zone", plain)) && !rake(task(":zone", zone) + task(":default", plain)) && rake(task(":zone", zone) + "task :default => [\n  :y,\n  'zone',\n]\ntask :y\n") && rake(task(":zone", zone) + "task default: %w[y zone]\n"));
+    CHECK(rake(task(":x, [:a] => [:zone]", plain) + task(":zone", zone), "'x[1,2]'") && rake(task(":x", sh) + task(":default", "Rake::Task['x'].invoke")) && rake(task(":default", plain) + task(":zone", zone) + "Rake::Task[:default].enhance [:zone]\n"));
+    for (const char* line : {"ENV['TZ'] = ENV['ZONE'] || 'UTC'", "ENV.update('TZ' => 'UTC')", "ENV.delete('TZ')", "system({ 'TZ' => 'UTC' }, 'rspec')", "`TZ=UTC rspec`", "sh %{TZ=UTC rspec}", "sh \"TZ=\\\"UTC\\\" rspec\"", "sh <<~SH\n    TZ=UTC rspec\n  SH",
+                             "zone = 'UTC'\n  sh \"TZ=#{zone} rspec\"", "if true\n    ENV['TZ'] = 'UTC'\n  end", "sh 'env', 'TZ=UTC', 'rspec'", "%w[UTC].each { |z| ENV['TZ'] = z }"})
+        CHECK(rake(task(":default", line)));
+    for (const char* line : {"ENV['TZ'] ||= 'UTC'", "ENV['TZ'] = ENV.fetch('TZ', 'UTC')", "ENV['TZ'] = 'UTC' unless ENV['TZ']", "unless ENV['TZ']\n    ENV['TZ'] = 'UTC'\n  end", "puts 'TZ=UTC'", "# ENV['TZ'] = 'UTC'", "sh \"TZ=#{ENV[\"TZ\"]} rspec\"", "x = ENV['TZ'] == 'UTC'", "sh 'rspec' # TZ=UTC rspec"})
+        CHECK(!rake(task(":default", line)));
+    CHECK(rake("namespace :a do\n  task :x do\n    sh 'TZ=UTC rspec'\n  end\n  task y: :x\nend\n", "a:y") && !rake("namespace :a do\n  task :x do\n    sh 'TZ=UTC rspec'\n  end\nend\ntask :x\n", "x"));
+    CHECK(rake("namespace :a do\n  task x: :x\nend\n" + task(":x", sh), "a:x"));  // the one outside
+    CHECK(rake(task(":x", sh) + "namespace :a do\n  task(:x) { sh 'rspec' }\n  task(:y) { Rake::Task['x'].invoke }\nend\n", "a:y"));
+    CHECK(rake("%w[a b].each do |n|\n  task \"test:#{n}\" do\n    sh 'TZ=UTC rspec'\n  end\nend\n", "test:a") && rake("C = 'TZ=UTC rspec'\n" + task(":default", "sh C")) && !rake("C = 'TZ=UTC rspec'\n" + task(":default", plain)));
+    CHECK(rake("def zone\n  ENV['TZ'] = 'UTC'\nend\n" + task(":default", "zone")) && !rake("def zone\n  ENV['TZ'] = 'UTC'\nend\n" + task(":default", plain)) && rake("Rake::TestTask.new(:t) do |t|\n  ENV['TZ'] = 'UTC'\nend\n"));
+    CHECK(!rake("=begin\nENV['TZ'] = 'UTC'\n=end\ntask :default\n__END__\nENV['TZ'] = 'UTC'\n") && rake(task(":x", "y = 'a' =~ /[\"'(]/") + task(":default", sh)) && rake("task :default\n", "TZ=UTC") && !rake("task a: :b\ntask b: :a\n", "a"));
+    write("rk/Rakefile", "Dir.glob('tasks/*.rake').each { |f| load f }\n");
+    write("rk/tasks/a.rake", task(":a", sh));
+    write("rk/rakelib/b.rake", task(":b", "ENV['LC_ALL'] = 'C'"));
+    write("rk/rakelib/c.rake", task(":c", "ENV['LC_ALL'] = 'C'") + task(":d", "sh 'rake c'") + task(":e", "puts `LC_ALL=C rspec`"));
+    CHECK(by("cd rk && rake a; rake c").language == "rk/rakelib/c.rake" && by("cd rk && rake d").language == "rk/rakelib/c.rake" && by("cd rk && rake e").language == "rk/rakelib/c.rake");
+    CHECK(by("cd rk/tasks && rake a").zone == "rk/tasks/a.rake" && by("cd rk && rake b").zone.empty() && by("rake -C rk b").language == "rk/rakelib/b.rake");
+
+    auto preset = [&](int version, const std::string& include, const std::string& front = "") {
+        const std::string dir = "p" + std::to_string(++at);
+        write(dir + "/CMakePresets.json", "{\"version\": " + std::to_string(version) + ", \"include\": [\"" + include + "\"]}");
+        write(dir + "/more/a.json", R"({"version": 7, "configurePresets": [{"name": "d", "binaryDir": "b"}], "testPresets": [{"name": "t", "configurePreset": "d", "environment": {"TZ": "UTC"}}]})");
+        write(dir + "/more/$b.json", R"({"testPresets": [{"name": "t", "environment": {"TZ": "UTC"}}]})");
+        return !by("cd " + dir + " && " + front + "ctest --preset t").zone.empty();
+    };
+    CHECK(preset(7, "$penv{IN}/a.json", "IN=more ") && preset(7, "$penv{IN}/a.json", "export IN=more; ") && !preset(7, "$penv{IN}/a.json", "IN=more true; ") && !preset(6, "$penv{IN}/a.json", "IN=more ") && preset(7, "more/a$penv{RSE_NOT_SET}.json"));
+    CHECK(preset(9, "${sourceDir}/more/a.json") && preset(9, "${fileDir}/more/a.json") && preset(9, "${sourceParentDir}/${sourceDirName}/more/a.json") && !preset(8, "${sourceDir}/more/a.json"));
+    CHECK(preset(9, "more/${dollar}b.json") && preset(6, "more/$b.json") && !preset(9, "more/${presetName}.json") && !preset(9, "$penv{"));
+}
+
 int main() {
     countries();
     junit();
@@ -1349,6 +1431,7 @@ int main() {
     set_by_the_tool();
     set_by_more_tools();
     toml_and_projects();
+    patterns_and_tasks();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
