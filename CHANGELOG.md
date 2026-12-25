@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.6
+
+- Fixed: a time zone or language from more places in JavaScript projects won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 214 variants with what the real tools do, in two versions of Jest and of Vitest. New are
+  - `projects` of Jest and Vitest that code puts together, such as `names.map(...)`, a variable, a function or a list from another file. Every configuration below that folder counts then,
+  - targets that Nx runs first because of `dependsOn`, and the same in Turborepo and Lerna,
+  - `pretest` and `posttest`, `env: { TZ: zone }` in the configuration of Vitest, and its options `--root` and `--workspace`.
+- Fixed: rsElsewhere crashed if a folder in `projects` or in the workspaces of `package.json` had a `{` without its `}`.
+
 ## 2.5.5
 
 - Fixed: a time zone or language from three more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 469 variants with what the real tools do, and where rsElsewhere calls a setting checked, the tests saw it. New are

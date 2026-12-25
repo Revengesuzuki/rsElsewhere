@@ -101,14 +101,19 @@ std::vector<std::string> expand_braces(const std::string& text) {
 std::regex folder_pattern(std::string glob) {
     if (glob.rfind("./", 0) == 0) glob.erase(0, 2);
     while (!glob.empty() && glob.back() == '/') glob.pop_back();
+    int open = 0;
+    bool braces = true;  // and none without its other half
+    for (char c : glob) open += c == '{' ? 1 : c == '}' ? -1 : 0, braces = braces && open >= 0;
+    braces = braces && open == 0;
     std::string out;
     for (size_t i = 0; i < glob.size(); ++i) {
+        open += glob[i] == '{' ? 1 : glob[i] == '}' ? -1 : 0;
         if (glob.compare(i, 2, "**") == 0) out += ".*", ++i;
         else if (glob[i] == '*') out += "[^/]*";
-        else if (glob[i] == '{') out += "(?:";
-        else if (glob[i] == '}') out += ")";
-        else if (glob[i] == ',') out += "|";
-        else if (std::isalnum(static_cast<unsigned char>(glob[i])) || glob[i] == '/' || glob[i] == '_') out += glob[i];
+        else if (braces && glob[i] == '{') out += "(?:";
+        else if (braces && glob[i] == '}') out += ")";
+        else if (braces && open > 0 && glob[i] == ',') out += "|";
+        else if (std::isalnum(static_cast<unsigned char>(glob[i])) || static_cast<unsigned char>(glob[i]) > 127 || glob[i] == '/' || glob[i] == '_') out += glob[i];
         else out += std::string("\\") + glob[i];
     }
     return std::regex(out);
@@ -357,7 +362,7 @@ private:
     bool start(const Words& words, size_t i, const fs::path& dir) {
         const std::string tool = base_name(words[i]);
         const Words rest(words.begin() + static_cast<long>(i) + 1, words.end());
-        if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1]), true;
+        if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1], false), true;
         if (tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") return package_manager(tool, rest, dir), true;
         if (tool == "npm-run-all" || tool == "run-s" || tool == "run-p") {
             for (const auto& w : rest)
@@ -365,7 +370,7 @@ private:
             return true;
         }
         if (tool == "nx") return nx(rest, dir), true;
-        if (tool == "lerna" || tool == "turbo") return tasks(rest, dir), true;
+        if (tool == "lerna" || tool == "turbo") return tasks(tool, rest, dir), true;
         if (tool == "jest" || tool == "vitest") return test_config(tool, rest, dir), true;
         if (tool == "make" || tool == "gmake") return make(rest, dir), true;
         if (tool == "tox") return tox(rest, dir), true;
@@ -399,12 +404,16 @@ private:
     // ---- package.json
 
     // False when there is no such script. npm-run-all takes "test:*".
-    bool script(const fs::path& dir, const std::string& name) {
+    bool script(const fs::path& dir, const std::string& name, bool around = true) {
         const size_t star = name.find('*');
+        const auto scripts = package_scripts(read_text(dir / "package.json"));
+        around = around && star == std::string::npos && std::any_of(scripts.begin(), scripts.end(), [&](const auto& s) { return s.first == name; });
         bool any = false;
-        for (const auto& [key, body] : package_scripts(read_text(dir / "package.json"))) {
-            if (star == std::string::npos ? key != name : key.rfind(name.substr(0, star), 0) != 0) continue;
-            any = true;
+        for (const auto& [key, body] : scripts) {
+            const bool own = star == std::string::npos ? key == name : key.rfind(name.substr(0, star), 0) == 0;
+            // "npm test" also runs pretest and posttest.
+            if (!own && !(around && (key == "pre" + name || key == "post" + name))) continue;
+            any |= own;
             if (once((dir / "package.json").string() + " " + key)) command(body, dir, shown(dir / "package.json"));
         }
         return any;
@@ -503,9 +512,9 @@ private:
     }
 
     // lerna run test, turbo run test lint
-    void tasks(const Words& words, const fs::path& dir) {
+    void tasks(const std::string& tool, const Words& words, const fs::path& dir) {
         std::vector<std::string> names;
-        bool verb = false;
+        bool verb = false, alone = false;
         for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
             const std::string& w = words[i];
             const size_t equals = w.find('=');
@@ -513,12 +522,40 @@ private:
             if (option == "--filter" || option == "-F" || option == "--scope") {
                 if (equals == std::string::npos) ++i;
             } else if (w[0] == '-') {
-                continue;
+                alone |= w == "--only";
             } else if (!verb && w == "run") {
                 verb = true;
             } else names.push_back(w);
         }
-        for (const auto& n : names) everywhere(dir, "", n);
+        if (tool == "lerna") {
+            for (const auto& n : names) everywhere(dir, "", n);
+            if (Words run = {"run-many", "-t"}; is_file(dir / "nx.json") && !names.empty()) run.insert(run.end(), names.begin(), names.end()), nx(run, dir);
+            return;
+        }
+        // Turborepo also runs what "dependsOn" and "with" name in turbo.json, which a package can have too.
+        std::vector<Json> files;
+        std::vector<fs::path> folders = packages(dir, "");
+        folders.insert(folders.begin(), dir);
+        for (const auto& folder : folders)
+            for (const char* f : {"turbo.json", "turbo.jsonc"})
+                if (is_file(folder / f)) files.push_back(parse_json(read_text(folder / f)));
+        for (size_t i = 0; i < names.size() && i < 1000; ++i) {
+            const size_t sharp = names[i].find('#');  // "web#test", "//#lint" for the root
+            const std::string task = sharp == std::string::npos ? names[i] : names[i].substr(sharp + 1), in = sharp == std::string::npos ? "" : names[i].substr(0, sharp);
+            if (in == "//") script(dir, task);
+            else everywhere(dir, in, task);
+            if (alone) continue;
+            for (const Json& file : files)
+                for (const char* list : {"tasks", "pipeline"})
+                    for (const auto& [key, settings] : file[list].inside) {
+                        if (key != task && !ends_with(key, "#" + task)) continue;
+                        for (const char* kind : {"dependsOn", "with"})
+                            for (std::string need : texts(settings[kind])) {
+                                if (need[0] == '^') need.erase(0, 1);
+                                if (!need.empty() && need[0] != '$' && std::find(names.begin(), names.end(), need) == names.end()) names.push_back(need);
+                            }
+                    }
+        }
     }
 
     // ---- Nx
@@ -582,6 +619,9 @@ private:
                 if (parts.size() > 2) configuration = parts[2];
             } else if (verb != "run-many" && verb != "affected" && wanted.empty()) wanted.push_back(w);
         }
+        nx_alone_ = std::any_of(words.begin(), words.end(), [](const std::string& w) { return w == "--excludeTaskDependencies" || w == "--exclude-task-dependencies"; });
+        std::map<std::string, const NxProject*> before;  // a target can start nx again
+        before.swap(nx_up_);
         const bool many = verb == "run-many" || verb == "affected";
         if (!many && verb != "run" && !verb.empty()) targets = {verb};
 
@@ -600,6 +640,7 @@ private:
             if (!in || std::any_of(without.begin(), without.end(), [&](const auto& n) { return fits(p, n); })) continue;
             for (const auto& t : targets) nx_target(settings, root, all, p, t, configuration);
         }
+        nx_up_.swap(before);
     }
 
     void nx_target(const Json& settings, const fs::path& root, const std::vector<NxProject>& all, const NxProject& p, const std::string& name, const std::string& asked) {
@@ -624,6 +665,10 @@ private:
                 for (size_t at = 0; (at = text.find(macro, at)) != std::string::npos; at += value.size()) text.replace(at, macro.size(), value);
             return text;
         };
+
+        const auto own = package_scripts(read_text(p.folder / "package.json"));
+        if (!target.null || !settings["plugins"].null || std::any_of(own.begin(), own.end(), [&](const auto& s) { return s.first == name; }))
+            nx_needs(settings, root, all, p, target["dependsOn"], defaults["dependsOn"], asked);
 
         const auto [environment, set_in] = option("env");
         for (const std::string n : {"TZ", "LC_ALL"})
@@ -652,18 +697,7 @@ private:
             return config_in(p.folder, runner);
         }
         if (!executor.empty() && executor != "nx:noop") return;
-        // A target that does nothing itself stands for those it depends on.
-        const Json& needs = !target["dependsOn"].null ? target["dependsOn"] : defaults["dependsOn"];
-        if (executor == "nx:noop") {
-            for (const auto& [index, need] : needs.inside) {
-                const std::string n = need.text.empty() ? need["target"].text : need.text;
-                if (n[0] != '^') nx_target(settings, root, all, p, n, asked);
-                else
-                    for (const auto& other : all)
-                        if (&other != &p) nx_target(settings, root, all, other, n.substr(1), asked);
-            }
-            return;
-        }
+        if (executor == "nx:noop") return;
         if (script(p.folder, name)) return;
         // The plugins make a target from the configuration of the test tool.
         for (const auto& [index, plugin] : settings["plugins"].inside) {
@@ -675,17 +709,58 @@ private:
         }
     }
 
+    // The targets that Nx runs first: "unit", "^unit" of the projects this one uses, "b:unit", { "target": "unit", "projects": ["b"] }.
+    // Which projects those are takes the imports of the code, so "^" stands for all others.
+    void nx_needs(const Json& settings, const fs::path& root, const std::vector<NxProject>& all, const NxProject& p, const Json& own, const Json& usual, const std::string& asked) {
+        if (nx_alone_) return;
+        auto start = [&](const NxProject& in, const std::string& n) {
+            if (n.find_first_of("*?{") == std::string::npos) return nx_target(settings, root, all, in, n, asked);
+            const Words forms = expand_braces(n);
+            auto fits = [&](const std::string& name) { return std::any_of(forms.begin(), forms.end(), [&](const auto& f) { return fits_glob(name, f); }); };
+            for (const auto& [name, target] : in.targets.inside)
+                if (fits(name)) nx_target(settings, root, all, in, name, asked);
+            for (const auto& [name, text] : package_scripts(read_text(in.folder / "package.json")))
+                if (fits(name)) nx_target(settings, root, all, in, name, asked);
+        };
+        auto others = [&](const std::string& n) {
+            const auto [first, fresh] = nx_up_.emplace(n + " " + asked, &p);
+            if (!fresh) return first->second == &p ? void() : start(*first->second, n);  // it had all but itself then
+            for (const auto& other : all)
+                if (&other != &p) start(other, n);
+        };
+        auto some = [&](const std::string& which, const std::string& n) {
+            for (const auto& other : all)
+                if (which.rfind("tag:", 0) == 0 || fits_glob(other.name, which) || ends_with(other.name, "/" + which) || other.folder.lexically_relative(root).string() == which) start(other, n);
+        };
+        for (const auto& [index, need] : own.null ? usual.inside : own.inside) {
+            const std::string n = need.text.empty() ? need["target"].text : need.text;
+            if (n.empty()) continue;
+            if (n == "...") nx_needs(settings, root, all, p, usual, usual, asked);  // those of targetDefaults too
+            else if (n[0] == '^') others(n.substr(1));
+            else if (need.text.empty() && need["dependencies"].text == "true") others(n);
+            else if (const Words named = texts(need["projects"]); need.text.empty() && !named.empty()) {
+                for (const auto& which : named) which == "self" ? start(p, n) : which == "dependencies" ? others(n) : some(which, n);
+            } else {
+                start(p, n);
+                if (const size_t colon = n.find(':'); colon != std::string::npos) some(n.substr(0, colon), n.substr(colon + 1));
+            }
+        }
+    }
+
     // ---- Jest and Vitest
 
-    void test_config(const std::string& tool, const Words& words, const fs::path& dir) {
-        std::vector<fs::path> files, folders;
+    void test_config(const std::string& tool, const Words& words, fs::path dir) {
+        std::vector<fs::path> files, folders, lists;
+        const fs::path start = dir;
         only_projects_.clear();
         for (size_t i = 0; i < words.size(); ++i) {
             const size_t equals = words[i].find('=');
             const std::string option = words[i].substr(0, equals);
             const bool more = i + 1 < words.size();
             const std::string value = equals != std::string::npos ? words[i].substr(equals + 1) : more ? words[i + 1] : "";
-            if ((option == "--config" || option == "-c") && !value.empty()) files.push_back(dir / value);
+            if ((option == "--config" || option == "-c") && !value.empty()) files.push_back(start / value);
+            if ((option == (tool == "jest" ? "--rootDir" : "--root") || (option == "-r" && tool == "vitest")) && !value.empty()) dir = (start / value).lexically_normal();
+            if (option == "--workspace" && tool == "vitest") lists.push_back(start / value);
             if (option == "--project" && tool == "vitest") only_projects_.push_back(value);
             if (option == "--projects" && tool == "jest") {
                 if (equals != std::string::npos) folders.push_back(dir / value);
@@ -693,8 +768,9 @@ private:
                     while (i + 1 < words.size() && words[i + 1][0] != '-') folders.push_back(dir / words[++i]);
             }
         }
-        if (files.empty()) config_in(dir, tool);
+        if (files.empty()) config_in(tool == "jest" ? start : dir, tool);
         for (const auto& f : files) config_file(f, dir, tool, 0);
+        for (const auto& f : lists) projects(read_text(f), f.parent_path(), dir, tool, true);
         for (const auto& f : folders) is_file(f) ? config_file(f, f.parent_path(), tool, 0) : config_in(f, tool);
     }
 
@@ -731,29 +807,182 @@ private:
         return text;
     }
 
-    // The folders and configuration files in "projects: [...]"
-    void projects(const std::string& text, const fs::path& dir, const fs::path& root, const std::string& tool) {
-        static const std::regex list(R"re((?:\bprojects|\bworkspace)["']?\s*[:=]\s*\[|\bdefineWorkspace\(\s*\[|\bexport default \[)re");
-        std::vector<std::string> globs;
-        std::smatch m;
-        if (std::regex_search(text, m, list)) {
-            char quote = 0;
-            int depth = 0;
-            std::string word;
-            for (size_t i = static_cast<size_t>(m.position() + m.length()); i < text.size() && depth >= 0; ++i) {
-                const char c = text[i];
-                if (quote) {
-                    if (c != quote) word += c;
-                    else if (quote = 0; depth == 0) globs.push_back(word);
-                } else if (c == '"' || c == '\'' || c == '`') quote = c, word.clear();
-                else depth += c == '[' || c == '{' || c == '(' ? 1 : c == ']' || c == '}' || c == ')' ? -1 : 0;
-            }
-        } else if (const Json all = parse_json(text); !all.inside.empty() && all.inside[0].first.empty()) {  // vitest.workspace.json
-            for (const auto& [none, one] : all.inside) globs.push_back(one.text);
+    // JavaScript without its comments. "packages/*" in quotes is none.
+    static std::string without_comments(const std::string& code) {
+        std::string out;
+        char quote = 0;
+        for (size_t i = 0; i < code.size(); ++i) {
+            const char c = code[i], next = i + 1 < code.size() ? code[i + 1] : ' ';
+            if (quote) {
+                if (c == '\\' && i + 1 < code.size()) out += code[i++];
+                else if (c == quote || (c == '\n' && quote != '`')) quote = 0;
+            } else if (c == '/' && next == '*') {
+                i = std::min(code.find("*/", i + 2), code.size() - 2) + 1;
+                continue;
+            } else if (c == '/' && next == '/') {
+                i = std::min(code.find('\n', i), code.size()) - 1;
+                continue;
+            } else if (c == '"' || c == '\'' || c == '`') quote = c;
+            out += code[i];
         }
+        return out;
+    }
+
+    // What stands behind "projects:", up to the comma or bracket that ends it
+    static std::string value_at(const std::string& code, size_t from) {
+        char quote = 0;
+        int depth = 0;
+        size_t i = from;
+        for (; i < code.size(); ++i) {
+            const char c = code[i];
+            if (quote) {
+                if (c == '\\') ++i;
+                else if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'' || c == '`') quote = c;
+            else if (c == '(' || c == '[' || c == '{') ++depth;
+            else if (c == ')' || c == ']' || c == '}') {
+                if (--depth < 0) break;
+            } else if (depth == 0 && (c == ',' || c == ';')) break;
+            else if (depth == 0 && c == '\n') {
+                // The next line goes on with ".map(...)", or this one is not finished.
+                const size_t next = code.find_first_not_of(" \t\r\n", i), before = code.find_last_not_of(" \t\r\n", i);
+                const bool more = next != std::string::npos && std::string(".?:&|+").find(code[next]) != std::string::npos;
+                if (!more && before != std::string::npos && before >= from && std::string("=>?:&|+").find(code[before]) == std::string::npos) break;
+            }
+        }
+        return trimmed(code.substr(from, i - from));
+    }
+
+    // Takes the texts of a plain list. False if code puts the list together.
+    static bool plain_list(const std::string& value, std::vector<std::string>& globs) {
+        if (value.empty() || value[0] != '[') return false;
+        char quote = 0;
+        int depth = 0;
+        std::string word;
+        size_t i = 0;
+        for (; i < value.size(); ++i) {
+            const char c = value[i];
+            if (quote) {
+                if (c == '$' && quote == '`') return false;
+                if (c != quote) word += c;
+                else if (quote = 0; depth == 1) globs.push_back(word);
+            } else if (c == '"' || c == '\'' || c == '`') quote = c, word.clear();
+            else if (c == '[' || c == '{' || c == '(') ++depth;
+            else if (c == ']' || c == '}' || c == ')') {
+                if (--depth == 0) break;
+            } else if (depth == 1 && c != ',' && !std::isspace(static_cast<unsigned char>(c))) return false;
+        }
+        static const std::regex type(R"re(^\s*(?:(?:as|satisfies)\s.*)?$)re"), folder(R"re(\b(?:root|rootDir)\s*(?::\s*(?!['"\s]|__dirname\b)|[,}]))re"), spread(R"re([{,]\s*\.\.\.)re");
+        const std::string rest = value.substr(std::min(i + 1, value.size()));
+        return rest.size() < 1000 && std::regex_match(rest, type) && !std::regex_search(value, folder) && !std::regex_search(value, spread);
+    }
+
+    // The folders and configuration files in "projects: [...]". `whole` is for a file that is such a list itself.
+    void projects(const std::string& text, const fs::path& dir, const fs::path& root, const std::string& tool, bool whole = false) {
+        std::vector<std::string> globs;
+        if (const Json all = whole ? parse_json(text) : Json(); !all.inside.empty() && all.inside[0].first.empty()) {  // vitest.workspace.json
+            for (const auto& [none, one] : all.inside) globs.push_back(one.text);
+            return project_list(globs, dir, root, tool);
+        }
+        static const std::regex start(R"re((?:\bprojects|\bworkspace)["']?\s*(?::|=(?![=>]))\s*|\bdefineWorkspace\(\s*|\bexport default\s+)re"), shorthand(R"re([{,]\s*(?:projects|workspace)\s*[,}])re"),
+            changed(R"re(\bprojects\s*\.\s*(?:push|unshift|splice)\b)re"), name(R"re(^[A-Za-z_$][\w$]*$)re"), nothing(R"re(^(?:undefined|null|true|false|string\b.*|defineWorkspace\b.*|\{[^]*)?$)re");
+        const std::string code = without_comments(text);
+        bool built = std::regex_search(code, changed), any = false;
+        for (std::sregex_iterator it(code.begin(), code.end(), start), end; it != end; ++it) {
+            const std::string what = it->str();
+            const bool list = what.rfind("export", 0) == 0;
+            if (list && !whole) continue;
+            std::string value = value_at(code, static_cast<size_t>(it->position() + it->length()));
+            // A variable of this file that nothing changes later
+            for (int round = 0; round < 3 && value.size() < 100 && std::regex_match(value, name); ++round) {
+                const std::string own = std::regex_replace(value, std::regex(R"(\$)"), "\\$");
+                const std::regex set("\\b(?:const|let|var)\\s+" + own + R"re((?:\s*:[^=;\n]*)?\s*=\s*)re"), later("(?:^|[^.\\w$])" + own + R"re(\s*(?:\.\s*(?:push|unshift|splice)\b|\[[^\]]*\]\s*=(?!=)))re"), again("(?:^|[^.\\w$])" + own + R"re(\s*=(?![=>]))re");
+                std::smatch m;
+                if (!std::regex_search(code, m, set) || std::regex_search(code, later) || std::distance(std::sregex_iterator(code.begin(), code.end(), again), std::sregex_iterator()) > 1) break;
+                value = value_at(code, static_cast<size_t>(m.position() + m.length()));
+            }
+            if (value.size() < 2000 && std::regex_match(value, nothing)) continue;
+            any = true;
+            if (what[0] == 'w' && value.size() > 2 && (value[0] == '"' || value[0] == '\'') && value.find(value[0], 1) == value.size() - 1) {  // workspace: './projects.ts'
+                const fs::path file = dir / value.substr(1, value.size() - 2);
+                projects(read_text(file), file.parent_path(), root, tool, true);
+            } else if (!plain_list(value, globs)) built = true;
+        }
+        if (!any && std::regex_search(code, shorthand)) built = true;  // from another file
+        if (built) return built_projects(code, dir, root, tool);
+        project_list(globs, dir, root, tool);
+    }
+
+    bool in_repository(const fs::path& folder) const {
+        std::error_code ec;
+        for (fs::path at = folder; at != at.parent_path(); at = at.parent_path())
+            if (fs::exists(at / ".git", ec)) return true;
+        return folder.lexically_relative(base_.lexically_normal()).string().rfind("..", 0) != 0;
+    }
+
+    // Code puts the list together, so every folder and file counts that could be in it.
+    void built_projects(const std::string& code, const fs::path& dir, const fs::path& root, const std::string& tool) {
+        // The names of files in this code and in what it imports: globalSetup: '<rootDir>/setup.js', `packages/${name}/unit.config.js`
+        static const std::regex quoted(R"re((['"`])([^'"`\n]{1,300})\1)re"), inserted(R"re(\$\{[^}]*\})re"), ending(R"re(\.(?:js|ts|mjs|cjs|mts|cts|json)$)re");
+        Words names;
+        std::vector<fs::path> folders = {dir.lexically_normal()};
+        std::vector<std::pair<std::string, fs::path>> texts = {{code, dir}};
+        std::set<std::string> seen;
+        for (size_t t = 0; t < texts.size() && t < 20; ++t) {
+            const auto [text, folder] = texts[t];
+            const std::string used = tool == "jest" ? without_setup_files(text) : text;
+            for (std::sregex_iterator it(used.begin(), used.end(), quoted), end; it != end; ++it) {
+                std::string one = (*it)[2].str();
+                const bool path = one[0] == '.' || one[0] == '<' || one.find("${") != std::string::npos;
+                one = std::regex_replace(one, inserted, "*");
+                // "../packages/" + name. Without a name, "../.." has to stay in the repository, or it leads to the neighbours.
+                std::error_code ec;
+                if (const fs::path outside = (folder / one.substr(0, one.find('*'))).lexically_normal(); one.rfind("..", 0) == 0 && fs::is_directory(outside, ec) && folders.size() < 10 && (one.find_first_not_of("./") < one.find('*') || in_repository(outside))) folders.push_back(outside);
+                const bool full = std::regex_search(one, ending);
+                if (!full && !path) continue;
+                const std::string base = base_name(one);
+                if (base.find_first_not_of("*.") != std::string::npos && names.size() < 200) names.push_back(base);
+                if (one[0] != '.') continue;
+                for (const char* more : {"", ".js", ".ts", ".mjs", ".cjs", ".mts", ".cts", "/index.js", "/index.ts"}) {
+                    const fs::path file = (folder / (one + more)).lexically_normal();
+                    if (!is_file(file)) continue;
+                    if (seen.insert(file.string()).second) texts.emplace_back(without_comments(read_text(file)), file.parent_path());
+                    break;
+                }
+            }
+        }
+
+        std::string what = "projects " + tool;
+        for (const auto& f : folders) what += " " + f.string();
+        for (const auto& n : names) what += " " + n;
+        if (!once(what)) return;
+        std::vector<fs::path> chosen;
+        int looked = 0;
+        for (const auto& from : folders) {
+            std::error_code ec;
+            if (&from != &folders[0]) chosen.push_back(from);
+            for (fs::recursive_directory_iterator it(from, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end && ++looked < 100000; it.increment(ec)) {
+                std::error_code entry;
+                const std::string name = it->path().filename().string();
+                if (it->is_directory(entry)) {
+                    if (it->is_symlink(entry) || name == "node_modules" || name[0] == '.' || it.depth() > 6) it.disable_recursion_pending();
+                    else chosen.push_back(it->path());
+                } else if (std::any_of(names.begin(), names.end(), [&](const std::string& n) {
+                               if (fits_glob(name, n)) return true;
+                               const std::string end = it->path().extension().string();
+                               return (end == ".js" || end == ".ts" || end == ".mjs" || end == ".cjs" || end == ".mts" || end == ".cts") && fits_glob(name, n + end);
+                           })) chosen.push_back(it->path());
+            }
+        }
+        // The projects first, since <rootDir> is their own folder. Then what the code imports.
+        for (const auto& c : chosen) project(c, tool);
+        for (const auto& f : seen) config_file(f, root, tool, 0);
+    }
+
+    void project_list(const std::vector<std::string>& globs, const fs::path& dir, const fs::path& root, const std::string& tool) {
         if (globs.empty()) return;
 
-        std::vector<std::pair<std::regex, bool>> patterns;
+        std::vector<std::pair<std::string, bool>> above;  // "../packages/*"
         for (std::string g : globs) {
             const bool out = !g.empty() && g[0] == '!' && g.compare(0, 2, "!(") != 0;
             if (out) g.erase(0, 1);
@@ -766,19 +995,28 @@ private:
                 g.replace(open > 0 ? open - 1 : 0, close - open + (open > 0 ? 2 : 1), "*");
             const std::string plain = (from / g).lexically_normal().lexically_relative(dir.lexically_normal()).string();
             if (!out && g.find_first_of("*{?") == std::string::npos) project(dir / (plain == "." ? "" : plain), tool);
-            else patterns.emplace_back(folder_pattern(plain), out);
+            else above.emplace_back(plain, out);
         }
-        if (patterns.empty()) return;
+        if (above.empty()) return;
+        size_t up = 0;
+        for (const auto& [plain, out] : above)
+            for (size_t n = 0; plain.compare(3 * n, 3, "../") == 0; ++n) up = std::max(up, n + 1);
+        fs::path from = dir.lexically_normal();
+        if (from.filename().empty()) from = from.parent_path();
+        for (size_t n = 0; n < up; ++n) from = from.parent_path();
+        std::vector<std::pair<std::regex, bool>> patterns;
+        for (const auto& [plain, out] : above) patterns.emplace_back(folder_pattern((dir / plain).lexically_normal().lexically_relative(from).string()), out);
         std::vector<fs::path> chosen;
         std::error_code ec;
-        for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        int looked = 0;
+        for (fs::recursive_directory_iterator it(from, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end && ++looked < 100000; it.increment(ec)) {
             std::error_code entry;
             const std::string name = it->path().filename().string();
             if (it->is_directory(entry) && (it->is_symlink(entry) || name == "node_modules" || name[0] == '.' || it.depth() > 6)) {
                 it.disable_recursion_pending();
                 continue;
             }
-            const std::string path = it->path().lexically_relative(dir).string();
+            const std::string path = it->path().lexically_relative(from).string();
             bool in = false;
             if (path.size() < 1000 && (it->is_directory(entry) || name.find(".config.") != std::string::npos || name.find("jest") != std::string::npos))
                 for (const auto& [pattern, out] : patterns)
@@ -820,8 +1058,9 @@ private:
     }
 
     void config_file(const fs::path& file, const fs::path& root, const std::string& tool, int depth) {
+        if (!is_file(file) || !once(file.lexically_normal().string())) return;
         const std::string raw = read_text(file);
-        if (raw.empty() || !once(file.lexically_normal().string())) return;
+        if (raw.empty()) return;
         std::string text;
         std::istringstream lines(raw);
         for (std::string line; std::getline(lines, line);)
@@ -829,27 +1068,40 @@ private:
 
         // Only if it is written without a condition: ||= and "if (!process.env.TZ)" keep what is there.
         static const std::regex assigned(R"re(process\.env(?:\.|\[['"])(TZ|LC_ALL)(?:['"]\])?\s*=(?!=))re");
-        static const std::regex stubbed(R"re(stubEnv\(\s*['"](TZ|LC_ALL)['"])re"), listed(R"re((?:^|[\s{,'"])(TZ|LC_ALL)['"]?\s*:\s*['"`])re");
+        static const std::regex stubbed(R"re(stubEnv\(\s*['"](TZ|LC_ALL)['"])re"), listed(R"re((?:^|[\s{,'"])(TZ|LC_ALL)['"]?\s*:\s*(?!string\b|undefined\b|null\b)[^\s,}])re"), alone(R"re(\benv\s*:\s*\{(?:[^{}]*[\s,])?(TZ|LC_ALL)\s*[,}])re");
         static const std::regex folder(R"re(\b(root|rootDir)["']?\s*:\s*['"]([^'"\n]{1,300})['"])re");
         const bool config = depth == 0 || text.find("defineConfig") != std::string::npos || text.find("defineProject") != std::string::npos;  // and no setup file
         auto pin = [&](const std::string& name) { (name == "TZ" ? found.zone : found.language) = shown(file); };
         std::istringstream clean(text);
         for (std::string line; std::getline(clean, line);) {
+            if (line.find("TZ") == std::string::npos && line.find("LC_ALL") == std::string::npos) continue;
             std::smatch m;
             if (std::regex_search(line, m, assigned)) {
                 const std::string own = "env." + m[1].str(), before = m.prefix().str(), after = m.suffix().str();  // not "(.*)", which a minified file is too long for
                 if (after.find(own) == std::string::npos && before.find(own) == std::string::npos) pin(m[1].str());
-            } else if (tool == "vitest" && (std::regex_search(line, m, stubbed) || (config && std::regex_search(line, m, listed) && line.find("process.env.") == std::string::npos))) {
+            } else if (static const std::regex lone(R"re(^(TZ|LC_ALL),?$)re"); tool == "vitest" && config && std::regex_match(line, m, lone) && text.find("env") != std::string::npos) {
+                pin(m[1].str());
+            } else if (tool == "vitest" && (std::regex_search(line, m, stubbed) || (config && (std::regex_search(line, m, listed) || std::regex_search(line, m, alone)) && line.find("process.env") == std::string::npos))) {
+                // const tz = process.env.TZ
+                static const std::regex variable(R"re((?:TZ|LC_ALL)['"]?\s*:\s*([A-Za-z_]\w*)\b)re");
+                std::smatch v;
+                if (std::regex_search(line, v, variable) && std::regex_search(text, std::regex("\\b" + v[1].str() + "\\s*=\\s*process\\.env\\b"))) continue;
                 pin(m[1].str());
             }
         }
         if (tool != "jest" && tool != "vitest") return follow_strings(text, file.parent_path(), root, tool, depth);
-        if (depth == 0) projects(text, file.parent_path(), root, tool);
+        // Those of a shared base count from the folder of the first file.
+        const fs::path outer = top_;
+        if (depth == 0) top_ = file.parent_path();
+        const std::string base = file.filename().string();
+        const bool whole = depth == 0 && base.rfind("vitest.workspace.", 0) == 0;
+        if (whole || raw.find("projects") != std::string::npos || raw.find("workspace") != std::string::npos) projects(raw, top_, root, tool, whole);
         if (tool == "jest") text = without_setup_files(text);
         follow_strings(text, file.parent_path(), root, tool, depth);
         // A project in the list can have a folder of its own.
         for (std::sregex_iterator it(text.begin(), text.end(), folder), end; it != end && depth == 0; ++it)
             if (const fs::path at = (file.parent_path() / (*it)[2].str()).lexically_normal(); at != file.parent_path().lexically_normal()) follow_strings(text, at, at, tool, depth);
+        top_ = outer;
     }
 
     // The files that a configuration names, such as globalSetup, setupFiles of Vitest or a shared base.
@@ -2836,6 +3088,9 @@ private:
     std::set<std::string> done_;
     int depth_ = 0;  // how many commands led to this one
     Words only_projects_;  // vitest --project
+    bool nx_alone_ = false;  // nx --excludeTaskDependencies
+    std::map<std::string, const NxProject*> nx_up_;  // the project that asked for "^target" first
+    fs::path top_;         // the folder of the configuration that the command starts with
     std::map<std::string, std::unique_ptr<Json>> read_json_;  // Preset points into these
 };
 

@@ -1304,10 +1304,10 @@ static void toml_and_projects() {
     write("nx/apps/b/package.json", R"({"name": "@x/b", "scripts": {"unit": "TZ=UTC node t.js"}, "nx": {"targets": {"free": {"command": "TZ=UTC node t.js"}}}})");
     write("nx/apps/c/package.json", R"({"name": "c"})");
     write("nx/apps/c/vitest.config.ts", env);
-    for (const char* c : {"nx cmd a", "nx run a:opt", "nx env a", "nx run a:conf:ci", "nx conf a -c ci", "nx conf a --configuration=ci", "nx conf2 a", "nx def a", "nx exec a", "nx all a", "nx up a", "nx jest a", "nx cwd a", "nx test a", "nx vt c", "nx free b", "nx unit @x/b",
+    for (const char* c : {"nx cmd a", "nx run a:opt", "nx env a", "nx run a:conf:ci", "nx conf a -c ci", "nx conf a --configuration=ci", "nx conf2 a", "nx def a", "nx exec a", "nx needs a", "nx all a", "nx up a", "nx jest a", "nx cwd a", "nx test a", "nx vt c", "nx free b", "nx unit @x/b",
                           "nx run-many -t free", "nx run-many --targets=lint,cmd --projects=a", "nx affected -t cmd", "cd apps/a && nx cmd", "cd apps/a && nx run a:cmd"})
         CHECK(!zone(std::string("cd nx && ") + c).empty());
-    for (const char* c : {"nx free a", "nx conf a", "nx own a", "nx needs a", "nx cmd b", "nx vt a", "nx test c", "nx run-many -t free -p a", "nx run-many -t free --exclude=@x/b", "cd apps/a && nx free", "nx reset"}) CHECK(zone(std::string("cd nx && ") + c).empty());
+    for (const char* c : {"nx free a", "nx conf a", "nx own a", "nx needs a --excludeTaskDependencies", "nx cmd b", "nx vt a", "nx test c", "nx run-many -t free -p a", "nx run-many -t free --exclude=@x/b", "cd apps/a && nx free", "nx reset"}) CHECK(zone(std::string("cd nx && ") + c).empty());
 
     CHECK(tox_too_old("4.11.0") && tox_too_old("4.2.8") && !tox_too_old("4.11.1") && !tox_too_old("4.23.2") && !tox_too_old("3.28.0") && !tox_too_old("5.0") && !tox_too_old(""));
 
@@ -1401,6 +1401,92 @@ static void patterns_and_tasks() {
     CHECK(preset(9, "more/${dollar}b.json") && preset(6, "more/$b.json") && !preset(9, "more/${presetName}.json") && !preset(9, "$penv{"));
 }
 
+// Lists of projects that code puts together, targets that others need, pretest and posttest. Compared with the real tools before 2.5.6.
+static void built_lists_and_needs() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto zone = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()).zone; };
+    int at = 0;
+    const std::string set = "process.env.TZ = 'UTC'\n";
+    auto jest = [&](const std::string& text, const std::string& file = "packages/a/jest.config.js", const std::string& other = "", const std::string& code = "") {
+        const std::string dir = "j" + std::to_string(++at);
+        write(dir + "/jest.config.js", text);
+        write(dir + "/packages/b/jest.config.js", "module.exports = {}\n");
+        write(dir + "/" + file, set + "module.exports = {}\n");
+        if (!other.empty()) write(dir + "/" + other, code);
+        return zone("cd " + dir + " && jest") == dir + "/" + file;
+    };
+    for (const char* list : {"['a'].map(n => `<rootDir>/packages/${n}`)", "['a'].map((n) => {\n    return 'packages/' + n;\n  })", "require('fs').readdirSync('packages')\n    .map(n => path.join(__dirname, 'packages', n))", "['packages/b', ...['packages/a']]",
+                             "process.env.CI ? ['packages/b'] : ['packages/a']", "[`${folder}/a`]", "['packages/b'].concat(more)", "getJestProjects()", "await find()", "[{ rootDir: folder, displayName: 'x' }]", "['packages/a'] /* , 'packages/b' */"})
+        CHECK(jest(std::string("module.exports = {\n  projects: ") + list + ",\n}\n"));
+    for (const char* text : {"const list = ['packages/a']\nmodule.exports = { projects: list }\n", "let list = ['packages/b']\nif (x) list = ['packages/a']\nmodule.exports = { projects: list }\n", "const projects = []\nprojects.push('packages/' + 'a')\nmodule.exports = { projects }\n",
+                             "const projects = ['packages/a']\nmodule.exports = { projects }\n", "module.exports = async () => ({ projects: ['packages/a'] })\n", "const c = {}\nc.projects = ['packages/a']\nmodule.exports = c\n"})
+        CHECK(jest(text));
+    for (const char* text : {"const list = ['packages/b']\nmodule.exports = { projects: list }\n", "module.exports = { roots: ['a'].map(n => 'packages/' + n) }\n", "// projects: ['a'].map(x)\nmodule.exports = { /* projects: get() */ }\n", "module.exports = { projects: undefined }\n",
+                             "module.exports = {\n  projects: [\n    'packages/b', // 'packages/a'\n  ],\n}\n", "const u = 'http://x/*'\nmodule.exports = { projects: ['packages/b'] }\n", "module.exports = { projects: [{ rootDir: __dirname, displayName: 'x' }] }\n"})
+        CHECK(!jest(text));
+    // A brace without its other half is a name like any other.
+    CHECK(jest("module.exports = { projects: ['packages/{a*'] }\n", "packages/{ab/jest.config.js") && jest("module.exports = { projects: ['p\u00fc/*'] }\n", "p\u00fc/a/jest.config.js") && jest("module.exports = { projects: ['packages/{a,b}*', 'x}'] }\n"));
+    // From another file, and files with names of their own
+    CHECK(jest("module.exports = { ...require('./base') }\n", "packages/a/jest.config.js", "base.js", "module.exports = { projects: ['packages/*'] }\n") && jest("const { projects } = require('./list')\nmodule.exports = { projects }\n", "packages/a/jest.config.js", "list.js", "exports.projects = ['packages/a']\n"));
+    CHECK(jest("module.exports = { projects: ['a'].map(n => `packages/${n}/unit.js`) }\n", "packages/a/unit.js") && jest("module.exports = { projects: ['a'].map(n => ({ rootDir: 'packages/' + n, globalSetup: '<rootDir>/s.js' })) }\n", "packages/a/s.js"));
+    CHECK(!jest("module.exports = { projects: ['a'].map(n => ({ rootDir: 'packages/' + n, setupFiles: ['<rootDir>/s.js'] })) }\n", "packages/a/s.js"));
+    CHECK(jest("module.exports = { projects: get() }\n", "packages/a/s.js", "packages/a/jest.config.js", "module.exports = { globalSetup: '<rootDir>/s.js' }\n"));
+    write("up/packages/a/jest.config.js", set);
+    write("up/c/jest.config.js", "module.exports = { projects: ['a'].map(n => '../packages/' + n) }\n");
+    write("up/d/jest.config.js", "module.exports = { rootDir: '..', projects: ['<rootDir>/packages/*'] }\n");
+    CHECK(!zone("cd up/c && jest").empty() && !zone("cd up && jest -c d/jest.config.js").empty() && zone("cd up && jest --rootDir packages/a").empty());
+    for (const char* cut : {"projects: [", "projects:", "projects = `${", "projects: ['a", "/*", "//", "projects: a =>", "const $ = 1\nprojects: $\n", "projects,", "{ projects", "projects: [[[[(({", "projects: \\"}) jest(cut);  // cut off, and still no crash
+
+    auto vitest = [&](const std::string& test, const std::string& file, const std::string& text, const std::string& command = "vitest run", const std::string& config = "vitest.config.ts") {
+        const std::string dir = "v" + std::to_string(++at);
+        write(dir + "/" + config, test);
+        write(dir + "/" + file, text);
+        return !zone("cd " + dir + " && " + command).empty();
+    };
+    const std::string env = "export default { test: { env: { TZ: 'UTC' } } }\n", built = "export default { test: { projects: ['a', 'b'].map(n => `packages/${n}`) } }\n", a = "packages/a/vitest.config.ts";
+    CHECK(vitest(built, a, env) && vitest(built, a, env, "vitest --project a") && !vitest(built, a, env, "vitest --project b") && vitest("import { list } from './list'\nexport default { test: { projects: list } }\n", "list.ts", "export const list = [{ test: { env: { TZ: 'UTC' } } }]\n"));
+    CHECK(vitest("export default { test: { projects: x.map(n => ({ test: { root: `./packages/${n}`, setupFiles: ['./s.ts'] } })) } }\n", "packages/a/s.ts", set) && vitest("export default {}\n", a, env, "vitest --root packages/a"));
+    for (const char* e : {"env: { TZ: zone }", "env: { TZ }", "env: {\n  A: 1,\n  TZ,\n}"}) CHECK(vitest(std::string("export default { test: { ") + e + " } }\n", "x", ""));
+    for (const char* e : {"env: { TZ: process.env.TZ }", "env: { TZ: process.env.TZ ?? 'UTC' }"}) CHECK(!vitest(std::string("export default { test: { ") + e + " } }\n", "x", ""));
+    CHECK(!vitest("const tz = process.env.TZ\nexport default { test: { env: { TZ: tz } } }\n", "x", "") && !vitest("interface E { TZ: string }\nexport default {}\n", "x", ""));
+    for (const char* list : {"export default ['a'].map(n => `packages/${n}`)\n", "const list = ['packages/a']\nexport default list\n", "export default defineWorkspace(list)\n", "export default ['packages/b', ...list]\n"}) CHECK(vitest(list, a, env, "vitest", "vitest.workspace.ts"));
+    CHECK(!vitest("export default ['packages/b']\n", a, env, "vitest", "vitest.workspace.ts") && vitest("export default ['packages/a']\n", a, env, "vitest --workspace w.ts", "w.ts"));
+
+    auto nx = [&](const std::string& targets, const std::string& b = "", const std::string& command = "nx test a", const std::string& settings = "{}") {
+        const std::string dir = "n" + std::to_string(++at);
+        write(dir + "/nx.json", settings);
+        write(dir + "/a/project.json", R"({"name": "a", "targets": {)" + targets + "}}");
+        if (!b.empty()) write(dir + "/b/project.json", R"({"name": "b", "targets": {)" + b + "}}");
+        return !zone("cd " + dir + " && " + command).empty();
+    };
+    const std::string utc = R"("unit": {"command": "TZ=UTC node t.js"})", ours = R"("unit": {"command": "node t.js"})";
+    auto test = [](const std::string& needs, const std::string& does = R"("command": "node t.js")") { return "\"test\": {" + does + ", \"dependsOn\": [" + needs + "]}, "; };
+    CHECK(nx(test(R"("unit")") + utc) && !nx(test(R"("unit")") + ours) && !nx(test("") + utc) && !nx(test(R"("unit")") + utc, "", "nx test a --excludeTaskDependencies") && nx(test(R"("un*")") + utc) && nx(test(R"("unit")", R"("executor": "nx:noop")") + utc));
+    for (const char* need : {R"("^unit")", R"("b:unit")", R"({"target": "unit", "projects": ["b"]})", R"({"target": "unit", "projects": "b"})", R"({"target": "unit", "dependencies": true})", R"("^u*")"}) CHECK(nx(test(need) + ours, utc));
+    for (const char* need : {R"("^unit")", R"({"target": "unit", "projects": ["b"]})", R"("b:unit")"}) CHECK(!nx(test(need) + "\"x\": {}", ours));
+    CHECK(!nx(test(R"("^unit")") + utc, ours) && nx(test(R"("x")") + R"("x": {"command": "true", "dependsOn": ["unit", "test"]}, )" + utc) && nx("\"test\": {\"command\": \"nx unit a\"}, " + utc));
+    const std::string usual = R"({"targetDefaults": {"test": {"dependsOn": ["unit"]}}})";
+    CHECK(nx(R"("test": {"command": "node t.js"}, )" + utc, "", "nx test a", usual) && !nx(test(R"("x")") + utc, "", "nx test a", usual) && nx(test(R"("...", "x")") + utc, "", "nx test a", usual) && !nx(utc, ours, "nx run-many -t test", usual));
+
+    auto turbo = [&](const std::string& tasks, const std::string& scripts, const std::string& command = "turbo run test") {
+        const std::string dir = "t" + std::to_string(++at);
+        write(dir + "/package.json", R"({"workspaces": ["apps/*"], "scripts": {"root": "TZ=UTC node t.js"}})");
+        write(dir + "/turbo.json", "{\"tasks\": {" + tasks + "}}");
+        write(dir + "/apps/a/package.json", R"({"name": "a", "scripts": {"test": "node t.js", )" + scripts + "}}");
+        return !zone("cd " + dir + " && " + command).empty();
+    };
+    const std::string script = R"("unit": "TZ=UTC node t.js")";
+    CHECK(turbo(R"("test": {"dependsOn": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["^x"]}, "x": {"dependsOn": ["a#unit"]})", script) && turbo(R"("a#test": {"with": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["//#root"]})", script));
+    CHECK(!turbo(R"("test": {"dependsOn": ["x"]})", script) && !turbo(R"("test": {"dependsOn": ["unit"]})", script, "turbo run test --only") && turbo(R"("test": {"dependsOn": ["test"]})", script, "turbo run a#unit"));
+
+    write("p/package.json", R"({"scripts": {"pretest": "TZ=UTC node t.js", "test": "node t.js", "prenone": "TZ=UTC node t.js", "build": "x"}})");
+    CHECK(!zone("cd p && npm test").empty() && zone("cd p && node --run test").empty() && zone("cd p && npm run none").empty() && zone("cd p && npm run build").empty());
+}
+
 int main() {
     countries();
     junit();
@@ -1432,6 +1518,7 @@ int main() {
     set_by_more_tools();
     toml_and_projects();
     patterns_and_tasks();
+    built_lists_and_needs();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
