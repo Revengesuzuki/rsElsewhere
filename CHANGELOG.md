@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.8
+
+- Fixed: a time zone or language from two more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 279 variants with what the real tools do. New are
+  - a `.env` file that the project loads and lets win, as with `config({ override: true })`, `load_dotenv(override=True)`, `Dotenv.overload`, `Object.assign(process.env, ...)`, `env-cmd`, `dotenv -o` or `dotenv run`. Also `pytest-env` and `pytest-dotenv`,
+  - `define`, `$(call ...)`, `$(eval ...)`, `$(foreach ...)` and the other functions in a Makefile, `ifeq` and `ifdef`, `+=`, and variables that go to a make below. rsElsewhere works out simple `$(shell ...)` commands such as `echo`, `cat`, `ls` and `find` without running them. If only running one could tell, every target counts that would fit.
+- Fixed: the same goes for `A="b c" jest` with a space in the quotes, for tests started through `dotenv` or `env-cmd`, and for a script that hands its arguments on with `"$@"`.
+- To measure that, I put `TZ=UTC` into single recipes of 32 real projects with a Makefile and asked `make -n` which of them run. Of about 2000 answers, 2.5.7 had 68 wrongly as `passed` and 5 too careful. Now it is 1 and 17. The one left is a make that a shell script starts.
+
 ## 2.5.7
 
 - Fixed: in a repository with several packages, the report said `NOT APPLIED` because of a package that the command never reached. rsElsewhere now follows Turborepo, Nx, Lerna and pnpm to the packages they run, with `--filter`, `--scope`, tags, `dependsOn` and what the packages use of each other. I asked for the tests of 195 packages and groups in eight repositories with Turborepo. 2.5.6 was too careful 74 times and wrong twice, and now all 195 agree with the list that `turbo` itself prints.
