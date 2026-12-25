@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.5.3
+- uses: Revengesuzuki/rsElsewhere@v2.5.4
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.5.3-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.5.4-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.5.3-linux-x86_64.tar.gz
-sudo install rselsewhere-2.5.3-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.5.4-linux-x86_64.tar.gz
+sudo install rselsewhere-2.5.4-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.5.3-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.5.4-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -214,7 +214,7 @@ Before each country, rsElsewhere starts a small program in the same runtime and 
 
 Your command first runs twice with your own settings. Tests that already fail, or that change their mind between the two runs, are left out. If a known name hides another failure, because two tests share it, the report says `more failed tests than at home`. When something fails elsewhere, two more runs change only the language and only the time zone, and that gives the `cause` line.
 
-For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked, and neither does what your command fixes itself, as in `TZ=UTC npm test`, or a file it leads to: a script of `package.json`, also in the packages of a workspace, a `Makefile`, `justfile`, `noxfile.py`, `tox.ini`, `Pipfile` or shell script, what CTest, Meson or Cargo set for the tests, or what the test tool loads before the tests, such as the setup files of Jest, Vitest and Mocha, `conftest.py`, `phpunit.xml` with its bootstrap file, `spec_helper.rb`, or `TestMain` in Go. Django and Laravel take the time zone from their own settings, so there it counts as checked only with `TIME_ZONE = None`, or when the setting comes from `TZ`. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
+For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked, and neither does what your command fixes itself, as in `TZ=UTC npm test`, or a file it leads to: a script of `package.json`, also in the packages of a workspace, a `Makefile`, `justfile`, `noxfile.py`, `Pipfile` or shell script, the settings of tox, `project.json` of Nx, what CTest, Meson or Cargo set for the tests, or what the test tool loads before the tests, such as `globalSetup` of Jest, the setup files of Vitest and Mocha, `conftest.py`, `phpunit.xml` with its bootstrap file, `spec_helper.rb`, or `TestMain` in Go. Django and Laravel take the time zone from their own settings, so there it counts as checked only with `TIME_ZONE = None`, or when the setting comes from `TZ`. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
 
 ## Tried on real projects
 
@@ -308,7 +308,7 @@ R reads `TZ` from a `.Renviron` file if there is one, and that wins. The report 
 
 sbt 2 sends the tests to a server in the background. That server keeps the language and time zone of its first run, and it answers `test` from a cache. In both cases every country would look fine, so rsElsewhere asks for `sbt --server testFull`. With sbt 1, `sbt test` is enough. Mill needs nothing special, except that `testCached` is refused.
 
-tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through. `check` would start pytest directly, so name tox if you want it: `rselsewhere check -- tox`.
+tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them through. Versions 4.0 to 4.11.0 do not listen, so there the report says `NOT APPLIED`. Update tox. `check` would start pytest directly, so name tox if you want it: `rselsewhere check -- tox`.
 
 </details>
 
@@ -336,7 +336,7 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - Turborepo, Nx and Wireit do the same. rsElsewhere stops when a test task came from their cache. Put `TURBO_FORCE=true` or `NX_SKIP_NX_CACHE=true` in front of `rselsewhere`. With Wireit, name the test tool itself.
 - Bazel gives the tests variables of its own. Add `--test_env=TZ --test_env=LC_ALL`, or rsElsewhere refuses the command.
 - If one command starts several test tools, all of those [it was tried with](#what-it-can-check) are compared. Of any other, only the exit code of the whole command tells, so a new failure there goes unnoticed when that code is the same at home.
-- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env` changed in a test, in a helper it imports or by `Object.assign`; `projects` of Jest and Vitest; `project.json` of Nx; make rules with `%`, functions such as `$(shell ...)` and `define`; conditions in `tox.ini` such as `py312: TZ=UTC`, `tox.toml` and tox in `pyproject.toml`; the tasks in a `Rakefile`; an `include` with a variable in `CMakePresets.json`; a `.env` file that a test loads and lets win; a time zone that a single test, a base class or a file further down the line sets.
+- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env` changed in a test, in a helper it imports or by `Object.assign`; `projects` of Jest and Vitest that code puts together; targets of Nx that another one depends on; make rules with `%`, functions such as `$(shell ...)` and `define`; the tasks in a `Rakefile`; an `include` with a variable in `CMakePresets.json`; a `.env` file that a test loads and lets win; a time zone that a single test, a base class or a file further down the line sets.
 - If only some of the packages of a workspace, or of a Go module, set `TZ`, the time zone counts as not checked for all of them. Run rsElsewhere in the other packages. The same goes for the tests of CTest and Meson. There you can name the tests to run, or leave out the ones that set it with `ctest -E name`.
 - NUnit reports a failure in `OneTimeTearDown` as a warning, and `swift test` on Linux says nothing about one in a `tearDown` of the whole class. Neither command counts it as a failure, so rsElsewhere shows `passed`.
 - `mix test --stale`, sbt's `testQuick`, `pytest --lf` and `--testmon`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` leave out tests on the second run, so they are refused.

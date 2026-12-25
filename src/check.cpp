@@ -174,6 +174,9 @@ Checker::Checker(const Options& options)
     if (options_.logs) fs::create_directories(*options_.logs);
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
     if (language_ == Language::javascript && pinned_by_files(options_.command, dir_).bun) runtime_ = {"bun"};
+    tox_ = pinned_by_files(options_.command, dir_).tox;
+    if (!tox_.empty())
+        if (const std::string version = tox_without_override(); !version.empty()) pinned_.language = pinned_.zone = "tox " + version + ", which is older than 4.11.1,";
     for (const Pinned& by : {pinned_by_files(options_.command, dir_), pinned_by_command(options_.command, runs_on_jvm(language_))}) {
         if (!by.language.empty()) pinned_.language = by.language;
         if (!by.zone.empty()) pinned_.zone = by.zone;
@@ -194,8 +197,14 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
         append("PYTEST_ADDOPTS", one_word("--junitxml=" + xml.string()));
         reports.push_back(xml);
         // tox drops every variable it does not know, TZ and LC_ALL included.
-        append("TOX_OVERRIDE", "testenv.pass_env+=TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR,LD_PRELOAD,RSELSEWHERE_CLOCK,"
-               "RSELSEWHERE_CLOCK_SEEN,ASAN_OPTIONS", ";");
+        // tox.ini, tox.toml and pyproject.toml have other names for the same section, and an environment can have a list of its own.
+        std::string sections = "testenv env_run_base tool.tox.env_run_base";
+        for (const auto& name : tox_) sections += " testenv:" + name + " env." + name + " tool.tox.env." + name;
+        std::string names = "TZ,LC_ALL,LANG,LOCPATH,PYTEST_ADDOPTS,RSELSEWHERE,TMPDIR,LD_PRELOAD,RSELSEWHERE_CLOCK,RSELSEWHERE_CLOCK_SEEN,ASAN_OPTIONS";
+        std::istringstream each(sections);
+        for (std::string section; each >> section;) append("TOX_OVERRIDE", section + ".pass_env+=" + names, ";");
+        std::replace(names.begin(), names.end(), ',', ' ');
+        append("TOX_TESTENV_PASSENV", names);  // for tox 3
     }
     if (language_ == Language::r && env_or_empty("TESTTHAT_MAX_FAILS").empty())
         env["TESTTHAT_MAX_FAILS"] = "Inf";  // testthat stops at 10 failures, and the rest would go unnoticed

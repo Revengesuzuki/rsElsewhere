@@ -30,8 +30,9 @@ struct JsonEntry {  // not std::pair, which clang refuses for a type that is not
     std::string first;
     Json second;
 };
-// An empty value if the text is not JSON.
+// An empty value if the text is not JSON. Comments and a comma at the end are fine.
 Json parse_json(std::string_view text);
+Json parse_toml(std::string_view text);
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
                         const std::vector<CountryReport>& countries, const std::vector<std::string>& hidden_locales,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.4
+
+- Fixed: with tox, no setting reached the tests, and the report said `passed`, if the project uses `tox.toml` or `[tool.tox]` in `pyproject.toml`, if an environment has a `pass_env` of its own, or with tox 3. They get the settings now. tox 4.0 to 4.11.0 cannot let them through, so the report says `NOT APPLIED` there. If you use tox, run it again.
+- Fixed: a time zone or language from more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 263 variants with what the real tools do, and where rsElsewhere calls a setting checked, the tests saw it. New are
+  - `set_env` in `tox.toml` and `pyproject.toml`, conditions in `tox.ini` such as `py312: TZ=UTC`, `disallow_pass_env`, `base`, and sections such as `[testenv:py-{a,b}]`,
+  - `projects` of Jest and Vitest, and `vitest.workspace.ts` up to Vitest 3. With `vitest --project`, only the projects you chose count,
+  - targets of Nx in `project.json`, `package.json` and `nx.json`, with their options, configurations and defaults. Also the Jest and Vitest files behind the executors and plugins of Nx,
+  - a `globalSetup` of Jest written as `<rootDir>/setup.js`.
+- Fixed: `setupFiles` of Jest that change `process.env.TZ` no longer count. Jest gives them a copy, so the country stays.
+
 ## 2.5.3
 
 - Fixed: a time zone or language from four more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 80 more variants with what the real tools do, 147 in all.
