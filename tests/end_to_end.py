@@ -185,6 +185,17 @@ elif which == "python":
             "unittest.main()\n")
         out = run(tmp, "--only", "NP:zone", "--", sys.executable, "k.py", code=1)
         assert "1 failed only here" in block(out, "Nepal")
+        # So does a file that is loaded before the tests.
+        (pathlib.Path(tmp) / "own/tests").mkdir(parents=True)
+        (pathlib.Path(tmp) / "own/tests/test_z.py").write_text(
+            "import time, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_z(self): self.assertEqual(time.localtime(0).tm_min, 0)\n")
+        first = pathlib.Path(tmp) / "own/tests/__init__.py"
+        for text, code in (("", 1), ("import os, time\nos.environ['TZ'] = 'UTC'\ntime.tzset()\n", 3)):
+            first.write_text(text)
+            out = run(first.parent.parent, "--only", "NP:zone", "--", sys.executable, "-m", "unittest", code=code)
+            assert ("tests/__init__.py fixes the time zone" in out) == (code == 3)
         # A Makefile does so too, but only for what the command makes.
         if shutil.which("make"):
             (pathlib.Path(tmp) / "Makefile").write_text(f"test: export TZ = UTC\ntest:\n\t{sys.executable} z.py\nfree:\n\t{sys.executable} z.py\n")

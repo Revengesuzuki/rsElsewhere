@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.5.1
+
+- Fixed: a time zone or language set by what the test tool loads before the tests won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I planted a time zone mistake behind each of these and ran the real tools. It looks at
+  - `conftest.py` and `tests/__init__.py`,
+  - the settings of Django, also behind a `runtests.py`. Django uses the time zone of Chicago if they name none,
+  - `phpunit.xml` with its bootstrap file, the scripts of `composer.json`, and `config/app.php` of Laravel,
+  - `spec_helper.rb`, `rails_helper.rb`, `test_helper.rb` and the `Rakefile`,
+  - what Mocha and `node --test` load first,
+  - `TestMain` and `init` in Go,
+  - shell scripts that the command starts.
+
+  A default such as `os.environ.setdefault("TZ", "UTC")` keeps the country and does not count.
+- Fixed: a crash when `jest.config.js`, a setup file, a `Makefile`, `tox.ini` or `pnpm-workspace.yaml` had a very long line, as minified files do.
+- The README lists the places that are still not read.
+
 ## 2.5.0
 
 - The license changes from MIT to the GNU General Public License, version 3 or later. `NOTICE` has two additional terms: keep the author's name and the project link, and mark changed versions as changed.
