@@ -17,6 +17,11 @@ foreach(case usage stable check jobs threads python javascript java cpp csharp k
   set_tests_properties(${case} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 endforeach()
 
+# These work in the same folder, and rsElsewhere refuses to run there twice at once.
+set_tests_properties(usage stable jobs python ruby places PROPERTIES RESOURCE_LOCK fixtures)
+set_tests_properties(places-python places-javascript PROPERTIES RESOURCE_LOCK places)
+set_tests_properties(places PROPERTIES RESOURCE_LOCK "fixtures;places")
+
 # The network is only used here, so a slow package server cannot stop the tests.
 add_test(NAME fetch-scala
          COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/end_to_end.py $<TARGET_FILE:rselsewhere> fetch-scala)
