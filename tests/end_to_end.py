@@ -223,6 +223,16 @@ elif which == "python":
             out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "test", code=3)
             assert "Makefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
             run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "free", code=1)
+            (pathlib.Path(tmp) / "Makefile").write_text(f"test-%: export TZ = UTC\ntest-%:\n\t{sys.executable} $*.py\nfree-%:\n\t{sys.executable} $*.py\n")
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "test-z", code=3)
+            assert "Makefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+            run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "free-z", code=1)
+        if shutil.which("rake"):
+            (pathlib.Path(tmp) / "Rakefile").write_text(
+                f"task(:zone) {{ ENV['TZ'] = 'UTC' }}\ntask(:free) {{ sh '{sys.executable}', 'z.py' }}\ntask(test: :zone) {{ sh '{sys.executable}', 'z.py' }}\n")
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "rake", "test", code=3)
+            assert "Rakefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+            run(tmp, "--only", "NP:zone", "--lang", "python", "--", "rake", "free", code=1)
         if subprocess.run([sys.executable, "-m", "pytest", "--version"], capture_output=True).returncode == 0:
             (pathlib.Path(tmp) / "test_a.py").write_text("import time\ndef test_z(): assert time.localtime(0).tm_min == 0\n")
             (pathlib.Path(tmp) / "test_b.py").write_text("def test_known(): assert 0\n")
