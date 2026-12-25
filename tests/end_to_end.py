@@ -236,6 +236,10 @@ elif which == "python":
             out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "test-z", code=3)
             assert "Makefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
             run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "free-z", code=1)
+            (pathlib.Path(tmp) / "Makefile").write_text(f"define RULE\n$(1)-z:\n\t$(2) {sys.executable} z.py\nendef\n$(eval $(call RULE,test,TZ=UTC))\n$(eval $(call RULE,free,A=1))\n")
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "test-z", code=3)
+            assert "Makefile fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
+            run(tmp, "--only", "NP:zone", "--lang", "python", "--", "make", "free-z", code=1)
         if shutil.which("rake"):
             (pathlib.Path(tmp) / "Rakefile").write_text(
                 f"task(:zone) {{ ENV['TZ'] = 'UTC' }}\ntask(:free) {{ sh '{sys.executable}', 'z.py' }}\ntask(test: :zone) {{ sh '{sys.executable}', 'z.py' }}\n")

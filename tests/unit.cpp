@@ -1358,7 +1358,7 @@ static void patterns_and_tasks() {
     const auto start = std::chrono::steady_clock::now();
     make("T = a:.${T:.c=.r*un}=U: ${T:.c=.r*un}=UTC p\n%.run::.c=\n" + utc + "all: ${T:.c=.r*un}=U: ${T:.c=.r*un}=UTC p\n%.run::\n" + utc);  // and a variable that does
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(20));
-    CHECK(make("ifdef CI\ntest-%:\n" + utc + "else\ntest-%:\n" + ours + "endif\n", "test-a") && make("E =\ntest-%:\n\t$(E) pytest\n", "E=TZ=UTC test-a"));
+    CHECK(make("ifndef RSE_NO\ntest-%:\n" + utc + "else\ntest-%:\n" + ours + "endif\n", "test-a") && !make("ifdef RSE_NO\ntest-%:\n" + utc + "else\ntest-%:\n" + ours + "endif\n", "test-a") && make("E =\ntest-%:\n\t$(E) pytest\n", "E=TZ=UTC test-a"));
     CHECK(make("a: TZ ?= UTC\nb:\n" + ours, "b") && !make("a: export TZ ?= UTC\nb:\n" + ours, "b") && make("%-a: TZ ?= UTC\nt-a:\n" + ours, "t-a") && !make("%-a: TZ ?= UTC\nb:\n" + ours, "b"));
     CHECK(make("a:\n\tenv -i A=b pytest\n") && make("a:\n\tenv -u A -i pytest\n") && make("a:\n\tunset A TZ; pytest\n") && !make("a:\n\tunset A; pytest\n") && !make("a:\n\tenv A=b pytest -i\n") && !make("a:\n\tenv -u A pytest\n"));
     write("mk/Makefile", "D = more\ninclude $(D)/*.mk\ntest:\n" + ours);
@@ -1563,6 +1563,115 @@ static void package_graphs() {
     CHECK(!nx("", "", "", "{}", "nx run-many -t unit --exclude=tag:t"));
 }
 
+// Functions, "define" and $(shell ...) in a Makefile. The real make was asked about each of these.
+static void functions_of_make() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    int at = 0;
+    std::string dir = "m0";
+    auto make = [&](const std::string& text, const std::string& target = "") {
+        write(dir + "/Makefile", text);
+        const std::string zone = pinned_by_files({"sh", "-c", "cd " + dir + " && make " + target}, tmp.path()).zone;
+        dir = "m" + std::to_string(++at);
+        return !zone.empty();
+    };
+    const std::string utc = "\tTZ=UTC pytest\n", ours = "\tpytest\n";
+    // define, call and eval
+    CHECK(make("define T\nTZ=UTC pytest\nendef\na:\n\t$(T)\n") && !make("define T\npytest\nendef\ndefine X\nTZ=UTC pytest\nendef\na:\n\t$(T)\n") && make("define TZ\nUTC\nendef\nexport TZ\na:\n" + ours));
+    CHECK(make("define T\n@true\n-TZ=UTC pytest\nendef\na:\n\t@$(T)\n") && !make("define R\na:\n\tTZ=UTC pytest\nendef\nb:\n" + ours, "b") && make("define A\ndefine B\nTZ=UTC pytest\nendef\nendef\n$(eval $(A))\nall:\n\t$(B)\n"));
+    CHECK(make("run = TZ=$(1) $(2)\nall:\n\t$(call run,UTC,pytest)\n") && !make("run = A=$(1) $(2)\nother = TZ=UTC $(2)\nall:\n\t$(call run,UTC,pytest)\n"));
+    const std::string rules = "define R\nt-$(1):\n\t$(2) pytest\nendef\n$(eval $(call R,a,TZ=UTC))\n$(eval $(call R,b,A=1))\n";
+    CHECK(make(rules, "t-a") && !make(rules, "t-b") && make("define R\nt-$(1):\n" + utc + "endef\n$(foreach x,a b,$(eval $(call R,$(x))))\n", "t-b"));
+    CHECK(make("up = $(strip $(eval _u := $1)$(foreach p,a:A b:B,$(eval _u := $(subst $(word 1,$(subst :, ,$p)),$(word 2,$(subst :, ,$p)),$(_u))))$(_u))\nT_AB = t-a\nall: $(T_$(call up,ab))\nt-a:\n" + utc));
+    // Functions for texts and names
+    for (const std::string needs : {"$(addprefix t-,a b)", "$(patsubst %.c,t-%,a.c)", "$(foreach x,a b,t-$(x))", "$(filter t-%,t-a x)", "$(or $(NOPE),t-a)", "$(sort t-b t-a)", "$(subst x,t,x-a)", "$(word 2,a t-a)", "$(lastword x t-a)", "$(notdir x/t-a)", "$(basename t-a.c)", "$(join t- x,a)", "$(strip  t-a )"})
+        CHECK(make("all: " + needs + "\nt-%:\n" + utc + "x a b:\n" + ours));
+    CHECK(!make("all: $(filter-out t-%,t-a run)\nt-%:\n" + utc + "run:\n" + ours) && !make("all: $(firstword a t-a)\nt-%:\n" + utc + "a:\n" + ours));
+    CHECK(make("X = 1\na:\n\t$(if $(X),TZ=UTC) pytest\n") && !make("X =\na:\n\t$(if $(X),TZ=UTC) pytest\n") && !make("X = 1\na:\n\t$(if $(and $(X),$(RSE_NO)),TZ=UTC) pytest\n") && make("a:\n\t$(foreach z,UTC,TZ=$(z) pytest;)\n"));
+    // := reads a variable at once, = later. += adds.
+    CHECK(make("A = t-a\nT := $(A)\nA = t-b\nall: $(T)\nt-a:\n" + utc + "t-b:\n" + ours) && !make("A = t-a\nT = $(A)\nA = t-b\nall:\n\tmake $(T)\nt-a:\n" + utc + "t-b:\n" + ours) && make("T = t-a\nT += t-b\nall: $(T)\nt-a:\n" + ours + "t-b:\n" + utc));
+    CHECK(make("T := t-a\nT := $(T) t-b\nall: $(T)\nt-a:\n" + utc + "t-b:\n" + ours) && !make("T = t-a\nall: $(T)\nt-a:\n" + utc + "t-b:\n" + ours, "T=t-b") && make("E = $(E)\nall:\n" + utc));
+    // Conditions, also with a tab in front
+    CHECK(make("X = 2\nifeq ($(X),1)\nE =\nelse ifeq ($(X),2)\nE = TZ=UTC\nelse\nE = A=1\nendif\nall:\n\t$(E) pytest\n") && !make("X = 1\nifeq ($(X),1)\nE = A=1\nelse\nE = TZ=UTC\nendif\nall:\n\t$(E) pytest\n"));
+    CHECK(make("ifndef RSE_NO\n\tE := TZ=UTC\nendif\nall:\n\t$(E) pytest\n") && !make("ifdef RSE_NO\nE = TZ=UTC\nendif\nall:\n\t$(E) pytest\n") && make("ifneq (,$(filter t-%,$(MAKECMDGOALS)))\nE = TZ=UTC\nendif\nt-a:\n\t$(E) pytest\n", "t-a"));
+    // $(shell ...) that can be told without running it
+    write(dir + "/a.tst", ""), write(dir + "/.env", "A=1\nTZ=UTC\n");
+    CHECK(make("T := $(shell ls *.tst | sort)\nall: $(T:.tst=.run)\n%.run:\n" + utc));
+    CHECK(make("E := $(shell echo TZ=UTC)\na:\n\t$(E) pytest\n") && !make("E := $(shell echo A=UTC)\na:\n\t$(E) pytest\n") && make("E != echo TZ=UTC\na:\n\t$(E) pytest\n") && !make("export TZ := $(shell echo $$TZ)\nall:\n" + ours));
+    write(dir + "/t/a.tst", "");
+    CHECK(make("T := $(shell find t -name '*.tst')\nall: $(T:t/%.tst=run-%)\nrun-%:\n" + utc));
+    write(dir + "/t/x/a.tst", "");
+    CHECK(make("all: $(patsubst t/%/a.tst,run-%,$(wildcard t/*/a.tst))\nrun-x:\n" + utc) && !make("all: $(patsubst %.tst,run-%,$(wildcard *.tst))\n" + ours + "run-%:\n" + utc));
+    write(dir + "/s/go.mod", ""), write(dir + "/s/Makefile", "a:\n" + utc);
+    CHECK(make("D := $(shell find . -mindepth 2 -type f -name go.mod -exec dirname {} \\; | sort)\nall: $(D)\n.PHONY: $(D)\n$(D):\n\t$(MAKE) -C $@\n"));
+    write(dir + "/s/Makefile", "a:\n" + utc);
+    CHECK(make("D := $(shell cd s && pwd)\nall:\n\t$(MAKE) -C $(D)\n"));
+    write(dir + "/a.tst", "");
+    CHECK(make("X := $(shell [ -f a.tst ] && echo yes)\nifeq ($(X),yes)\nE = TZ=UTC\nendif\nall:\n\t$(E) pytest\n") && !make("X := $(shell [ -f a.tst ] && echo yes || echo no)\nifeq ($(X),yes)\nE = TZ=UTC\nendif\nall:\n\t$(E) pytest\n"));
+    // If it cannot be told, every name that fits counts, and so does a TZ= in the command or in a file that it reads.
+    CHECK(make("T := $(shell x y | sed 's/^/t-/')\nall: $(T)\nt-%:\n" + utc) && make("T := $(shell x y)\nall: $(addprefix t-,$(T))\nt-a:\n" + utc) && !make("T := $(shell x y)\nall: $(addprefix t-,$(T))\nt-a:\n" + ours + "x-a:\n" + utc) && make("T := $(shell x y)\n$(T):\n" + utc, "t-a"));
+    CHECK(make("E := $(shell if x; then echo TZ=UTC; fi)\nall:\n\t$(E) pytest\n") && !make("D := $(shell TZ=UTC date +%s)\nall:\n\tD=$(D) pytest\n") && !make("V := $(shell git describe 2>/dev/null)\nall:\n\tV=$(V) pytest\nother:\n" + utc));
+    write(dir + "/env.sh", "TZ=UTC\n");
+    CHECK(make("E := $(shell sed -n 1p env.sh)\nall:\n\t$(E) pytest\n"));
+    write(dir + "/env.sh", "A=UTC\n");
+    CHECK(!make("E := $(shell sed -n 1p env.sh)\nall:\n\t$(E) pytest\n"));
+    // Variables for a make below this one
+    write(dir + "/s/Makefile", "T ?= t-a\nall: $(T)\nt-a:\n" + ours + "t-b:\n" + utc);
+    CHECK(make("export T = t-b\nall:\n\t$(MAKE) -C s\n"));
+    write(dir + "/s/Makefile", "T ?= t-a\nall: $(T)\nt-a:\n" + ours + "t-b:\n" + utc);
+    CHECK(!make("T = t-b\nall:\n\t$(MAKE) -C s\n"));
+    write(dir + "/s/Makefile", "T = t-a\nall: $(T)\nt-a:\n" + ours + "t-b:\n" + utc);
+    CHECK(make("all:\n\t$(MAKE) -C s\n", "T=t-b") && make("all:\n\tP=\"a b\" $(MAKE) t-a\nt-a:\n" + utc) && make("MAKE += -s\nall:\n\t$(MAKE) t-a\nt-a:\n" + utc));
+    // These would never end.
+    CHECK(make("f = $(call f,$1x)$(call f,$1y)\nX := $(call f,a)\nall:\n" + utc) && make("define R\n$(eval $(value R))\nendef\n$(eval $(value R))\nall:\n" + utc) && make("include Makefile\nall:\n" + utc));
+}
+
+// A .env file that the project loads itself. It counts only if it wins over the variables that are there.
+static void loaded_env_files() {
+    const TempDir tmp;
+    int at = 0;
+    auto zone = [&](const std::map<std::string, std::string>& files, const std::string& command) {
+        const std::string dir = "e" + std::to_string(++at);
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((tmp.path() / dir / file).parent_path());
+            std::ofstream(tmp.path() / dir / file) << text;
+        }
+        return pinned_by_files({"sh", "-c", command}, tmp.path() / dir).zone;
+    };
+    const std::string utc = "TZ=UTC\n", over = "require('dotenv').config({ override: true })\n", keeps = "require('dotenv').config()\n";
+    auto node = [&](const std::string& code, const std::string& env = ".env") { return zone({{"a.test.js", code}, {env, utc}}, "node --test"); };
+    // Node.js: in a test, in a helper and in a file that is loaded first
+    CHECK(node(over) == ".env" && node(keeps).empty() && node("// " + over).empty() && node(over, ".env.prod").empty() && node(over, "sub/.env").empty());
+    CHECK(node("require('dotenv').config({\n  path: './.env.ci',\n  override: true,\n})\n", ".env.ci") == ".env.ci" && node("require('dotenv').config({ path: `.env.${x}`, override: true })\n", ".env.ci") == ".env.ci" && node("require('dotenv').config({ path: file, override: true })\n", ".env.ci") == ".env.ci");
+    CHECK(node("require('dotenv').config({ path: join(__dirname, 'sub/.env'), override: true })\n", "sub/.env") == "sub/.env" && node("require('dotenv').config({ path: file, override: true })\n", ".env.example").empty());
+    CHECK(node("Object.assign(process.env, require('dotenv').parse(fs.readFileSync('.env')))\n") == ".env" && node("const p = parse(fs.readFileSync('.env'))\nfor (const k in p) process.env[k] = p[k]\n") == ".env");
+    CHECK(node("const p = parse(fs.readFileSync('.env'))\nfor (const k in p) {\n  if (process.env[k] !== undefined) continue\n  process.env[k] = p[k]\n}\n").empty());
+    CHECK(zone({{"t.js", "x\n"}, {"h/setup.js", over}, {".env", utc}}, "mocha -r ./h/setup.js t.js") == ".env" && zone({{".env", utc}}, "DOTENV_CONFIG_OVERRIDE=true node -r dotenv/config --test") == ".env" && zone({{".env", utc}}, "node -r dotenv/config --test").empty() && zone({{".env", utc}}, "node --env-file=.env --test").empty());
+    // Jest gives the tests a copy of process.env.
+    CHECK(zone({{"jest.config.js", over}, {".env", utc}}, "jest") == ".env" && zone({{"jest.config.js", "module.exports = { globalSetup: './s.js' }\n"}, {"s.js", over}, {".env", utc}}, "jest") == ".env" && zone({{"a.test.js", over}, {".env", utc}}, "jest").empty());
+    CHECK(zone({{"jest.config.js", "module.exports = { setupFiles: ['./s.js'] }\n"}, {"s.js", over}, {".env", utc}}, "jest").empty() && zone({{"jest.config.js", "Object.assign(process.env, { TZ: 'UTC' })\n"}}, "jest") == "jest.config.js");
+    CHECK(zone({{"vitest.config.ts", "import { config } from 'dotenv'\nexport default { test: { env: { ...config().parsed } } }\n"}, {".env", utc}}, "vitest run") == ".env" && zone({{"vitest.config.ts", "import { loadEnv } from 'vite'\nexport default ({ mode }) => ({ test: { env: loadEnv(mode, '.', '') } })\n"}, {".env", utc}}, "vitest run").empty());
+    // Commands that load a file and then start the tests
+    CHECK(zone({{".env", utc}}, "env-cmd jest") == ".env" && zone({{".env", utc}}, "env-cmd --no-override jest").empty() && zone({{"c/ci.env", utc}}, "env-cmd -f c/ci.env jest") == "c/ci.env" && zone({{".env", utc}}, "dotenv -- jest").empty() && zone({{".env.ci", utc}}, "dotenv -e .env.ci -o -- jest") == ".env.ci");
+    CHECK(zone({{".env-cmdrc.json", R"({"a":{"TZ":"UTC"},"b":{"A":"1"}})"}}, "env-cmd -e a -- jest") == ".env-cmdrc.json" && zone({{".env-cmdrc.json", R"({"a":{"TZ":"UTC"},"b":{"A":"1"}})"}}, "env-cmd -e b -- jest").empty());
+    CHECK(zone({{".env", utc}}, "dotenv run -- pytest") == ".env" && zone({{".env", utc}}, "dotenv run --no-override -- pytest").empty() && zone({{".env", utc}, {"package.json", R"({"devDependencies":{"dotenv":"18"}})"}}, "dotenv run -- jest").empty() && zone({{".env", utc}}, "dotenvx run --overload -- jest") == ".env" && zone({{".env", utc}}, "dotenvx run -- jest").empty());
+    CHECK(zone({{"jest.config.js", "process.env.TZ = 'UTC'\n"}, {"in.sh", "#!/bin/sh\nexec \"$@\"\n"}}, "./in.sh jest") == "jest.config.js" && zone({{"jest.config.js", "process.env.TZ = 'UTC'\n"}, {"in.sh", "#!/bin/sh\ntrue\n"}}, "./in.sh jest").empty() && zone({{"jest.config.js", "process.env.TZ = 'UTC'\n"}}, "A=\"b c\" jest") == "jest.config.js");
+    CHECK(zone({{"jest.config.js", "process.env.TZ = 'UTC'\n"}}, "dotenv -- jest") == "jest.config.js" && zone({{"jest.config.js", "process.env.TZ = 'UTC'\n"}}, "env-cmd -f .env.x jest") == "jest.config.js");
+    // Python
+    auto python = [&](const std::string& code, const std::string& command = "python3 -m unittest", const std::string& env = ".env") { return zone({{"test_a.py", code}, {env, utc}}, command); };
+    CHECK(python("load_dotenv(override=True)\n") == ".env" && python("load_dotenv()\n").empty() && python("load_dotenv(override=False)\n").empty() && python("# load_dotenv(override=True)\n").empty() && python("load_dotenv(find_dotenv(), override=True)\n", "pytest") == ".env");
+    CHECK(python("load_dotenv(\n    dotenv_path=Path(__file__).parent / 'c' / '.env',\n    override=True,\n)\n", "pytest", "c/.env") == "c/.env" && python("os.environ.update(dotenv_values('.env'))\n") == ".env" && python("os.environ |= dotenv_values()\n") == ".env" && python("C = {**dotenv_values('.env'), **os.environ}\n").empty());
+    CHECK(zone({{"pytest.ini", "[pytest]\nenv =\n    A=1\n    TZ=UTC\n"}}, "pytest") == "pytest.ini" && zone({{"pytest.ini", "[pytest]\nenv =\n    D:TZ=UTC\n"}}, "pytest").empty() && zone({{"pytest.ini", "[pytest]\nenv =\n    TZ={TZ}\n"}}, "pytest").empty() && zone({{"pyproject.toml", "[tool.pytest_env]\nTZ = \"UTC\"\n"}}, "pytest") == "pyproject.toml");
+    CHECK(zone({{"pyproject.toml", "[tool.pytest_env]\nTZ = { value = \"UTC\", skip_if_set = true }\n"}}, "pytest").empty() && zone({{"pyproject.toml", "[tool.pytest.ini_options]\nenv = [\"A=1\", \"TZ=UTC\"]\n"}}, "pytest") == "pyproject.toml" && zone({{"pytest.ini", "[pytest]\nenv_override_existing_values = 1\nenv_files = c.env\n"}, {"c.env", utc}}, "pytest") == "c.env" && zone({{"pytest.ini", "[pytest]\nenv_files = c.env\n"}, {"c.env", utc}}, "pytest").empty());
+    // Ruby, Go and Rust
+    auto ruby = [&](const std::string& code) { return zone({{"spec/a_spec.rb", code}, {".env", utc}}, "rspec"); };
+    CHECK(ruby("Dotenv.overload\n") == ".env" && ruby("Dotenv.load\n").empty() && ruby("Dotenv.load('.env', overwrite: true)\n") == ".env" && ruby("Dotenv.load('.env', overwrite: false)\n").empty());
+    CHECK(zone({{"a_test.go", "package a\nfunc TestMain(m *testing.M) { godotenv.Overload() }\n"}, {".env", utc}}, "go test ./...") == ".env" && zone({{"a_test.go", "package a\nfunc TestMain(m *testing.M) { godotenv.Load() }\n"}, {".env", utc}}, "go test ./...").empty() && zone({{"src/lib.rs", "fn a() { dotenvy::dotenv_override().ok(); }\n"}, {".env", utc}}, "cargo test") == ".env");
+}
+
 int main() {
     countries();
     junit();
@@ -1596,6 +1705,8 @@ int main() {
     patterns_and_tasks();
     built_lists_and_needs();
     package_graphs();
+    functions_of_make();
+    loaded_env_files();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
