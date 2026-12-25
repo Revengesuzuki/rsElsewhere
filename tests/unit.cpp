@@ -1285,10 +1285,10 @@ static void toml_and_projects() {
     write("w3/node_modules/vitest/package.json", R"({"version": "4.0.1"})");
     CHECK(zone("cd w3 && vitest").empty());
 
-    write("nx/nx.json", R"({"plugins": ["@nx/jest/plugin", {"plugin": "@nx/vitest", "options": {"testTargetName": "vt"}}], "targetDefaults": {"def": {"options": {"env": {"TZ": "UTC"}}}, "nx:run-commands": {"options": {"env": {"TZ": "UTC"}}}}})");
+    write("nx/nx.json", R"({"plugins": ["@nx/jest/plugin", {"plugin": "@nx/vitest", "options": {"testTargetName": "vt"}}], "targetDefaults": {"def": {"options": {"env": {"TZ": "UTC"}}}}})");
     write("nx/apps/a/project.json", R"({
       // a comment
-      "name": "a", "targets": {
+      "name": "a", "implicitDependencies": ["@x/b"], "targets": {
         "cmd": {"command": "TZ=UTC node t.js"}, "free": {"command": "node t.js"},
         "opt": {"executor": "x:y", "options": {"commands": ["true", {"command": "TZ=UTC node t.js"}]}},
         "env": {"executor": "x:y", "options": {"command": "node t.js", "env": {"TZ": "UTC"}}},
@@ -1304,7 +1304,7 @@ static void toml_and_projects() {
     write("nx/apps/b/package.json", R"({"name": "@x/b", "scripts": {"unit": "TZ=UTC node t.js"}, "nx": {"targets": {"free": {"command": "TZ=UTC node t.js"}}}})");
     write("nx/apps/c/package.json", R"({"name": "c"})");
     write("nx/apps/c/vitest.config.ts", env);
-    for (const char* c : {"nx cmd a", "nx run a:opt", "nx env a", "nx run a:conf:ci", "nx conf a -c ci", "nx conf a --configuration=ci", "nx conf2 a", "nx def a", "nx exec a", "nx needs a", "nx all a", "nx up a", "nx jest a", "nx cwd a", "nx test a", "nx vt c", "nx free b", "nx unit @x/b",
+    for (const char* c : {"nx cmd a", "nx run a:opt", "nx env a", "nx run a:conf:ci", "nx conf a -c ci", "nx conf a --configuration=ci", "nx conf2 a", "nx def a", "nx needs a", "nx all a", "nx up a", "nx jest a", "nx cwd a", "nx test a", "nx vt c", "nx free b", "nx unit @x/b",
                           "nx run-many -t free", "nx run-many --targets=lint,cmd --projects=a", "nx affected -t cmd", "cd apps/a && nx cmd", "cd apps/a && nx run a:cmd"})
         CHECK(!zone(std::string("cd nx && ") + c).empty());
     for (const char* c : {"nx free a", "nx conf a", "nx own a", "nx needs a --excludeTaskDependencies", "nx cmd b", "nx vt a", "nx test c", "nx run-many -t free -p a", "nx run-many -t free --exclude=@x/b", "cd apps/a && nx free", "nx reset"}) CHECK(zone(std::string("cd nx && ") + c).empty());
@@ -1459,7 +1459,7 @@ static void built_lists_and_needs() {
     auto nx = [&](const std::string& targets, const std::string& b = "", const std::string& command = "nx test a", const std::string& settings = "{}") {
         const std::string dir = "n" + std::to_string(++at);
         write(dir + "/nx.json", settings);
-        write(dir + "/a/project.json", R"({"name": "a", "targets": {)" + targets + "}}");
+        write(dir + "/a/project.json", R"({"name": "a", "implicitDependencies": ["b"], "targets": {)" + targets + "}}");
         if (!b.empty()) write(dir + "/b/project.json", R"({"name": "b", "targets": {)" + b + "}}");
         return !zone("cd " + dir + " && " + command).empty();
     };
@@ -1480,11 +1480,87 @@ static void built_lists_and_needs() {
         return !zone("cd " + dir + " && " + command).empty();
     };
     const std::string script = R"("unit": "TZ=UTC node t.js")";
-    CHECK(turbo(R"("test": {"dependsOn": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["^x"]}, "x": {"dependsOn": ["a#unit"]})", script) && turbo(R"("a#test": {"with": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["//#root"]})", script));
+    CHECK(turbo(R"("test": {"dependsOn": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["x"]}, "x": {"dependsOn": ["a#unit"]})", script) && turbo(R"("a#test": {"with": ["unit"]})", script) && turbo(R"("test": {"dependsOn": ["//#root"]})", script));
     CHECK(!turbo(R"("test": {"dependsOn": ["x"]})", script) && !turbo(R"("test": {"dependsOn": ["unit"]})", script, "turbo run test --only") && turbo(R"("test": {"dependsOn": ["test"]})", script, "turbo run a#unit"));
 
     write("p/package.json", R"({"scripts": {"pretest": "TZ=UTC node t.js", "test": "node t.js", "prenone": "TZ=UTC node t.js", "build": "x"}})");
     CHECK(!zone("cd p && npm test").empty() && zone("cd p && node --run test").empty() && zone("cd p && npm run none").empty() && zone("cd p && npm run build").empty());
+}
+
+// Which packages a command reaches in Turborepo, Nx, Lerna and pnpm. Compared with the real tools before 2.5.7.
+static void package_graphs() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    int at = 0;
+    const std::string utc = "TZ=UTC node t.js", ours = "node t.js";
+    // a uses b, and b uses c. d stands alone.
+    auto repo = [&](const std::string& pinned, const std::string& name) {
+        const std::string dir = "r" + std::to_string(++at);
+        write(dir + "/package.json", R"({"workspaces": ["apps/*"], "scripts": {"test": ")" + (pinned == "//" ? utc : ours) + "\"}}");
+        write(dir + "/pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n");
+        for (const std::string p : {"a", "b", "c", "d"})
+            write(dir + "/apps/" + p + "/package.json", "{\"name\": \"@x/" + p + "\", \"scripts\": {\"" + (p == pinned ? name : "test") + "\": \"" + (p == pinned ? utc : ours) + "\"}" +
+                                                            (p == "a" ? R"(, "devDependencies": {"@x/b": "*"})" : p == "b" ? R"(, "dependencies": {"y": "workspace:@x/c@*"})" : "") + "}");
+        return dir;
+    };
+    auto reaches = [&](const std::string& dir, const std::string& command) { return !pinned_by_files({"sh", "-c", "cd " + dir + " && " + command}, tmp.path()).zone.empty(); };
+    auto turbo = [&](const std::string& pinned, const std::string& name, const std::string& tasks, const std::string& command = "turbo run test", const std::string& own = "") {
+        const std::string dir = repo(pinned, name);
+        write(dir + "/turbo.json", "{\"tasks\": {" + tasks + "}}");
+        if (!own.empty()) write(dir + "/apps/a/turbo.json", R"({"extends": ["//"], "tasks": {)" + own + "}}");
+        return reaches(dir, command);
+    };
+    const std::string up = R"("test": {"dependsOn": ["^unit"]}, "unit": {})", on = R"("test": {"dependsOn": ["^unit"]}, "unit": {"dependsOn": ["^unit"]})", plain = R"("test": {})", same = R"("test": {"dependsOn": ["unit"]}, "unit": {})";
+    CHECK(turbo("b", "unit", up) && !turbo("d", "unit", up) && !turbo("c", "unit", up, "turbo run test --filter=@x/a") && turbo("c", "unit", on, "turbo run test --filter=@x/a"));
+    CHECK(!turbo("//", "", plain) && turbo("//", "", plain + R"(, "//#test": {})") && !turbo("//", "", plain + R"(, "//#test": {})", "turbo run test --filter=a"));
+    CHECK(!turbo("a", "unit", same + R"(, "@x/a#test": {})") && !turbo("a", "unit", same, "turbo run test", R"("test": {"dependsOn": []})") && turbo("a", "unit", same, "turbo run test", R"("test": {"outputs": []})"));
+    CHECK(turbo("a", "unit", same + R"(, "x": {})", "turbo run test", R"("test": {"dependsOn": ["$TURBO_EXTENDS$", "x"]})") && !turbo("a", "unit", plain, "turbo run test --filter=b", R"("test": {"dependsOn": ["unit"]})"));
+    CHECK(turbo("b", "test", plain, "cd apps/b && turbo run test") && !turbo("b", "test", plain, "cd apps/a && turbo run test") && turbo("b", "test", plain, "turbo run test --cwd apps/b"));
+    for (const auto& [pinned, filter, in] : {std::tuple("a", "@x/a", true), {"b", "@x/a", false}, {"b", "a", false}, {"a", "a", true}, {"b", "@x/*", true}, {"b", "a...", true}, {"c", "a...", true}, {"d", "a...", false}, {"a", "a^...", false}, {"a", "...c", true}, {"c", "...^c", false},
+                                             {"a", "!a", false}, {"b", "!a", true}, {"b", "./apps/b", true}, {"b", "./apps/a", false}, {"b", "./apps/*", true}, {"b", "{./apps/a}...", true}, {"b", "a[main]", false}, {"b", "[main]", true}, {"b", "![main]", true}}) {
+        CHECK(turbo(pinned, "test", plain, std::string("turbo run test --filter='") + filter + "'") == in);
+        CHECK(reaches(repo(pinned, "test"), std::string("pnpm --filter '") + filter + "' test") == in);
+    }
+    CHECK(reaches(repo("b", "test"), "lerna run test --scope=@x/b") && !reaches(repo("b", "test"), "lerna run test --scope @x/a") && !reaches(repo("b", "test"), "lerna run test --ignore=@x/b"));
+    for (const char* cut : {"--filter", "--filter=", "--filter='{'", "--filter='...'", "--filter='!'", "--filter='^'", "--cwd", "--cwd=../../../../.."}) turbo("a", "test", plain, std::string("turbo run test ") + cut);
+
+    auto nx = [&](const std::string& more, const std::string& file = "", const std::string& code = "", const std::string& settings = "{}", const std::string& command = "nx test a", const std::string& root = R"({"devDependencies": {"@nx/js": "24"}})") {
+        const std::string dir = "n" + std::to_string(++at);
+        write(dir + "/nx.json", settings);
+        write(dir + "/package.json", root);
+        write(dir + "/tsconfig.base.json", R"({"compilerOptions": {"paths": {"@y/b": ["libs/b/src/index.ts"], "@deep/*": ["libs/b/src/*"]}}})");
+        write(dir + "/apps/a/project.json", R"({"name": "a", "targets": {"test": {"command": "node t.js", "dependsOn": ["^unit"]}, "test:x": {"command": "node t.js"}})" + more + "}");
+        write(dir + "/libs/b/project.json", R"({"name": "b", "tags": ["t"], "targets": {"unit": {"command": "TZ=UTC node t.js"}}})");
+        write(dir + "/libs/b/package.json", R"({"name": "@x/b"})");
+        if (!file.empty()) write(dir + "/" + file, code);
+        return reaches(dir, command);
+    };
+    const std::string main = "apps/a/src/main.ts";
+    CHECK(!nx("") && nx(R"(, "implicitDependencies": ["b"])") && nx(R"(, "implicitDependencies": ["tag:t"])") && !nx(R"(, "implicitDependencies": ["*", "!b"])") && nx("", "apps/a/package.json", R"({"dependencies": {"@x/b": "*"}})"));
+    for (const char* code : {"import { b } from '@y/b'", "import '@deep/x'", "const b = require(\"@x/b\")", "import(/* a */ '@x/b')", "export * from '@x/b/sub'", "import b from '../../../libs/b/src'"}) CHECK(nx("", main, code));
+    for (const char* code : {"const b = '@x/b'", "import b from '@x/bb'", "import b from '../other'", "import b from '", "'"}) CHECK(!nx("", main, code));
+    CHECK(!nx("", main, "import '@x/b'", R"({"pluginsConfig": {"@nx/js": {"analyzeSourceFiles": false}}})") && !nx("", main, "import '@x/b'", "{}", "nx test a", "{}"));
+    // Another plugin can know more.
+    CHECK(nx("", "", "", R"({"plugins": ["@nx/gradle"]})") && !nx("", "", "", R"({"plugins": ["@nx/vite/plugin"]})") && nx("", "p.js", "createDependencies", R"({"plugins": ["./p.js"]})") && !nx("", "p.js", "createNodes", R"({"plugins": ["./p.js"]})"));
+    write("far/nx.json", "{}");
+    write("far/a/project.json", R"({"name": "a", "implicitDependencies": ["m"], "targets": {"test": {"command": "x", "dependsOn": ["^unit"]}}})");
+    write("far/m/project.json", R"({"name": "m", "implicitDependencies": ["b"]})");
+    write("far/b/project.json", R"({"name": "b", "targets": {"unit": {"command": "TZ=UTC x"}}})");
+    CHECK(reaches("far", "nx test a"));
+    write("far/m/project.json", R"({"name": "m", "implicitDependencies": ["b"], "targets": {"unit": {"command": "x"}}})");
+    CHECK(!reaches("far", "nx test a"));
+
+    // "test:x" is a target or a configuration, and "targetDefaults" go by executor, name and pattern.
+    const std::string pin = R"({"options": {"env": {"TZ": "UTC"}}})";
+    auto defaults = [&](const std::string& list, const std::string& command) { return nx("", "", "", "{\"targetDefaults\": {" + list + "}}", command); };
+    CHECK(defaults("\"test:*\": " + pin, "nx run a:test:x") && !defaults("\"test:*\": " + pin, "nx test a") && !defaults("\"test:*\": " + pin + ", \"test:x\": {}", "nx run a:test:x") && !defaults("\"test\": " + pin, "nx run a:test:x"));
+    CHECK(defaults("\"test\": {}, \"nx:run-commands\": " + pin, "nx test a") && !defaults("\"test\": " + pin + ", \"nx:run-commands\": {}", "nx test a"));
+    CHECK(defaults("\"test\": [" + pin + "]", "nx test a") && defaults(R"("test": [{"filter": {"projects": ["a"]}, "options": {"env": {"TZ": "UTC"}}}])", "nx test a") && !defaults(R"("test": [{"filter": {"projects": ["b"]}, "options": {"env": {"TZ": "UTC"}}}])", "nx test a"));
+    for (const auto& [which, in] : {std::pair("b", true), {"tag:t", true}, {"tag:u", false}, {"directory:libs/*", true}, {"directory:apps/*", false}, {"'*,!b'", false}, {"libs/b", true}}) CHECK(nx("", "", "", "{}", std::string("nx run-many -t unit -p ") + which) == in);
+    CHECK(!nx("", "", "", "{}", "nx run-many -t unit --exclude=tag:t"));
 }
 
 int main() {
@@ -1519,6 +1595,7 @@ int main() {
     toml_and_projects();
     patterns_and_tasks();
     built_lists_and_needs();
+    package_graphs();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
