@@ -196,6 +196,27 @@ elif which == "python":
             first.write_text(text)
             out = run(first.parent.parent, "--only", "NP:zone", "--", sys.executable, "-m", "unittest", code=code)
             assert ("tests/__init__.py fixes the time zone" in out) == (code == 3)
+        # tox lets nothing through that it was not told to, and every section has to be told. This one stands in for it.
+        tools = pathlib.Path(tmp) / "own/bin"
+        tools.mkdir()
+        (tools.parent / "tox.toml").write_text('env_list = ["one"]\n')
+        first.write_text("")
+        for version, code in (("4.30.0", 1), ("4.11.0", 3)):
+            (tools / "tox").write_text(
+                f"#!{sys.executable}\nimport os, sys\n"
+                f"if sys.argv[1:] == ['--version']: sys.exit(print('{version} from here'))\n"
+                "told = os.environ['TOX_OVERRIDE'].split(';')\n"
+                "for name in 'testenv', 'env_run_base', 'tool.tox.env_run_base', 'testenv:one', 'env.one', 'tool.tox.env.one':\n"
+                "    assert any(t.startswith(name + '.pass_env+=TZ,') for t in told), name\n"
+                "assert os.environ['TOX_TESTENV_PASSENV'].startswith('TZ ')\n"
+                f"if '{version}' == '4.11.0': os.environ['TZ'] = 'UTC'\n"
+                "os.execv(sys.executable, [sys.executable, '-m', 'unittest'])\n")
+            (tools / "tox").chmod(0o755)
+            path = env["PATH"]
+            env["PATH"] = f"{tools}:{path}"
+            out = run(tools.parent, "--only", "NP:zone", "--lang", "python", "--", "tox", code=code)
+            env["PATH"] = path
+            assert ("tox 4.11.0, which is older than 4.11.1, fixes the time zone" in out) == (code == 3)
         # A Makefile does so too, but only for what the command makes.
         if shutil.which("make"):
             (pathlib.Path(tmp) / "Makefile").write_text(f"test: export TZ = UTC\ntest:\n\t{sys.executable} z.py\nfree:\n\t{sys.executable} z.py\n")

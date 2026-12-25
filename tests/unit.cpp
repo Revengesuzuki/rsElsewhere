@@ -885,10 +885,13 @@ static void other_files() {
     write("j1/jest.config.js", "// process.env.TZ = 'no'\nprocess.env.TZ = 'UTC';\nmodule.exports = {};\n");
     write("j2/jest.config.ts", "export default { globalSetup: '<rootDir>/tools/zone' };\n");
     write("j2/tools/zone.ts", "export default () => { process.env['TZ'] = 'UTC'; };\n");
-    write("j3/package.json", R"({"main": "./main.js", "scripts": {"test": "jest --ci"}, "jest": {"setupFiles": ["./setup.js"]}})");
+    write("j3/package.json", R"({"main": "./main.js", "scripts": {"test": "jest --ci"}, "jest": {"globalSetup": "./setup.js"}})");
     write("j3/setup.js", "process.env.TZ = `UTC`\n");
     write("j4/vitest.config.mts", "export default defineConfig({ test: { env: { TZ: 'UTC' } } })\n");
     write("j5/package.json", R"({"main": "./main.js", "jest": {"setupFiles": ["./setup.js"]}})");
+    write("j6/jest.config.js", "module.exports = { setupFiles: ['./setup.js'], setupFilesAfterEnv: ['<rootDir>/setup.js'] };\n");
+    write("j6/setup.js", "process.env.TZ = 'UTC'\n");
+    CHECK(by("cd j6 && jest").zone.empty());  // it changes a copy
     write("j5/main.js", "process.env.TZ = 'UTC'\n");
     write("j5/setup.js", "process.env.TZ ||= 'UTC'\nif (!process.env.TZ) process.env.TZ = 'UTC'\nprocess.env.TZ = process.env.TZ || 'UTC'\nif (process.env.TZ == 'x') y()\nconst o = { TZ: 'UTC' }\n");
     CHECK(by("cd j1 && npx jest").zone == "j1/jest.config.js" && by("cd j2 && jest").zone == "j2/tools/zone.ts" && by("cd j3; npm t").zone == "j3/setup.js");
@@ -1192,6 +1195,130 @@ static void set_by_more_tools() {
     CHECK(zone("cd l && pipenv run a").empty());
 }
 
+// Settings of tox in TOML, projects of Jest and Vitest, targets of Nx. Compared with the real tools before 2.5.4.
+static void toml_and_projects() {
+    const Json t = parse_toml("a = 1 # x\n[b.\"c.d\"]\ne.f = 'g'\nh = [\n  \"i\", # ]\n  { j = \"k\\n\" },\n]\n[[l]]\nm = '''\nn\n'''\n[[l]]\nm = 2\n");
+    CHECK(t["a"].text == "1" && t["b"]["c.d"]["e"]["f"].text == "g" && t["b"]["c.d"]["h"].inside[1].second["j"].text == "k\n" && t["l"].inside[0].second["m"].text == "n\n" && t["l"].inside[1].second["m"].text == "2");
+    for (const char* broken : {"a = [", "a = {", "a = {b", "[", "[[a", "a = \"", "= 1", "a.", "a = {b = [}", "\"", "a = '''", "[a]\n[[a]]\nb = 1\n[a.c]\n"}) CHECK(!parse_toml(broken).null);
+    CHECK(!parse_toml("a = " + std::string(100000, '[')).null && !parse_toml(std::string(100000, 'a') + " = 1").null);
+    CHECK(parse_json("{ // x\n \"a\": [1, 2,], /* y */ }")["a"].inside.size() == 2 && parse_json("{\"a\": 1, , }").null && parse_json("/*").null && parse_json("//").null);
+
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    auto zone = [&](const std::string& c) { return by(c).zone; };
+
+    int at = 0;
+    auto tox = [&](const std::string& text, const std::string& command = "tox", const std::string& file = "tox.toml") {
+        const std::string dir = "x" + std::to_string(++at);
+        write(dir + "/" + file, text);
+        write(dir + "/x.env", "TZ=UTC\n");
+        write(dir + "/sub/conftest.py", "import os, time\nos.environ['TZ'] = 'UTC'\ntime.tzset()\n");
+        const std::string found = zone("cd " + dir + " && " + command);
+        CHECK(found.empty() || found.rfind(dir + "/", 0) == 0);
+        return !found.empty();
+    };
+    const std::string base = "env_list = [\"py\"]\n[env_run_base]\ncommands = [[\"pytest\"]]\n";
+    for (const char* set : {"set_env = { TZ = \"UTC\" }\n", "set_env.TZ = \"UTC\"\n", "[env_run_base.set_env]\nTZ = \"UTC\"\n", "[env.py]\nset_env.TZ = \"UTC\"\n", "set_env = [{ A = \"1\" }, { TZ = \"UTC\" }]\n", "set_env = '''\nTZ=UTC\n'''\n",
+                            "set_env = { file = \"x.env\" }\n", "set_env = { replace = \"ref\", of = [\"env\", \"x\", \"set_env\"] }\n[env.x]\nset_env.TZ = \"UTC\"\n", "set_env.TZ = { value = \"UTC\", marker = \"a\" }\n",
+                            "[env.py]\nbase = [\"env_run_base\", \"x\"]\n[env.x]\nset_env.TZ = \"UTC\"\n", "disallow_pass_env = [\"T*\"]\n", "change_dir = \"{tox_root}/sub\"\n", "[env.py]\ncommands = [[\"env\", \"TZ=UTC\", \"pytest\"]]\n"})
+        CHECK(tox(base + set));
+    for (const char* set : {"", "[env.o]\nset_env.TZ = \"UTC\"\n", "set_env.TZ = \"UTC\"\n[env.py]\nset_env.A = \"1\"\n", "set_env.TZ = { replace = \"env\", name = \"TZ\", default = \"UTC\" }\n", "set_env.TZ = \"{env:TZ:UTC}\"\n",
+                            "[env.py]\nbase = [\"py\"]\n", "set_env = { replace = \"ref\", of = [\"env_run_base\", \"set_env\"] }\n"})
+        CHECK(!tox(base + set));
+    CHECK(tox(base + "[env.o]\nset_env.TZ = \"UTC\"\n", "tox -e o") && tox(base + "[env_base.t]\nfactors = [[\"a\"]]\nset_env.TZ = \"UTC\"\n", "tox -e t-a") && tox(base + "[env.\"3.13\"]\nset_env.TZ = \"UTC\"\n", "tox -e 3.13"));
+    CHECK(tox("[tool.tox.env_run_base]\nset_env.TZ = \"UTC\"\n", "tox", "pyproject.toml") && !tox("[tool.other]\nset_env.TZ = \"UTC\"\n", "tox", "pyproject.toml"));
+    CHECK(tox("[tool.tox]\nlegacy_tox_ini = \"\"\"\n[testenv]\nset_env =\n    TZ = UTC\n\"\"\"\n", "tox", "pyproject.toml"));
+    // tox.ini comes first, then setup.cfg, pyproject.toml and tox.toml.
+    write("o/tox.toml", "env_run_base.set_env.TZ = \"UTC\"\n");
+    write("o/pyproject.toml", "[project]\nname = \"x\"\n");
+    CHECK(zone("cd o && tox") == "o/tox.toml");
+    write("o/pyproject.toml", "[tool.tox]\nenv_list = [\"py\"]\n");
+    CHECK(zone("cd o && tox").empty() && zone("cd o && tox -c tox.toml") == "o/tox.toml");
+
+    const std::string ini = "[tox]\nenv_list = py\n[testenv]\n";
+    for (const auto& [line, env, set] : {std::tuple("a: TZ=UTC", "py-a", true), {"a: TZ=UTC", "a-py", true}, {"a: TZ=UTC", "py-c", false}, {"a,b: TZ=UTC", "py-b", true}, {"!a: TZ=UTC", "py-a", false}, {"!a: TZ=UTC", "py-c", true}, {"a-b: TZ=UTC", "py-a-b", true},
+                                         {"a-b: TZ=UTC", "py-a", false}, {"{a,b}: TZ=UTC", "py-b", true}, {"py3{12,13}: TZ=UTC", "py313", true}, {"py3{12,13}: TZ=UTC", "py", false}, {"py-!a: TZ=UTC", "py-c", true}, {"a: TZ={env:TZ:UTC}", "py-a", false},
+                                         {"file|x.env", "py", true}})
+        CHECK(tox(ini + "set_env =\n    " + line + "\n", std::string("tox -e ") + env, "tox.ini") == set);
+    CHECK(tox("[tox]\nenv_list = o, py-{a,b}\n[testenv]\nset_env =\n    b: TZ=UTC\n", "tox", "tox.ini") && !tox("[tox]\nenv_list = o, py-{a,c}\n[testenv]\nset_env =\n    b: TZ=UTC\n", "tox", "tox.ini"));
+    CHECK(tox(ini + "[testenv:py-{a,b}]\nset_env = TZ=UTC\n", "tox -e py-b", "tox.ini") && tox(ini + "disallow_pass_env = TZ\n", "tox", "tox.ini") && tox(ini + "commands =\n    !a: env TZ=UTC pytest\n", "tox", "tox.ini"));
+    CHECK(tox(ini + "commands = env TZ=UTC pytest\n[testenv:py]\ncommands = {[testenv]commands}\n", "tox", "tox.ini") && tox(ini + "[testenv:x]\nset_env = TZ=UTC\n[testenv:py]\nbase = testenv:x, testenv\n", "tox", "tox.ini"));
+    CHECK(tox("[tox:tox]\nenvlist = py\n[testenv]\nsetenv = TZ=UTC\n", "tox", "setup.cfg"));
+    write("e/tox.ini", "[tox]\nenv_list = py3{12,13}\n[testenv]\n");
+    write("e2/tox.toml", "env_list = [\"a\"]\n[env.b]\npass_env = [\"X\"]\n");
+    CHECK((by("cd e && tox").tox == std::vector<std::string>{"py312", "py313"}) && (by("cd e2 && tox").tox == std::vector<std::string>{"b", "a"}) && (by("cd e && tox -e a+b,c").tox == std::vector<std::string>{"c"}) && by("pytest").tox.empty());
+
+    const std::string set = "process.env.TZ = 'UTC'\n", js = set + "module.exports = {}\n";
+    auto jest = [&](const std::string& config, const std::string& file, const std::string& text, const std::string& command = "jest") {
+        const std::string dir = "j" + std::to_string(++at);
+        if (!config.empty()) write(dir + "/jest.config.js", "module.exports = " + config + "\n");
+        write(dir + "/packages/a/package.json", "{\"name\": \"a\"}");
+        write(dir + "/" + file, text);
+        return !zone("cd " + dir + " && " + command).empty();
+    };
+    for (const char* list : {"{ projects: ['<rootDir>/packages/*'] }", "{ projects: ['packages/a'] }", "{ projects: ['./packages/{a,b}'] }", "{ projects: ['packages/*/jest.config.js'] }", "{ projects: ['<rootDir>/packages/a/jest.config.js'] }", "{ projects: ['packages/!(b)'] }"})
+        CHECK(jest(list, "packages/a/jest.config.js", js));
+    CHECK(!jest("{ projects: ['packages/b'] }", "packages/a/jest.config.js", js) && !jest("{ projects: ['packages/*', '!packages/a'] }", "packages/a/jest.config.js", js) && !jest("{ roots: ['packages/*'] }", "packages/a/jest.config.js", js));
+    CHECK(jest("{ projects: ['packages/*'] }", "packages/a/package.json", R"({"jest": {"globalSetup": "../../g.js"}})") == false && jest("", "packages/a/jest.config.js", js, "jest --projects packages/a packages/b") && jest("", "packages/a/jest.config.js", js, "jest --projects=packages/a"));
+    CHECK(jest("{ projects: [{ displayName: 'x', rootDir: 'packages/a', globalSetup: '<rootDir>/s.js' }] }", "packages/a/s.js", set) && jest("{ globalSetup: '<rootDir>/s.js' }", "s.js", set) && !jest("{ setupFiles: ['./s.js'] }", "s.js", set));
+
+    auto vitest = [&](const std::string& root, const std::string& file, const std::string& config, const std::string& command = "vitest run") {
+        const std::string dir = "v" + std::to_string(++at);
+        write(dir + "/vitest.config.js", "export default defineConfig({ test: " + root + " })\n");
+        write(dir + "/packages/a/package.json", "{\"name\": \"a\"}");
+        write(dir + "/" + file, config);
+        return !zone("cd " + dir + " && " + command).empty();
+    };
+    const std::string env = "export default defineConfig({ test: { env: { TZ: 'UTC' } } })\n", named = "export default defineConfig({ test: { name: 'pa', env: { TZ: 'UTC' } } })\n";
+    CHECK(vitest("{ projects: ['packages/*'] }", "packages/a/vitest.config.ts", env) && !vitest("{ projects: ['packages/*', '!packages/a'] }", "packages/a/vitest.config.ts", env) && vitest("{ projects: ['packages/a/vitest.{unit,e2e}.config.ts'] }", "packages/a/vitest.unit.config.ts", env));
+    for (const auto& [option, in] : {std::pair("--project pa", true), {"--project=p*", true}, {"--project other", false}, {"--project '!pa'", false}, {"--project '!other'", true}})
+        CHECK(vitest("{ projects: ['packages/a/vitest.config.ts'] }", "packages/a/vitest.config.ts", named, std::string("vitest run ") + option) == in);
+    CHECK(vitest("{ projects: ['packages/*'] }", "packages/a/vitest.config.ts", env, "vitest --project a") && vitest("{ projects: [{ test: { name: 'x', root: 'packages/a', setupFiles: ['./s.js'] } }] }", "packages/a/s.js", set));
+    write("w3/vitest.workspace.ts", "export default defineWorkspace([\n  'packages/*'])\n");
+    write("w3/packages/a/vitest.config.ts", env);
+    CHECK(!zone("cd w3 && vitest").empty());
+    write("w3/node_modules/vitest/package.json", R"({"version": "4.0.1"})");
+    CHECK(zone("cd w3 && vitest").empty());
+
+    write("nx/nx.json", R"({"plugins": ["@nx/jest/plugin", {"plugin": "@nx/vitest", "options": {"testTargetName": "vt"}}], "targetDefaults": {"def": {"options": {"env": {"TZ": "UTC"}}}, "nx:run-commands": {"options": {"env": {"TZ": "UTC"}}}}})");
+    write("nx/apps/a/project.json", R"({
+      // a comment
+      "name": "a", "targets": {
+        "cmd": {"command": "TZ=UTC node t.js"}, "free": {"command": "node t.js"},
+        "opt": {"executor": "x:y", "options": {"commands": ["true", {"command": "TZ=UTC node t.js"}]}},
+        "env": {"executor": "x:y", "options": {"command": "node t.js", "env": {"TZ": "UTC"}}},
+        "conf": {"executor": "x:y", "options": {"command": "node t.js"}, "configurations": {"ci": {"env": {"TZ": "UTC"}}}},
+        "conf2": {"executor": "x:y", "options": {"command": "node t.js"}, "configurations": {"ci": {"env": {"TZ": "UTC"}}}, "defaultConfiguration": "ci"},
+        "def": {"command": "node t.js"}, "exec": {"executor": "nx:run-commands", "options": {"command": "node t.js"}}, "own": {"executor": "nx:run-commands", "options": {"command": "node t.js", "env": {"A": "1"}}},
+        "needs": {"command": "node t.js", "dependsOn": ["cmd"]}, "all": {"executor": "nx:noop", "dependsOn": ["cmd", "all"]}, "up": {"executor": "nx:noop", "dependsOn": ["^unit"]},
+        "jest": {"executor": "@nx/jest:jest", "options": {"jestConfig": "{projectRoot}/jest.config.js"}}, "cwd": {"executor": "x:y", "options": {"command": "sh t.sh", "cwd": "{projectRoot}"}},
+      },
+    })");
+    write("nx/apps/a/jest.config.js", js);
+    write("nx/apps/a/t.sh", "TZ=UTC node t.js\n");
+    write("nx/apps/b/package.json", R"({"name": "@x/b", "scripts": {"unit": "TZ=UTC node t.js"}, "nx": {"targets": {"free": {"command": "TZ=UTC node t.js"}}}})");
+    write("nx/apps/c/package.json", R"({"name": "c"})");
+    write("nx/apps/c/vitest.config.ts", env);
+    for (const char* c : {"nx cmd a", "nx run a:opt", "nx env a", "nx run a:conf:ci", "nx conf a -c ci", "nx conf a --configuration=ci", "nx conf2 a", "nx def a", "nx exec a", "nx all a", "nx up a", "nx jest a", "nx cwd a", "nx test a", "nx vt c", "nx free b", "nx unit @x/b",
+                          "nx run-many -t free", "nx run-many --targets=lint,cmd --projects=a", "nx affected -t cmd", "cd apps/a && nx cmd", "cd apps/a && nx run a:cmd"})
+        CHECK(!zone(std::string("cd nx && ") + c).empty());
+    for (const char* c : {"nx free a", "nx conf a", "nx own a", "nx needs a", "nx cmd b", "nx vt a", "nx test c", "nx run-many -t free -p a", "nx run-many -t free --exclude=@x/b", "cd apps/a && nx free", "nx reset"}) CHECK(zone(std::string("cd nx && ") + c).empty());
+
+    CHECK(tox_too_old("4.11.0") && tox_too_old("4.2.8") && !tox_too_old("4.11.1") && !tox_too_old("4.23.2") && !tox_too_old("3.28.0") && !tox_too_old("5.0") && !tox_too_old(""));
+
+    const std::string much(400000, 'x');
+    write("l/tox.toml", "a = \"" + much + "\"\n[env_run_base]\nset_env.TZ = \"UTC\"\n");
+    write("l/jest.config.js", "const a = '" + much + "'\nmodule.exports = { projects: ['p'], setupFiles: ['" + much + "'] }\n");
+    write("l/p/jest.config.js", js);
+    write("l/nx.json", "{\"a\": \"" + much + "\"}");
+    write("l/project.json", "{\"name\": \"l\", \"b\": \"" + much + "\", \"targets\": {\"t\": {\"command\": \"TZ=UTC x\"}}}");
+    for (const char* c : {"tox", "jest", "nx t l"}) CHECK(!zone(std::string("cd l && ") + c).empty());
+}
+
 int main() {
     countries();
     junit();
@@ -1221,6 +1348,7 @@ int main() {
     files_loaded_first();
     set_by_the_tool();
     set_by_more_tools();
+    toml_and_projects();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
