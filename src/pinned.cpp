@@ -370,7 +370,8 @@ private:
             return true;
         }
         if (tool == "nx") return nx(rest, dir), true;
-        if (tool == "lerna" || tool == "turbo") return tasks(tool, rest, dir), true;
+        if (tool == "lerna") return lerna(rest, dir), true;
+        if (tool == "turbo") return turbo(rest, dir), true;
         if (tool == "jest" || tool == "vitest") return test_config(tool, rest, dir), true;
         if (tool == "make" || tool == "gmake") return make(rest, dir), true;
         if (tool == "tox") return tox(rest, dir), true;
@@ -479,7 +480,7 @@ private:
             auto value = [&]() -> std::string { return equals != std::string::npos ? w.substr(equals + 1) : i + 1 < words.size() ? words[++i] : ""; };
             if (option == "--prefix" || option == "-C" || option == "--cwd" || option == "--dir") dir = (dir / value()).lexically_normal();
             else if (option == "-w" && !npm) continue;  // the root, for pnpm
-            else if (option == "-w" || option == "--workspace" || option == "--filter" || option == "-F") several = true, which.push_back(value());
+            else if (option == "-w" || option == "--workspace" || option == "--filter" || option == "-F" || option == "--filter-prod") several = true, which.push_back(value());
             else if (w == "-ws" || w == "--workspaces" || w == "-r" || w == "--recursive") several = true;
             else if (w[0] == '-') continue;
             else if (plain.empty() && !run && (w == "run" || w == "run-script")) run = true;
@@ -498,6 +499,11 @@ private:
         if (!run && (npm ? name != "test" && name != "exec" : tool == "bun" && name == "test" && !several)) return;  // "bun test" runs no script
         if (several) {
             if (which.empty()) which.emplace_back();
+            if (tool == "pnpm" && !which[0].empty()) {
+                const std::vector<Package> all = graph_of(packages(dir, ""));
+                for (const size_t i : filtered(all, which, dir)) script(all[i].folder, name);
+                return;
+            }
             for (const auto& one : which) everywhere(dir, one.find_first_of("*!.[{^") == std::string::npos || one.rfind("./", 0) == 0 ? one : "", name);
         } else if (!script(dir, name) && !run) {
             // "yarn jest" and "npm exec jest" start the program of that name.
@@ -511,50 +517,198 @@ private:
         }
     }
 
-    // lerna run test, turbo run test lint
-    void tasks(const std::string& tool, const Words& words, const fs::path& dir) {
-        std::vector<std::string> names;
-        bool verb = false, alone = false;
+    // ---- the packages of a workspace and what they use, for Turborepo, Lerna and pnpm
+
+    struct Package {
+        fs::path folder;
+        std::string name;
+        std::set<size_t> uses;  // others of the same workspace
+    };
+
+    static std::vector<Package> graph_of(const std::vector<fs::path>& folders) {
+        std::vector<Package> out;
+        std::vector<Json> files;
+        std::map<std::string, size_t> known;
+        for (const auto& folder : folders) {
+            files.push_back(parse_json(read_text(folder / "package.json")));
+            const std::string name = files.back()["name"].text;
+            known.emplace(name, out.size());
+            out.push_back({folder, name, {}});
+        }
+        for (size_t i = 0; i < out.size(); ++i)
+            for (const char* kind : {"dependencies", "devDependencies", "optionalDependencies"})
+                for (const auto& [name, version] : files[i][kind].inside) {
+                    // "x": "workspace:web@*" means web, and "web": "npm:other@1" does not.
+                    const size_t from = version.text.rfind("workspace:", 0) == 0 ? 10 : 0, end = version.text.find_last_of('@');
+                    const auto other = known.find(from > 0 && end != std::string::npos && end > from ? version.text.substr(from, end - from) : name);
+                    if (other != known.end() && other->second != i && version.text.rfind("npm:", 0) != 0) out[i].uses.insert(other->second);
+                }
+        return out;
+    }
+
+    // What "--filter=web...", "--filter=./apps/*" and "--filter='!docs'" choose. Without one it is everything. A part
+    // such as [main] asks git what has changed, so it leaves nothing out here.
+    static std::set<size_t> filtered(const std::vector<Package>& all, const Words& filters, const fs::path& dir) {
+        std::set<size_t> in, out;
+        bool only_out = true;
+        for (std::string f : filters) {
+            const bool no = !f.empty() && f[0] == '!';
+            if (no) f.erase(0, 1);
+            only_out = only_out && no;
+            const bool users = f.rfind("...", 0) == 0;
+            if (users) f.erase(0, 3);
+            bool used = ends_with(f, "..."), others = false;
+            if (used) f.resize(f.size() - 3);
+            if (!f.empty() && f[0] == '^') others = true, f.erase(0, 1);
+            if (!f.empty() && f.back() == '^') others = true, f.pop_back();
+            const size_t since = f.find('[');
+            if (since != std::string::npos) {
+                if (no) continue;
+                f.resize(since);
+            }
+            std::string folder;
+            if (const size_t open = f.find('{'); open != std::string::npos) folder = f.substr(open + 1, f.find('}', open) - open - 1), f.resize(open);
+            else if (!f.empty() && f[0] == '.') folder.swap(f);
+            std::set<size_t> own;
+            const std::string at = folder.empty() ? "" : (dir / folder).lexically_normal().string();
+            auto choose = [&](const std::string& ending) {
+                for (size_t i = 0; i < all.size(); ++i) {
+                    const std::string here = all[i].folder.lexically_normal().string();
+                    const bool below = at.empty() || fits_glob(here, at) || fits_glob(here, at + (at.back() == '/' ? "*" : "/*"));
+                    if (below && (f.empty() || fits_glob(all[i].name, f) || (!ending.empty() && ends_with(all[i].name, ending)))) own.insert(i);
+                }
+            };
+            choose("");
+            if (own.empty() && !f.empty()) choose("/" + f);  // "web" for "@x/web"
+            std::set<size_t> chosen = own;
+            for (bool more = users || used; more;) {
+                const size_t before = chosen.size();
+                for (size_t i = 0; i < all.size(); ++i)
+                    for (const size_t u : all[i].uses) {
+                        if (used && chosen.count(i)) chosen.insert(u);
+                        if (users && chosen.count(u)) chosen.insert(i);
+                    }
+                more = chosen.size() > before;
+            }
+            if (others)
+                for (const size_t i : own) chosen.erase(i);
+            (no ? out : in).insert(chosen.begin(), chosen.end());
+        }
+        if (only_out)
+            for (size_t i = 0; i < all.size(); ++i) in.insert(i);
+        for (const size_t i : out) in.erase(i);
+        return in;
+    }
+
+    // lerna run test --scope=web
+    void lerna(const Words& words, const fs::path& dir) {
+        Words names, filters;
+        for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
+            const size_t equals = words[i].find('=');
+            const std::string option = words[i].substr(0, equals);
+            if (option == "--scope" || option == "--ignore") {
+                const std::string value = equals != std::string::npos ? words[i].substr(equals + 1) : i + 1 < words.size() ? words[++i] : "";
+                filters.push_back(option == "--ignore" ? std::string("!").append(value) : value);
+            } else if (words[i][0] != '-' && (words[i] != "run" || i > 0)) names.push_back(words[i]);
+        }
+        const std::vector<Package> all = graph_of(packages(dir, ""));
+        std::string chosen;
+        for (const size_t i : filtered(all, filters, dir)) {
+            for (const auto& n : names) script(all[i].folder, n);
+            chosen += "," + all[i].name;
+        }
+        if (is_file(dir / "nx.json") && !names.empty()) {
+            Words run = {"run-many", "-t"};
+            run.insert(run.end(), names.begin(), names.end());
+            if (!filters.empty()) run.insert(run.end(), {"-p", chosen + ",none"});
+            nx(run, dir);
+        }
+    }
+
+    // turbo run test lint --filter=web. It also runs what "dependsOn" and "with" name in turbo.json, which a package can have too.
+    void turbo(const Words& words, fs::path dir) {
+        Words names, filters;
+        bool alone = false, all_of_them = false;
         for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
             const std::string& w = words[i];
             const size_t equals = w.find('=');
             const std::string option = w.substr(0, equals);
-            if (option == "--filter" || option == "-F" || option == "--scope") {
-                if (equals == std::string::npos) ++i;
-            } else if (w[0] == '-') {
-                alone |= w == "--only";
-            } else if (!verb && w == "run") {
-                verb = true;
-            } else names.push_back(w);
+            auto value = [&] { return equals != std::string::npos ? w.substr(equals + 1) : i + 1 < words.size() ? words[++i] : ""; };
+            if (option == "--filter" || option == "-F") filters.push_back(value());
+            else if (option == "--cwd") dir = (dir / value()).lexically_normal();
+            else if (option == "--scope") value(), all_of_them = true;  // of version 1, with rules of its own
+            else if (w == "--only") alone = true;
+            else if (w[0] != '-' && (w != "run" || i > 0)) names.push_back(w);
         }
-        if (tool == "lerna") {
-            for (const auto& n : names) everywhere(dir, "", n);
-            if (Words run = {"run-many", "-t"}; is_file(dir / "nx.json") && !names.empty()) run.insert(run.end(), names.begin(), names.end()), nx(run, dir);
-            return;
-        }
-        // Turborepo also runs what "dependsOn" and "with" name in turbo.json, which a package can have too.
+        auto file_in = [](const fs::path& folder) { return parse_json(read_text(is_file(folder / "turbo.json") ? folder / "turbo.json" : folder / "turbo.jsonc")); };
+        // The file of a package "extends" that of the root.
+        fs::path root = dir.lexically_normal();
+        while (root != root.parent_path() && (file_in(root).null || !file_in(root)["extends"].null)) root = root.parent_path();
+        if (file_in(root).null) root = dir;
+
+        std::vector<fs::path> folders = packages(root, "");
+        folders.push_back(root);
+        std::vector<Package> all = graph_of(folders);
+        const size_t top = all.size() - 1;
+        all[top].name = "//";
         std::vector<Json> files;
-        std::vector<fs::path> folders = packages(dir, "");
-        folders.insert(folders.begin(), dir);
-        for (const auto& folder : folders)
-            for (const char* f : {"turbo.json", "turbo.jsonc"})
-                if (is_file(folder / f)) files.push_back(parse_json(read_text(folder / f)));
-        for (size_t i = 0; i < names.size() && i < 1000; ++i) {
-            const size_t sharp = names[i].find('#');  // "web#test", "//#lint" for the root
-            const std::string task = sharp == std::string::npos ? names[i] : names[i].substr(sharp + 1), in = sharp == std::string::npos ? "" : names[i].substr(0, sharp);
-            if (in == "//") script(dir, task);
-            else everywhere(dir, in, task);
-            if (alone) continue;
-            for (const Json& file : files)
-                for (const char* list : {"tasks", "pipeline"})
-                    for (const auto& [key, settings] : file[list].inside) {
-                        if (key != task && !ends_with(key, "#" + task)) continue;
-                        for (const char* kind : {"dependsOn", "with"})
-                            for (std::string need : texts(settings[kind])) {
-                                if (need[0] == '^') need.erase(0, 1);
-                                if (!need.empty() && need[0] != '$' && std::find(names.begin(), names.end(), need) == names.end()) names.push_back(need);
-                            }
+        for (const auto& p : all) files.push_back(file_in(p.folder));
+        std::map<std::string, size_t> known;
+        for (size_t i = 0; i < all.size(); ++i) known.emplace(all[i].name, i);
+
+        // In the folder of a package it takes only that one.
+        if (filters.empty())
+            for (size_t i = 0; i < top; ++i)
+                if (all[i].folder.lexically_normal() == dir.lexically_normal()) filters.push_back(all[i].name);
+        const std::set<size_t> chosen = filtered(all, all_of_them ? Words() : filters, dir);
+
+        // The settings of a task for one package: its own file, those it extends, "web#test" and "test" of the root.
+        std::function<void(size_t, const std::string&, std::vector<const Json*>&, int)> settings_of = [&](size_t in, const std::string& task, std::vector<const Json*>& into, int depth) {
+            if (depth > 5) return;
+            if (in != top) {
+                into.push_back(&files[in]["tasks"][task]);
+                for (const auto& from : texts(files[in]["extends"]))
+                    if (const auto other = known.find(from); from != "//" && other != known.end()) settings_of(other->second, task, into, depth + 1);
+            }
+            if (depth > 0) return;
+            for (const char* list : {"tasks", "pipeline"}) {
+                const Json& own = files[top][list][all[in].name + "#" + task];
+                into.push_back(own.null && in != top ? &files[top][list][task] : &own);
+            }
+        };
+        std::vector<std::pair<size_t, std::string>> todo;
+        std::set<std::pair<size_t, std::string>> seen;
+        auto add = [&](size_t in, const std::string& task) {
+            if (!task.empty() && seen.insert({in, task}).second) todo.emplace_back(in, task);
+        };
+        for (const auto& n : names) {
+            const size_t sharp = n.find('#');
+            const auto one = sharp == std::string::npos ? known.end() : known.find(n.substr(0, sharp));
+            if (one != known.end()) add(one->second, n.substr(sharp + 1));
+            else
+                for (const size_t i : chosen)
+                    if (i != top || !files[top]["tasks"]["//#" + n].null) add(i, n);
+        }
+        for (size_t t = 0; t < todo.size() && t < 20000; ++t) {
+            const auto [in, task] = todo[t];
+            script(all[in].folder, task);
+            std::vector<const Json*> settings;
+            settings_of(in, task, settings, 0);
+            for (const char* kind : {"dependsOn", "with"})
+                for (const Json* one : settings) {
+                    if ((*one)[kind].null) continue;
+                    const Words needs = texts((*one)[kind]);
+                    for (const std::string& need : needs) {
+                        const std::string plain = need.substr(!need.empty() && need[0] == '^');
+                        const size_t sharp = plain.find('#');
+                        if (plain.empty() || plain[0] == '$' || (alone && std::find(names.begin(), names.end(), plain) == names.end())) continue;
+                        if (need[0] == '^')
+                            for (const size_t u : all[in].uses) add(u, plain);
+                        else if (sharp == std::string::npos) add(in, plain);
+                        else if (const auto other = known.find(plain.substr(0, sharp)); other != known.end()) add(other->second, plain.substr(sharp + 1));
                     }
+                    if (std::find(needs.begin(), needs.end(), "$TURBO_EXTENDS$") == needs.end()) break;  // it takes the place of the next
+                }
         }
     }
 
@@ -564,6 +718,17 @@ private:
         fs::path folder, file;
         std::string name;
         Json targets;
+        Words implicit, tags;
+        std::string package;  // the name in package.json
+        std::set<std::string> asks;  // for these packages, in package.json
+    };
+    struct NxRun {
+        bool alone = false;  // nx --excludeTaskDependencies
+        std::map<std::string, const NxProject*> up;  // the project that asked for "^target" first, where nothing says what uses what
+        std::map<const NxProject*, std::vector<const NxProject*>> uses;
+        std::map<std::string, const NxProject*> imported;  // "@x/web", as the code names a project
+        std::map<std::string, const NxProject*> folders;
+        bool ready = false, guess = false, code = false;  // code: Nx reads the imports
     };
 
     static std::vector<NxProject> nx_projects(const fs::path& root) {
@@ -576,7 +741,12 @@ private:
             if (name.empty()) name = package["name"].text;
             if (name.empty()) name = folder.filename().string();
             const bool own = !project["targets"].null;
-            out.push_back({folder, folder / (own ? "project.json" : "package.json"), name, own ? project["targets"] : package["nx"]["targets"]});
+            NxProject one{folder, folder / (own ? "project.json" : "package.json"), name, own ? project["targets"] : package["nx"]["targets"], texts(project["implicitDependencies"]), texts(project["tags"]), package["name"].text, {}};
+            for (const auto& more : texts(package["nx"]["implicitDependencies"])) one.implicit.push_back(more);
+            for (const auto& more : texts(package["nx"]["tags"])) one.tags.push_back(more);
+            for (const char* kind : {"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"})
+                for (const auto& [other, version] : package[kind].inside) one.asks.insert(other);
+            out.push_back(one);
         };
         look(root);
         std::error_code ec;
@@ -613,15 +783,14 @@ private:
             } else if (w[0] == '-') continue;
             else if (verb.empty()) verb = w;
             else if (verb == "run") {
-                const Words parts = split(w, ":");
-                wanted.push_back(parts[0]);
-                if (parts.size() > 1) targets.push_back(parts[1]);
-                if (parts.size() > 2) configuration = parts[2];
+                const size_t colon = w.find(':');
+                wanted.push_back(w.substr(0, colon));
+                if (colon != std::string::npos) targets.push_back(w.substr(colon + 1));
             } else if (verb != "run-many" && verb != "affected" && wanted.empty()) wanted.push_back(w);
         }
-        nx_alone_ = std::any_of(words.begin(), words.end(), [](const std::string& w) { return w == "--excludeTaskDependencies" || w == "--exclude-task-dependencies"; });
-        std::map<std::string, const NxProject*> before;  // a target can start nx again
-        before.swap(nx_up_);
+        NxRun before;  // a target can start nx again
+        std::swap(before, nx_);
+        nx_.alone = std::any_of(words.begin(), words.end(), [](const std::string& w) { return w == "--excludeTaskDependencies" || w == "--exclude-task-dependencies"; });
         const bool many = verb == "run-many" || verb == "affected";
         if (!many && verb != "run" && !verb.empty()) targets = {verb};
 
@@ -630,24 +799,91 @@ private:
         if (!is_file(root / "nx.json")) root = dir;
         const Json settings = parse_json(read_text(root / "nx.json"));
         const std::vector<NxProject> all = nx_projects(root);
-        auto fits = [&](const NxProject& p, const std::string& n) {
-            return fits_glob(p.name, n) || (p.name.size() > n.size() && ends_with(p.name, "/" + n)) || p.folder.lexically_relative(root).string() == n;
-        };
         // Without a name it is the project of this folder.
         const auto here = std::find_if(all.begin(), all.end(), [&](const NxProject& p) { return p.folder.lexically_normal() == dir.lexically_normal(); });
         for (const auto& p : all) {
-            const bool in = wanted.empty() ? many || here == all.end() || &*here == &p : std::any_of(wanted.begin(), wanted.end(), [&](const auto& n) { return n.rfind("tag:", 0) == 0 || fits(p, n); });
-            if (!in || std::any_of(without.begin(), without.end(), [&](const auto& n) { return fits(p, n); })) continue;
-            for (const auto& t : targets) nx_target(settings, root, all, p, t, configuration);
+            const bool in = wanted.empty() ? many || here == all.end() || &*here == &p : nx_chosen(p, wanted, root);
+            if (!in || (!without.empty() && nx_chosen(p, without, root))) continue;
+            for (const auto& t : targets) {
+                if (t.find('*') != std::string::npos) {
+                    for (const auto& [own, value] : p.targets.inside)
+                        if (fits_glob(own, t)) nx_target(settings, root, all, p, own, configuration);
+                    for (const auto& [own, text] : package_scripts(read_text(p.folder / "package.json")))
+                        if (fits_glob(own, t)) nx_target(settings, root, all, p, own, configuration);
+                    continue;
+                }
+                // "app:test:ci" is the target "test:ci", or else "test" with the configuration "ci".
+                const size_t colon = verb == "run" ? t.find_last_of(':') : std::string::npos;
+                if (colon == std::string::npos || nx_has(p, t)) nx_target(settings, root, all, p, t, configuration);
+                else nx_target(settings, root, all, p, t.substr(0, colon), t.substr(colon + 1));
+            }
         }
-        nx_up_.swap(before);
+        std::swap(before, nx_);
+    }
+
+    // `over` on top of `base`
+    static Json merged(const Json& base, const Json& over) {
+        if (over.null) return base;
+        if (base.inside.empty() || over.inside.empty() || base.inside[0].first.empty() || over.inside[0].first.empty()) return over;
+        Json out = base;
+        for (const auto& [key, value] : over.inside) {
+            const auto same = std::find_if(out.inside.begin(), out.inside.end(), [&, &name = key](const auto& e) { return e.first == name; });
+            if (same == out.inside.end()) out.inside.emplace_back(key, value);
+            else same->second = merged(Json(same->second), value);
+        }
+        return out;
+    }
+
+    // What "targetDefaults" says: by the executor, by the name, or by the longest pattern such as "test:*". It can be
+    // a list whose parts are for some projects only.
+    static Json nx_defaults(const Json& all, const fs::path& root, const NxProject& p, const std::string& name, const Json& target) {
+        const std::string executor = !target["executor"].null ? target["executor"].text : !target["command"].null ? "nx:run-commands" : target.null && nx_has(p, name) ? "nx:run-script" : "";
+        std::vector<std::string> keys;
+        for (const auto& [key, value] : all.inside)
+            if (key != executor && key != name && key.find_first_of("*?{") != std::string::npos) {
+                const Words forms = expand_braces(key);
+                if (std::any_of(forms.begin(), forms.end(), [&](const auto& f) { return fits_glob(name, f); })) keys.push_back(key);
+            }
+        std::sort(keys.begin(), keys.end(), [](const auto& a, const auto& b) { return a.size() > b.size(); });
+        keys.insert(keys.begin(), name);
+        if (!executor.empty()) keys.insert(keys.begin(), executor);
+        for (const auto& key : keys) {
+            const Json& value = all[key];
+            if (value.null) continue;
+            if (value.inside.empty() || !value.inside[0].first.empty()) return value;
+            Json out;
+            bool any = false;
+            for (const auto& [none, one] : value.inside) {
+                const Json& filter = one["filter"];
+                const Words projects = texts(filter["projects"]);
+                if ((!projects.empty() && !nx_chosen(p, projects, root)) || (!filter["executor"].null && filter["executor"].text != executor) || (!filter["plugin"].null && !target.null)) continue;
+                out = any ? merged(out, one) : one;
+                any = true;
+            }
+            if (any) return out;
+        }
+        return all["no such key"];
+    }
+
+    // "web", "@x/*", "tag:ui", "directory:apps/*" and "!docs". The last one that fits decides.
+    static bool nx_chosen(const NxProject& p, const Words& patterns, const fs::path& root) {
+        const std::string folder = p.folder.lexically_relative(root).string();
+        bool in = !patterns.empty() && patterns[0][0] == '!';
+        for (const auto& pattern : patterns) {
+            const bool no = pattern[0] == '!';
+            std::string which = pattern.substr(no);
+            const bool by_folder = which.rfind("directory:", 0) == 0;
+            if (by_folder) which.erase(0, 10);
+            if (which.rfind("name:", 0) == 0) which.erase(0, 5);
+            if (which.rfind("tag:", 0) == 0 ? has_tag(p, which) : (!by_folder && (fits_glob(p.name, which) || (p.name.size() > which.size() && ends_with(p.name, "/" + which)))) || fits_glob(folder, which)) in = !no;
+        }
+        return in;
     }
 
     void nx_target(const Json& settings, const fs::path& root, const std::vector<NxProject>& all, const NxProject& p, const std::string& name, const std::string& asked) {
         if (!once("nx " + p.folder.string() + ":" + name + ":" + asked)) return;
         const Json& target = p.targets[name];
-        const Json& by_name = settings["targetDefaults"][name];
-        const Json& defaults = by_name.null ? settings["targetDefaults"][target["executor"].text] : by_name;
+        const Json defaults = nx_defaults(settings["targetDefaults"], root, p, name, target);
         const std::string executor = !target["executor"].null ? target["executor"].text : defaults["executor"].text;
         const std::string set = !target["defaultConfiguration"].null ? target["defaultConfiguration"].text : defaults["defaultConfiguration"].text;
         const std::string configuration = asked.empty() ? set : asked;
@@ -666,13 +902,12 @@ private:
             return text;
         };
 
-        const auto own = package_scripts(read_text(p.folder / "package.json"));
-        if (!target.null || !settings["plugins"].null || std::any_of(own.begin(), own.end(), [&](const auto& s) { return s.first == name; }))
+        if (!settings["plugins"].null || nx_has(p, name))
             nx_needs(settings, root, all, p, target["dependsOn"], defaults["dependsOn"], asked);
 
         const auto [environment, set_in] = option("env");
         for (const std::string n : {"TZ", "LC_ALL"})
-            if (!(*environment)[n].text.empty()) pin(n, set_in);
+            if (!(*environment)[n].text.empty() && executor != "nx:run-script" && !(target.null && nx_has(p, name))) pin(n, set_in);  // a script gets no "env"
         const fs::path cwd = root / filled(option("cwd").first->text);
         bool starts = false;
         auto run = [&](const Json& c, const fs::path& where) {
@@ -709,10 +944,124 @@ private:
         }
     }
 
-    // The targets that Nx runs first: "unit", "^unit" of the projects this one uses, "b:unit", { "target": "unit", "projects": ["b"] }.
-    // Which projects those are takes the imports of the code, so "^" stands for all others.
+    static bool nx_has(const NxProject& p, const std::string& target) {
+        const auto scripts = package_scripts(read_text(p.folder / "package.json"));
+        return !p.targets[target].null || std::any_of(scripts.begin(), scripts.end(), [&](const auto& s) { return s.first == target; });
+    }
+
+    static bool has_tag(const NxProject& p, const std::string& tag) {
+        return std::any_of(p.tags.begin(), p.tags.end(), [&](const std::string& t) { return fits_glob(t, tag.substr(4)); });
+    }
+
+    // How Nx finds out which projects one uses. Its plugins for other languages have ways of their own.
+    void nx_prepare(const Json& settings, const fs::path& root, const std::vector<NxProject>& all) {
+        nx_.ready = true;
+        static const std::set<std::string> known = {"js", "jest", "vite", "vitest", "eslint", "webpack", "rollup", "rspack", "rsbuild", "cypress", "playwright", "next", "nuxt", "remix", "react", "react-native", "expo", "detox", "storybook", "angular", "node", "web", "vue", "esbuild", "module-federation"};
+        for (const auto& [index, plugin] : settings["plugins"].inside) {
+            const std::string which = plugin.text.empty() ? plugin["plugin"].text : plugin.text;
+            // One of the repository itself adds nothing if it has no createDependencies.
+            if (which.rfind("./", 0) == 0 || which.rfind("tools/", 0) == 0) {
+                const std::string code = read_text(root / which);
+                nx_.guess |= code.empty() || code.find("createDependencies") != std::string::npos || code.find("export *") != std::string::npos;
+                continue;
+            }
+            const Words parts = split(which, "/");
+            nx_.guess |= parts.size() < 2 || (parts[0] != "@nx" && parts[0] != "@nrwl") || !known.count(parts[1]);
+        }
+        for (const auto& p : all) {
+            nx_.folders[p.folder.lexically_normal().string()] = &p;
+            if (!p.package.empty()) nx_.imported.emplace(p.package, &p);
+        }
+        const Json package = parse_json(read_text(root / "package.json"));
+        for (const char* kind : {"dependencies", "devDependencies"})
+            for (const auto& [name, version] : package[kind].inside) {
+                static const std::set<std::string> reads = {"workspace", "js", "node", "next", "react", "angular", "web"};
+                nx_.code |= name.rfind("@nrwl/", 0) == 0 || (name.rfind("@nx/", 0) == 0 && reads.count(name.substr(4)));
+            }
+        for (const char* plugin : {"@nx/js", "@nrwl/js"})
+            if (const Json& own = settings["pluginsConfig"][plugin]; !own.null) nx_.code = own["analyzeSourceFiles"].text != "false";
+        for (const char* file : {"tsconfig.base.json", "tsconfig.json"}) {
+            const Json typescript = parse_json(read_text(root / file));
+            for (const auto& [name, places] : typescript["compilerOptions"]["paths"].inside)
+                for (const std::string& place : texts(places))
+                    if (const NxProject* p = nx_owner((root / place.substr(0, place.find('*'))).lexically_normal())) nx_.imported.emplace(ends_with(name, "/*") ? name.substr(0, name.size() - 2) : name, p);
+        }
+    }
+
+    // Whether the text that starts at `quote` stands behind "from", "import", "import(" or "require("
+    static bool imports(const std::string& code, size_t quote) {
+        size_t end = quote;
+        auto back = [&] {
+            while (end > 0 && std::isspace(static_cast<unsigned char>(code[end - 1]))) --end;
+        };
+        back();
+        if (end > 1 && code[end - 1] == '/' && code[end - 2] == '*') return true;  // import(/* webpackChunkName: "x" */ 'x')
+        if (end > 0 && code[end - 1] == '(') --end;
+        back();
+        for (const std::string word : {"from", "import", "require", "require.resolve"})
+            if (end >= word.size() && code.compare(end - word.size(), word.size(), word) == 0) return true;
+        return false;
+    }
+
+    const NxProject* nx_owner(fs::path at) const {
+        for (;; at = at.parent_path()) {
+            if (const auto p = nx_.folders.find(at.string()); p != nx_.folders.end()) return p->second;
+            if (at == at.parent_path()) return nullptr;
+        }
+    }
+
+    // The projects that this one uses: in package.json, in "implicitDependencies" and in the imports of its code
+    const std::vector<const NxProject*>& nx_uses(const NxProject& p, const std::vector<NxProject>& all) {
+        const auto [found_before, fresh] = nx_.uses.try_emplace(&p);
+        if (!fresh) return found_before->second;
+        std::set<const NxProject*> out;
+        for (const auto& name : p.asks)
+            if (const auto other = nx_.imported.find(name); other != nx_.imported.end()) out.insert(other->second);
+        for (const auto& name : p.implicit) {
+            const bool no = name[0] == '!';
+            const std::string plain = name.substr(no);
+            for (const auto& other : all)
+                if (plain.rfind("tag:", 0) == 0 ? has_tag(other, plain) : fits_glob(other.name, plain)) no ? void(out.erase(&other)) : void(out.insert(&other));
+        }
+        std::error_code ec;
+        for (fs::recursive_directory_iterator it(p.folder, fs::directory_options::skip_permission_denied, ec), end; nx_.code && !ec && it != end; it.increment(ec)) {
+            std::error_code entry;
+            const std::string name = it->path().filename().string();
+            if (it->is_directory(entry)) {
+                if (it->is_symlink(entry) || name == "node_modules" || name == "dist" || name == ".git" || name == ".nx" || nx_.folders.count(it->path().lexically_normal().string())) it.disable_recursion_pending();
+                continue;
+            }
+            static const std::set<std::string> endings = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte", ".astro"};
+            if (!endings.count(it->path().extension().string())) continue;
+            const std::string text = read_text(it->path());
+            for (size_t at = 0; (at = text.find_first_of("'\"`", at)) != std::string::npos;) {
+                const size_t close = text.find_first_of("'\"`\n", at + 1);
+                if (close == std::string::npos) break;
+                std::string from = text.substr(at + 1, std::min<size_t>(close - at - 1, 300));
+                const bool import = imports(text, at);
+                at = text[close] == '\n' ? close + 1 : close;  // a closing one can also be the next that opens
+                if (!import) continue;
+                if (from.rfind("..", 0) == 0) {
+                    if (const NxProject* other = nx_owner((it->path().parent_path() / from).lexically_normal())) out.insert(other);
+                    continue;
+                }
+                for (;; from.resize(from.find_last_of('/'))) {
+                    if (const auto other = nx_.imported.find(from); other != nx_.imported.end()) {
+                        out.insert(other->second);
+                        break;
+                    }
+                    if (from.find('/') == std::string::npos) break;
+                }
+            }
+        }
+        out.erase(&p);
+        nx_.uses[&p].assign(out.begin(), out.end());
+        return nx_.uses[&p];
+    }
+
+    // The targets that Nx runs first: "unit", "^unit" of the projects this one uses, "b:unit", { "target": "unit", "projects": ["b"] }
     void nx_needs(const Json& settings, const fs::path& root, const std::vector<NxProject>& all, const NxProject& p, const Json& own, const Json& usual, const std::string& asked) {
-        if (nx_alone_) return;
+        if (nx_.alone) return;
         auto start = [&](const NxProject& in, const std::string& n) {
             if (n.find_first_of("*?{") == std::string::npos) return nx_target(settings, root, all, in, n, asked);
             const Words forms = expand_braces(n);
@@ -723,14 +1072,29 @@ private:
                 if (fits(name)) nx_target(settings, root, all, in, name, asked);
         };
         auto others = [&](const std::string& n) {
-            const auto [first, fresh] = nx_up_.emplace(n + " " + asked, &p);
-            if (!fresh) return first->second == &p ? void() : start(*first->second, n);  // it had all but itself then
-            for (const auto& other : all)
-                if (&other != &p) start(other, n);
+            if (!nx_.ready) nx_prepare(settings, root, all);
+            if (nx_.guess) {
+                const auto [first, fresh] = nx_.up.emplace(n + " " + asked, &p);
+                if (!fresh) return first->second == &p ? void() : start(*first->second, n);  // it had all but itself then
+                for (const auto& other : all)
+                    if (&other != &p) start(other, n);
+                return;
+            }
+            // Where one has no such target, those it uses itself count.
+            std::vector<const NxProject*> todo = nx_uses(p, all);
+            std::set<const NxProject*> seen = {&p};
+            for (size_t i = 0; i < todo.size(); ++i) {
+                const NxProject& other = *todo[i];
+                if (!seen.insert(&other).second) continue;
+                start(other, n);
+                if (!nx_has(other, n)) {
+                    for (const NxProject* next : nx_uses(other, all)) todo.push_back(next);
+                }
+            }
         };
-        auto some = [&](const std::string& which, const std::string& n) {
+        auto some = [&](const Words& which, const std::string& n) {
             for (const auto& other : all)
-                if (which.rfind("tag:", 0) == 0 || fits_glob(other.name, which) || ends_with(other.name, "/" + which) || other.folder.lexically_relative(root).string() == which) start(other, n);
+                if (nx_chosen(other, which, root)) start(other, n);
         };
         for (const auto& [index, need] : own.null ? usual.inside : own.inside) {
             const std::string n = need.text.empty() ? need["target"].text : need.text;
@@ -739,10 +1103,11 @@ private:
             else if (n[0] == '^') others(n.substr(1));
             else if (need.text.empty() && need["dependencies"].text == "true") others(n);
             else if (const Words named = texts(need["projects"]); need.text.empty() && !named.empty()) {
-                for (const auto& which : named) which == "self" ? start(p, n) : which == "dependencies" ? others(n) : some(which, n);
+                if (named[0] == "self" || named[0] == "dependencies") named[0] == "self" ? start(p, n) : others(n);
+                else some(named, n);
             } else {
                 start(p, n);
-                if (const size_t colon = n.find(':'); colon != std::string::npos) some(n.substr(0, colon), n.substr(colon + 1));
+                if (const size_t colon = n.find(':'); colon != std::string::npos) some({n.substr(0, colon)}, n.substr(colon + 1));
             }
         }
     }
@@ -941,7 +1306,10 @@ private:
                 const bool full = std::regex_search(one, ending);
                 if (!full && !path) continue;
                 const std::string base = base_name(one);
-                if (base.find_first_not_of("*.") != std::string::npos && names.size() < 200) names.push_back(base);
+                if (base.find(".test.") != std::string::npos || base.find(".spec.") != std::string::npos) continue;  // "include"
+                // "*.ts" would be every file there is.
+                const std::string stem = base.substr(0, base.find_last_of('.'));
+                if (stem.find_first_not_of("*. ") != std::string::npos && names.size() < 200) names.push_back(base);
                 if (one[0] != '.') continue;
                 for (const char* more : {"", ".js", ".ts", ".mjs", ".cjs", ".mts", ".cts", "/index.js", "/index.ts"}) {
                     const fs::path file = (folder / (one + more)).lexically_normal();
@@ -955,7 +1323,7 @@ private:
         std::string what = "projects " + tool;
         for (const auto& f : folders) what += " " + f.string();
         for (const auto& n : names) what += " " + n;
-        if (!once(what)) return;
+        if (walking_ || !once(what)) return;  // a list inside of a project counts for nothing
         std::vector<fs::path> chosen;
         int looked = 0;
         for (const auto& from : folders) {
@@ -975,8 +1343,10 @@ private:
             }
         }
         // The projects first, since <rootDir> is their own folder. Then what the code imports.
+        walking_ = true;
         for (const auto& c : chosen) project(c, tool);
         for (const auto& f : seen) config_file(f, root, tool, 0);
+        walking_ = false;
     }
 
     void project_list(const std::vector<std::string>& globs, const fs::path& dir, const fs::path& root, const std::string& tool) {
@@ -3088,8 +3458,8 @@ private:
     std::set<std::string> done_;
     int depth_ = 0;  // how many commands led to this one
     Words only_projects_;  // vitest --project
-    bool nx_alone_ = false;  // nx --excludeTaskDependencies
-    std::map<std::string, const NxProject*> nx_up_;  // the project that asked for "^target" first
+    NxRun nx_;
+    bool walking_ = false;  // through all that could be a project
     fs::path top_;         // the folder of the configuration that the command starts with
     std::map<std::string, std::unique_ptr<Json>> read_json_;  // Preset points into these
 };
