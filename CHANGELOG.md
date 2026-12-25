@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.3
+
+- Fixed: a time zone or language from four more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 80 more variants with what the real tools do, 147 in all.
+  - The presets of CMake, for `ctest --preset`, `cmake --workflow` and `cmake --build --preset`. What a preset inherits and the environment of its configure preset count too. A variable that is `null` keeps the country, in CTest 3.28 and 4.5.
+  - `env` of the tests and of `add_test_setup` in `meson.build`, for `meson test` and `ninja test`. Only the tests you chose count.
+  - The scripts of a `Pipfile`, for `pipenv run`. The `.env` file next to the `Pipfile` is now found from a folder below it as well.
+  - Modules of a `justfile`, as in `just app::test` or `just app/test`, and what the file above exports to them.
+- Fixed: with `ctest --preset`, a time zone in the build folder of the preset went unnoticed if CMake code made it.
+- Fixed: a crash when a `noxfile.py` starts `nox` again.
+
 ## 2.5.2
 
 - Fixed: a time zone or language set by the tool that starts the tests won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 67 variants with what the real tools do. It looks at

@@ -291,6 +291,19 @@ elif which == "cpp":
             subprocess.run(["cmake", "-B", "build"], cwd=tmp, check=True, capture_output=True)
             out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "ctest", "--test-dir", "build", code=code)
             assert ("build/CTestTestfile.cmake fixes the time zone" in out) == (code == 3)
+    # So can a preset.
+    with tempfile.TemporaryDirectory() as tmp:
+        (pathlib.Path(tmp) / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.20)\nproject(z NONE)\nenable_testing()\n"
+            f"add_test(NAME z COMMAND \"{sys.executable}\" -c \"import time; assert time.localtime(0).tm_min == 0\")\n")
+        for value, code in ((None, 1), ("UTC", 3)):
+            (pathlib.Path(tmp) / "CMakePresets.json").write_text(json.dumps({
+                "version": 2,
+                "configurePresets": [{"name": "d", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build"}],
+                "testPresets": [{"name": "t", "configurePreset": "d", "environment": {"TZ": value}}]}))
+            subprocess.run(["cmake", "--preset", "d"], cwd=tmp, check=True, capture_output=True)
+            out = run(tmp, "--only", "NP:zone", "--lang", "python", "--", "ctest", "--preset", "t", code=code)
+            assert ("CMakePresets.json fixes the time zone" in out) == (code == 3)
     # A project in C only, already built. ctest builds nothing, so a plain copy needs CMake in the command.
     with tempfile.TemporaryDirectory() as tmp:
         project = pathlib.Path(tmp).resolve() / "c"
