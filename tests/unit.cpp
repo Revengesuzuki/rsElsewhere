@@ -1098,6 +1098,100 @@ static void set_by_the_tool() {
     for (const std::string& c : {std::string("ctest --test-dir build"), std::string("nox"), std::string("just"), r, std::string("cargo test")}) CHECK(!zone("cd l && " + c).empty());
 }
 
+// Presets of CMake, Meson, modules of just and scripts of a Pipfile. Compared with the real tools before 2.5.3.
+static void set_by_more_tools() {
+    CHECK(parse_json(R"({"a": [1, {"b": "c\"\n"}], "d": null, "e": true})")["a"].inside[1].second["b"].text == "c\"\n");
+    CHECK(parse_json(R"({"d": null})")["d"].null && parse_json("{\"a\": 1").null && parse_json("[1, 2] 3").null && parse_json("").null && parse_json(std::string(100000, '[')).null);
+
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    auto zone = [&](const std::string& c) { return by(c).zone; };
+
+    int at = 0;
+    auto preset = [&](const std::string& tests, const std::string& configure = "", const std::string& command = "ctest --preset t") {
+        const std::string dir = "p" + std::to_string(++at);
+        write(dir + "/CMakePresets.json", R"({"version": 6, "configurePresets": [{"name": "d", "binaryDir": "${sourceDir}/out/${presetName}")" + configure + R"(}], "testPresets": [)" + tests +
+              R"(], "buildPresets": [{"name": "bt", "configurePreset": "d", "targets": ["test"]}], "workflowPresets": [{"name": "w", "steps": [{"type": "configure", "name": "d"}, {"type": "test", "name": "t"}]}]})");
+        write(dir + "/out/d/CTestTestfile.cmake", "add_test(a \"true\")\n");
+        return zone("cd " + dir + " && " + command) == dir + "/CMakePresets.json";
+    };
+    const std::string t = R"({"name": "t", "configurePreset": "d")", utc = R"(, "environment": {"TZ": "UTC"})", ours = R"(, "environment": {"TZ": "$penv{TZ}"})", null = R"(, "environment": {"TZ": null})";
+    const std::string u = R"({"name": "u", "hidden": true)" + utc + "}, ", o = R"({"name": "o", "hidden": true)" + ours + "}, ";
+    CHECK(preset(t + utc + "}") && preset(t + utc + "}", "", "ctest --preset=t") && preset(t + "}", utc) && preset(u + t + R"(, "inherits": "u"})") && preset(u + o + t + R"(, "inherits": ["u", "o"]})"));
+    CHECK(!preset(t + "}") && !preset(t + ours + "}", utc) && !preset(t + null + "}", utc) && !preset(t + R"(, "inheritConfigureEnvironment": false})", utc) && !preset(u + t + null + R"(, "inherits": "u"})"));
+    CHECK(!preset(u + o + t + R"(, "inherits": ["o", "u"]})") && !preset(o + t + R"(, "inherits": "o"})", utc) && !preset(t + utc + "}", "", "ctest --test-dir out/d") && !preset(t + utc + "}", "", "ctest --preset x"));
+    CHECK(preset(t + utc + "}", "", "cmake --workflow --preset w") && !preset(t + "}", "", "cmake --workflow --preset=w") && preset(t + "}", utc, "cmake --build --preset bt") && !preset(t + utc + "}", "", "cmake --build --preset bt"));
+    CHECK(!preset(R"({"name": "t", "inherits": ["t", "t"]})"));  // it names itself
+    write("i/CMakePresets.json", R"({"version": 6, "include": ["more/p.json", "CMakePresets.json"]})");
+    write("i/more/p.json", R"({"version": 6, "configurePresets": [{"name": "d", "binaryDir": "b"}], "testPresets": [{"name": "t", "configurePreset": "d", "environment": {"TZ": "UTC", "LC_ALL": "C"}}]})");
+    write("i/CMakeUserPresets.json", R"({"version": 6, "testPresets": [{"name": "u", "inherits": "t", "environment": {"TZ": "Asia/Seoul"}}]})");
+    CHECK(zone("cd i && ctest --preset t") == "i/more/p.json" && by("cd i && ctest --preset t").language == "i/more/p.json" && zone("cd i && ctest --preset u") == "i/CMakeUserPresets.json");
+    // The build folder of the preset, and only the tests it runs
+    write("f/CMakePresets.json", R"({"version": 6, "configurePresets": [{"name": "d", "binaryDir": "b"}], "testPresets": [{"name": "t", "configurePreset": "d"}, {"name": "o", "inherits": "t", "filter": {"exclude": {"name": "^a"}}}]})");
+    write("f/b/CTestTestfile.cmake", "set_tests_properties(a PROPERTIES ENVIRONMENT TZ=UTC)\n");
+    CHECK(zone("cd f && ctest --preset t") == "f/b/CTestTestfile.cmake" && zone("cd f && ctest --preset o").empty());
+
+    // As Meson 1.3 writes it
+    write("m/meson.build", "project('x')\nsubdir('t')\nmeson.add_devenv({'TZ': 'UTC'})\n");
+    write("m/t/meson.build", "e = environment()  # (\ne.set('TZ',\n  'UTC')\nadd_test_setup('ci', env: e)\nadd_test_setup('o', env: ['MY_TZ=1'])\ntest('a', s, env: ['TZ=UTC'])\n");
+    write("m/b/meson-info/meson-info.json", R"({"directories": {"source": ")" + (tmp.path() / "m").string() + R"("}})");
+    write("m/b/meson-info/intro-tests.json", R"([{"cmd": ["s"], "env": {"TZ": "UTC"}, "name": "a", "suite": ["x:one", "x:two"]}, {"cmd": ["s"], "env": {"A": "1"}, "name": "b", "suite": ["x"]}])");
+    for (const char* c : {"", " a", " 'a*'", " x:a", " x:", " --suite two", " --suite=x:one", " --suite x", " b --setup ci", " b --setup=x:ci"}) CHECK(zone(std::string("cd m && meson test -C b") + c) == "m/meson.build");
+    for (const char* c : {" b", " x:b", " y:a", " --suite three", " --no-suite one", " --exclude a", " -j 2 b", " b --setup o", " --suite x:three"}) CHECK(zone(std::string("cd m && meson test -C b") + c).empty());
+    CHECK(zone("ninja -C m/b test") == "m/meson.build" && zone("cd m/b && meson test") == "m/meson.build" && zone("ninja -C m/b").empty() && zone("cd m && meson compile -C b").empty());
+    auto meson = [&](const std::string& text) {
+        const std::string dir = "n" + std::to_string(++at);
+        write(dir + "/meson.build", text);
+        return !zone("cd " + dir + " && meson setup b && meson test -C b").empty();
+    };
+    CHECK(meson("test('a', s, env: 'TZ=UTC')") && meson("test('a', s, env: {'TZ': 'UTC'})") && meson("e = environment({'TZ' : 'UTC'})\ntest('a', s,\n  env : e)") && meson("e = ['A=1']\ne += ['TZ=UTC']\ntest('a', s, env: e)"));
+    CHECK(!meson("e = environment()\ne.unset('TZ')\ntest('a', s, env: e)") && meson("add_test_setup('ci', env: ['TZ=UTC'], is_default: true)\ntest('a', s)"));
+    CHECK(!meson("# TZ=UTC\nmessage('TZ=UTC')\ne = ['TZ=UTC']\ntest('a', s)") && !meson("add_test_setup('ci', env: ['TZ=UTC'])\ntest('a', s)") && !meson("x = '''TZ=UTC\ntest('a', s)"));
+
+    write("j/justfile", "mod foo # x\nmod? bar 'x/y.just'\nmod dir \"x\"\nunexport TZ\ntest: foo::test\nfree x=':':\n    pytest\n");
+    write("j/foo.just", "mod deep 'x/y.just'\nfirst:\n    pytest\ntest:\n    TZ=UTC pytest\n");
+    write("j/x/y.just", "export TZ := \"UTC\"\ntest:\n    pytest\n");
+    write("j/x/Justfile", "set dotenv-override\ntest:\n    pytest\n");
+    write("j/.env", "TZ=UTC\n");
+    CHECK(zone("cd j && just foo::test") == "j/foo.just" && zone("cd j && just foo test") == "j/foo.just" && zone("cd j && just foo").empty() && zone("cd j && just bar::test") == "j/x/y.just");
+    CHECK(zone("cd j && just foo::deep::test") == "j/x/y.just" && zone("cd j && just dir test") == "j/.env" && zone("cd j && just x/test") == "j/.env" && zone("cd j && just free") == "j/justfile");
+    write("k/justfile", "export TZ := \"UTC\"\nmod foo\nmod own\n");
+    write("k/foo/mod.just", "test:\n    pytest\n");
+    write("k/own.just", "export TZ := env(\"TZ\", \"UTC\")\ntest:\n    pytest\n");
+    CHECK(zone("cd k && just foo::test") == "k/justfile" && zone("cd k && just own::test").empty());
+    write("k2/justfile", "mod foo\ntest: foo::test\nother:\n    pytest\n");
+    write("k2/foo.just", "export TZ := \"UTC\"\ntest:\n    pytest\n");
+    CHECK(zone("cd k2 && just test") == "k2/foo.just" && zone("cd k2 && just other").empty());
+
+    write("v/Pipfile", "[packages]\ntest = \"*\"\n[scripts]\ninline = \"TZ=UTC pytest\"\nsh = \"sh -c \\\"export TZ=UTC; pytest\\\"\"\nlist = [\n  'true',  # ]\n  'env TZ=UTC pytest',\n]\n\"three\" = '''TZ=UTC pytest'''\n"
+          "test = \"pytest\"\nkeeps = \"sh -c 'TZ=${TZ:-UTC} pytest'\"\ncall = {call = \"m:f('TZ=UTC')\"}\nenv = \"env TZ=UTC\"\n[requires]\nlate = \"TZ=UTC pytest\"\n");
+    for (const char* c : {"inline", "sh", "list", "three", "env pytest"}) CHECK(zone(std::string("cd v && pipenv run ") + c) == "v/Pipfile" && zone(std::string("cd v/sub && pipenv run ") + c) == "v/Pipfile");
+    for (const char* c : {"run test", "run keeps", "run call", "run late", "run pytest", "install inline"}) CHECK(zone(std::string("cd v && pipenv ") + c).empty());
+    write("v3/noxfile.py", "import nox\n@nox.session\ndef tests(session):\n    session.run(\"nox\")\n    session.run(\"pytest\", env={\"TZ\": \"UTC\"})\n");
+    CHECK(zone("cd v3 && nox") == "v3/noxfile.py");
+    write("v2/Pipfile", "[scripts]\nt = \"pipenv run t\"\n");  // calls itself
+    CHECK(zone("cd v2 && pipenv run t").empty());
+    CHECK(!meson("subdir('.')\nsubdir('.')\nsubdir('.')\nsubdir('.')\nsubdir('.')\nsubdir('.')\ntest('a', s)"));
+    write("w/Pipfile", "");
+    write("w/.env", "TZ=UTC\n");
+    write("w2/Pipfile", "");
+    write("w2/sub/.env", "TZ=UTC\n");
+    CHECK(zone("cd w/sub && pipenv run pytest") == "w/.env" && zone("cd w2/sub && pipenv run pytest").empty());
+
+    const std::string much(400000, 'x');
+    write("l/CMakePresets.json", R"({"a": ")" + much + R"(", "testPresets": [{"name": "t", "environment": {"TZ": "UTC"}}]})");
+    write("l/meson.build", "a = '" + much + "'\ntest('a', s, env: ['TZ=UTC'])\n");
+    write("l/Pipfile", "[scripts]\na = \"" + much + "\"\nt = \"TZ=UTC pytest\"\n");
+    write("l/justfile", "mod foo\n" + much + "\n");
+    write("l/foo.just", "a:\n    TZ=UTC pytest\n");
+    for (const char* c : {"ctest --preset t", "meson test", "pipenv run t", "just foo::a"}) CHECK(!zone(std::string("cd l && ") + c).empty());
+    CHECK(zone("cd l && pipenv run a").empty());
+}
+
 int main() {
     countries();
     junit();
@@ -1126,6 +1220,7 @@ int main() {
     other_files();
     files_loaded_first();
     set_by_the_tool();
+    set_by_more_tools();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
