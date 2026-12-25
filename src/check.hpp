@@ -175,6 +175,7 @@ private:
     std::filesystem::path work_;  // where the tests leave their files: dir_ or the same folder in the copy
     bool isolated_ = false;
     Language language_;
+    std::vector<std::string> tox_;  // the environments that tox runs
     Pinned pinned_;
     std::vector<std::string> runtime_;  // what a script starts the tests with, if the command does not say it
     TempDir scratch_;

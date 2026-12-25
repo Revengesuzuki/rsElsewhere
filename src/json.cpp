@@ -107,7 +107,12 @@ public:
 
 private:
     void space() {
-        while (at_ < s_.size() && (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\n' || s_[at_] == '\r')) ++at_;
+        while (at_ < s_.size()) {
+            if (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\n' || s_[at_] == '\r') ++at_;
+            else if (s_.substr(at_, 2) == "//") at_ = std::min(s_.find('\n', at_), s_.size());
+            else if (s_.substr(at_, 2) == "/*") at_ = std::min(s_.find("*/", at_ + 2), s_.size() - 2) + 2;
+            else break;
+        }
     }
     bool take(char c) {
         space();
@@ -145,6 +150,7 @@ private:
             v.null = false;
             ++at_;
             if (take(close)) return v;
+            bool more = false;
             do {
                 std::string name;
                 if (open == '{') {
@@ -153,7 +159,9 @@ private:
                 }
                 if (!ok_) return v;
                 v.inside.push_back({std::move(name), value(depth + 1)});
-            } while (ok_ && take(','));
+                more = ok_ && take(',');
+                if (more && take(close)) return v;
+            } while (more);
             if (!take(close)) ok_ = false;
             return v;
         }
@@ -168,6 +176,140 @@ private:
     bool ok_ = true;
 };
 
+// Reads what TOML files hold in practice. What it does not understand it skips up to the end of the line.
+class TomlReader {
+public:
+    explicit TomlReader(std::string_view text) : s_(text) {}
+
+    Json all() {
+        Json root;
+        root.null = false;
+        std::vector<std::string> table;
+        while (space(true), at_ < s_.size()) {
+            if (s_[at_] == '[') {
+                const bool list = s_.substr(at_, 2) == "[[";
+                at_ += list ? 2 : 1;
+                table = key();
+                Json* t = below(root, table);
+                if (t && list) t->inside.push_back({"", Json()}), t->inside.back().second.null = false;
+            } else {
+                const std::vector<std::string> name = key();
+                space(false);
+                if (!name.empty() && at_ < s_.size() && s_[at_] == '=') {
+                    ++at_;
+                    Json v = value(0);
+                    Json* t = below(root, table);
+                    if (t && !t->inside.empty() && t->inside.back().first.empty()) t = &t->inside.back().second;  // the last of [[table]]
+                    if (t) t = below(*t, name);
+                    if (t) *t = std::move(v);
+                }
+            }
+            at_ = std::min(s_.find('\n', at_), s_.size());
+        }
+        return root;
+    }
+
+private:
+    void space(bool lines) {
+        while (at_ < s_.size()) {
+            if (s_[at_] == ' ' || s_[at_] == '\t' || s_[at_] == '\r' || (lines && s_[at_] == '\n')) ++at_;
+            else if (lines && s_[at_] == '#') at_ = std::min(s_.find('\n', at_), s_.size());
+            else break;
+        }
+    }
+
+    static Json* below(Json& from, const std::vector<std::string>& path) {
+        Json* at = &from;
+        if (path.size() > 50) return nullptr;
+        for (const auto& name : path) {
+            const auto found = std::find_if(at->inside.begin(), at->inside.end(), [&](const JsonEntry& e) { return e.first == name; });
+            if (found != at->inside.end()) {
+                at = &found->second;
+                continue;
+            }
+            at->inside.push_back({name, Json()});
+            at = &at->inside.back().second;
+            at->null = false;
+        }
+        return at;
+    }
+
+    std::vector<std::string> key() {  // a."b.c".d
+        std::vector<std::string> out;
+        while (true) {
+            space(false);
+            if (at_ >= s_.size()) return {};
+            std::string part;
+            if (s_[at_] == '"' || s_[at_] == '\'') part = string();
+            else
+                while (at_ < s_.size() && (std::isalnum(static_cast<unsigned char>(s_[at_])) || s_[at_] == '_' || s_[at_] == '-')) part += s_[at_++];
+            if (part.empty()) return {};
+            out.push_back(part);
+            space(false);
+            if (at_ >= s_.size() || s_[at_] != '.') return out;
+            ++at_;
+        }
+    }
+
+    std::string string() {
+        const char c = s_[at_];
+        const std::string quote(s_.substr(at_, 3) == std::string(3, c) ? 3 : 1, c);
+        std::string out;
+        at_ += quote.size();
+        if (quote.size() == 3 && at_ < s_.size() && s_[at_] == '\n') ++at_;
+        while (at_ < s_.size() && s_.substr(at_, quote.size()) != quote) {
+            if (quote.size() == 1 && s_[at_] == '\n') return out;
+            if (c == '"' && s_[at_] == '\\' && at_ + 1 < s_.size()) {
+                const char next = s_[at_ + 1];
+                at_ += 2;
+                if (next == '\n') space(true);
+                else out += next == 'n' ? '\n' : next == 't' ? '\t' : next;
+            } else out += s_[at_++];
+        }
+        at_ = std::min(at_ + quote.size(), s_.size());
+        return out;
+    }
+
+    Json value(int depth) {
+        Json v;
+        v.null = false;
+        space(depth > 0);
+        if (at_ >= s_.size() || depth > 100) return v;
+        const char open = s_[at_];
+        if (open == '"' || open == '\'') return v.text = string(), v;
+        if (open == '[' || open == '{') {
+            const char close = open == '[' ? ']' : '}';
+            ++at_;
+            while (space(true), at_ < s_.size() && s_[at_] != close) {
+                const size_t before = at_;
+                Json* into = nullptr;
+                if (open == '{') {
+                    const std::vector<std::string> name = key();
+                    space(true);
+                    if (name.empty() || at_ >= s_.size() || s_[at_] != '=') return v;
+                    ++at_;
+                    into = below(v, name);
+                    if (!into) return v;
+                } else {
+                    v.inside.push_back({"", Json()});
+                    into = &v.inside.back().second;
+                }
+                *into = value(depth + 1);
+                space(true);
+                if (at_ < s_.size() && s_[at_] == ',') ++at_;
+                if (at_ == before) return v;
+            }
+            if (at_ < s_.size()) ++at_;
+            return v;
+        }
+        while (at_ < s_.size() && std::string_view(",]}#\n\r \t").find(s_[at_]) == std::string_view::npos) v.text += s_[at_++];
+        return v;
+    }
+
+    std::string_view s_;
+    size_t at_ = 0;
+};
+
 }  // namespace
 
 const Json& Json::operator[](std::string_view name) const {
@@ -178,6 +320,7 @@ const Json& Json::operator[](std::string_view name) const {
 }
 
 Json parse_json(std::string_view text) { return Reader(text).all(); }
+Json parse_toml(std::string_view text) { return TomlReader(text).all(); }
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
                         const std::vector<CountryReport>& reports, const std::vector<std::string>& hidden_locales,

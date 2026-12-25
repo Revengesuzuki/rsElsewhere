@@ -935,6 +935,24 @@ Pinned pinned_by_command(const std::vector<std::string>& cmd, bool jvm) {
     return found;
 }
 
+bool tox_too_old(const std::string& version) {
+    int major = 0, minor = 0, patch = 0;
+    if (std::sscanf(version.c_str(), "%d.%d.%d", &major, &minor, &patch) < 2) return false;
+    return major == 4 && (minor < 11 || (minor == 11 && patch < 1));
+}
+
+std::string tox_without_override() {
+    for (const std::vector<std::string>& start : {std::vector<std::string>{"tox"}, {"python3", "-m", "tox"}}) {
+        std::vector<std::string> command = start;
+        command.push_back("--version");
+        const RunResult r = run_process(command, {}, std::chrono::seconds(30));
+        if (!r.started || r.exit_code != 0) continue;
+        const std::string version = r.output.substr(0, r.output.find_first_of(" \n"));
+        return tox_too_old(version) ? version : "";
+    }
+    return {};
+}
+
 std::string lost_to_sudo(const std::vector<std::string>& cmd, const EnvChanges& env) {
     if (!has_token(cmd, {"sudo"}) || has_token(cmd, {"-E", "--preserve-env"})) return {};
     for (const auto& [name, value] : env)
