@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.5
+
+- Fixed: a time zone or language from three more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 469 variants with what the real tools do, and where rsElsewhere calls a setting checked, the tests saw it. New are
+  - rules of make with a `%`, such as `test-%:` and `$(TESTS): test-%:`, together with `$*`, `$@` and `$(TESTS:%=test-%)`. Also variables that belong to one target or pattern, and an `include` with a variable or a `*`,
+  - the tasks in a `Rakefile`, in `rakelib` and in the files it loads: what they need, what they start with `sh`, and what they do to `ENV`. Only the tasks you run count,
+  - an `include` in `CMakePresets.json` with `$penv{}`, `${sourceDir}` or another variable.
+- Fixed: the same goes for `env -i` and for `unset` with several names, wherever a file of the project starts the tests that way.
+
 ## 2.5.4
 
 - Fixed: with tox, no setting reached the tests, and the report said `passed`, if the project uses `tox.toml` or `[tool.tox]` in `pyproject.toml`, if an environment has a `pass_env` of its own, or with tox 3. They get the settings now. tox 4.0 to 4.11.0 cannot let them through, so the report says `NOT APPLIED` there. If you use tox, run it again.
