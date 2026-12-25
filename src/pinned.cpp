@@ -323,6 +323,14 @@ private:
         variables_ = outside;
     }
 
+    // Names as they stand in the folder. macOS would also find "Makefile" as "makefile".
+    static std::set<std::string> names_in(const fs::path& dir) {
+        std::set<std::string> out;
+        std::error_code ec;
+        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) out.insert(it->path().filename().string());
+        return out;
+    }
+
     std::string shown(const fs::path& p) const { return p.lexically_normal().lexically_relative(base_.lexically_normal()).string(); }
     bool once(const std::string& what) { return done_.size() < 20000 && done_.insert(what).second; }
 
@@ -2156,8 +2164,9 @@ private:
         }
         // It also looks in the folders above.
         for (fs::path at = dir; file.empty(); at = at.parent_path()) {
+            const auto there = names_in(at);
             for (const char* name : {"rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"})
-                if (file.empty() && is_file(at / name)) file = at / name, dir = at;
+                if (file.empty() && there.count(name) && is_file(at / name)) file = at / name, dir = at;
             if (at == at.parent_path()) break;
         }
         if (file.empty()) return;
@@ -2546,10 +2555,7 @@ private:
             else if ((w == "-f" || w == "--file" || w == "--makefile") && i + 1 < words.size()) file = words[++i];
             else if (w[0] != '-' && w.find('=') == std::string::npos && w.find_first_not_of("0123456789") != std::string::npos) targets.push_back(w);
         }
-        // Names as they stand in the folder. macOS would also find "Makefile" as "makefile".
-        std::set<std::string> there;
-        std::error_code ec;
-        for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) there.insert(it->path().filename().string());
+        const auto there = names_in(dir);
         for (const char* name : {"GNUmakefile", "makefile", "Makefile"})
             if (file.empty() && there.count(name)) file = name;
         if (file.empty()) return;
