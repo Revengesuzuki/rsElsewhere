@@ -1748,6 +1748,74 @@ static void zone_in_tests() {
     for (const std::string code : {"process.env.TZ =", "process.env[", "if (", "if (process.env.TZ", "describe('a', () => {", "import {", "export default", "import", "`${", "/", "const { TZ", "function", "(", "a => ", "process.env.TZ = `${"}) CHECK(by({{"a.test.js", code}}, "node --test").own_zone.empty());
 }
 
+// Functions that are given process.env, "TZ" or { TZ: ... }, and what other functions make
+static void zone_in_functions() {
+    const TempDir tmp;
+    int at = 0;
+    using Files = std::map<std::string, std::string>;
+    auto sets = [&](const std::string& code, const std::string& helper = "", const std::string& end = "js") {
+        const auto dir = tmp.path() / ("n" + std::to_string(++at));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / ("a.test." + end)) << code;
+        if (!helper.empty()) std::ofstream(dir / "h.js") << helper;
+        const Pinned p = pinned_by_files({"node", "--test"}, dir);
+        CHECK(p.own_zone.empty());
+        return !p.zone.empty();
+    };
+    const std::string fn = "function set(env, z) { env.TZ = z }\n";
+    for (const std::string call : {"set(process.env, 'UTC')", "before(() => set(process.env, 'UTC'))", "beforeEach(() => { set(process.env, 'UTC') })", "const e = process.env\nset(e, 'UTC')", "const { env } = process\nset(env, 'UTC')", "set.call(null, process.env, 'UTC')", "before(set.bind(null, process.env, 'UTC'))", "set({}, 'UTC')\nset(process.env, 'UTC')", "set(\n  process.env,\n  'UTC',\n)"}) CHECK(sets(fn + call + "\n"));
+    for (const std::string call : {"set({ ...process.env }, 'UTC')", "const e = { ...process.env }\nset(e, 'UTC')", "set({}, 'UTC')", "const { env } = process\nset({}, 'UTC')", "it('a', () => { set(process.env, 'UTC') })", "const old = process.env.TZ\nset(process.env, 'UTC')\nset(process.env, old)", "x()"}) CHECK(!sets(fn + call + "\n"));
+    for (const std::string code : {"const set = (e) => { e.TZ = 'UTC' }\nset(process.env)", "const set = e => (e['TZ'] = 'UTC')\nset(process.env)", "function set(z, e) { e.TZ = z }\nset('UTC', process.env)", "function set(z, e = process.env) { e.TZ = z }\nset('UTC')", "function b(e) { e.TZ = 'UTC' }\nfunction a(e) { b(e) }\na(process.env)", "function set(e) { Object.assign(e, { TZ: 'UTC' }) }\nset(process.env)", "function un(e) { delete e.TZ }\nun(process.env)",
+                                   "function set(e) { if (e.TZ !== 'UTC') e.TZ = 'UTC' }\nset(process.env)", "((e) => { e.TZ = 'UTC' })(process.env)", "(function (e) { e.TZ = 'UTC' }(process.env))", "const h = { set(e) { e.TZ = 'UTC' } }\nh.set(process.env)", "class Z { constructor(e) { e.TZ = 'UTC' } }\nnew Z(process.env)", "function set({ env }) { env.TZ = 'UTC' }\nset({ env: process.env })", "function set({ env: e }) { e.TZ = 'UTC' }\nset(process)", "function set(p) { p.env.TZ = 'UTC' }\nset(process)",
+                                   "function a(e) {\n  const b = () => { e.TZ = 'UTC' }\n  b()\n}\na(process.env)", "function use(e) { before(() => { e.TZ = 'UTC' }) }\nuse(process.env)", "const set = (e) => (z) => { e.TZ = z }\nset(process.env)('UTC')", "class Z {\n  constructor() { this.env = process.env }\n  set() { this.env.TZ = 'UTC' }\n}\nnew Z().set()", "function a(e, n) { if (n) a(e, n - 1); else e.TZ = 'UTC' }\na(process.env, 2)"})
+        CHECK(sets(code + "\n"));
+    for (const std::string code : {"function set(e) { e.TZ ||= 'UTC' }\nset(process.env)", "function set(e) { if (!e.TZ) e.TZ = 'UTC' }\nset(process.env)", "function b(e) { e.TZ = 'UTC' }\nfunction a(e) { b({ ...e }) }\na(process.env)", "((e) => { e.TZ = 'UTC' })({})", "function run(e, f) {\n  const old = e.TZ\n  e.TZ = 'UTC'\n  f()\n  e.TZ = old\n}\nrun(process.env, g)", "function get(e) { return e.TZ === 'UTC' }\nget(process.env)", "const e = process.env\nfunction set(e) { e.TZ = 'UTC' }\nset({})", "function set({ env }) { env.TZ = 'UTC' }\nset({ env: {} })", "const set = (e) => () => { e.TZ = 'UTC' }\nset(process.env)"})
+        CHECK(!sets(code + "\n"));
+    // The name of the variable, or an object with it
+    CHECK(sets("function put(k, v) { process.env[k] = v }\nput('TZ', 'UTC')\n") && !sets("function put(k, v) { process.env[k] = v }\nput('A', 'UTC') // TZ\n") && sets("function put(v) { Object.assign(process.env, v) }\nput({ TZ: 'UTC' })\n") && !sets("function put(v) { Object.assign(process.env, v) }\nput({ A: 'TZ' })\n") && sets("function put(v) { for (const k in v) process.env[k] = v[k] }\nput({ TZ: 'UTC' })\n"));
+    CHECK(!sets("function put(k, v) { if (v === undefined) delete process.env[k]; else process.env[k] = v }\nconst old = process.env.TZ\nput('TZ', 'UTC')\nput('TZ', old)\n") && !sets("function put(v) { Object.assign(process.env, v) }\nconst old = process.env.TZ\nput({ TZ: 'UTC' })\nput({ TZ: old })\n"));
+    // What a function returns
+    const std::string make = "function make(e, z) {\n  let old\n  const set = () => { old = e.TZ; e.TZ = z }\n  const undo = () => { e.TZ = old }\n  return { set, undo }\n}\n";
+    CHECK(sets("const make = (z) => () => { process.env.TZ = z }\nbefore(make('UTC'))\n") && sets("const make = (z) => () => { process.env.TZ = z }\nconst utc = make('UTC')\nutc()\n") && !sets("const make = (z) => () => { process.env.TZ = z }\nconst utc = make('UTC')\n") && sets("const set = (e) => () => { e.TZ = 'UTC' }\nbefore(set(process.env))\n"));
+    CHECK(sets(make + "const { set, undo } = make(process.env, 'UTC')\nbefore(set)\n") && sets(make + "const { set: on } = make(process.env, 'UTC')\non()\n") && sets(make + "const z = make(process.env, 'UTC')\nbefore(() => z.set())\n") && !sets(make + "const z = make({}, 'UTC')\nbefore(() => z.set())\n") && !sets(make + "const { set, undo } = make(process.env, 'UTC')\nset()\nundo()\n"));
+    // In other files, and in TypeScript
+    CHECK(sets("const { set } = require('./h')\nset(process.env, 'UTC')\n", fn + "module.exports = { set }\n") && !sets("const { set } = require('./h')\nset({}, 'UTC')\n", fn + "module.exports = { set }\n") && sets("require('./h')(process.env)\n", "module.exports = (e) => { e.TZ = 'UTC' }\n") && sets("import { put } from './h.js'\nput('TZ', 'UTC')\n", "export function put(k, v) { process.env[k] = v }\n") && sets("import { make } from './h.js'\nconst { set } = make(process.env, 'UTC')\nbefore(set)\n", "export " + make));
+    CHECK(sets("function set(env: NodeJS.ProcessEnv, z: string): void { env.TZ = z }\nset(process.env, 'UTC')\n", "", "ts") && sets("const set = (env: Record<string, string | undefined>, z = 'UTC'): void => { env.TZ = z }\nset(process.env)\n", "", "ts") && sets("function set(env: any) { (env as any).TZ = 'UTC' }\nset(process.env as any)\n", "", "ts") && sets("(process.env as any)['TZ'] = 'UTC'\n", "", "ts") && !sets("const z = (process.env as any).TZ\n", "", "ts"));
+}
+
+// AVA gives each file a thread, where process.env is a copy, or a process of its own.
+static void zone_in_ava() {
+    const TempDir tmp;
+    int at = 0;
+    using Files = std::map<std::string, std::string>;
+    const std::string set = "process.env.TZ = 'UTC'\n", test = "test('a', t => t.pass())\n";
+    auto is = [&](const std::string& found, const std::string& command, const Files& more = {}, const std::string& code = "") {
+        const auto dir = tmp.path() / ("v" + std::to_string(++at));
+        Files files = {{"test/a.test.js", code.empty() ? set + test : code}, {"test/b.test.js", test}};
+        for (const auto& [file, text] : more) files[file] = text;
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((dir / file).parent_path());
+            std::ofstream(dir / file) << text;
+        }
+        const Pinned p = pinned_by_files({"sh", "-c", command}, dir);
+        return found == (!p.zone.empty() ? "all" : p.own_zone.empty() ? "none" : "one");
+    };
+    const std::string fork = "npx ava --no-worker-threads";
+    auto package = [](const std::string& ava) { return Files{{"package.json", "{\"ava\": {" + ava + "}}"}}; };
+    auto version = [](const char* v) { return Files{{"node_modules/ava/package.json", std::string("{\"version\": \"") + v + "\"}"}}; };
+    CHECK(is("none", "ava") && is("one", fork) && is("one", "ava", package("\"workerThreads\": false")) && is("none", "ava --worker-threads", package("\"workerThreads\": false")) && is("one", "ava", {{"ava.config.js", "export default { workerThreads: false }\n"}}) && is("one", "ava --config my.config.js", {{"my.config.js", "export default { workerThreads: false }\n"}}) && is("none", "ava", {{"ava.config.js", "export default {\n  // workerThreads: false\n}\n"}}));
+    CHECK(is("one", "ava", version("3.15.0")) && is("none", "ava", version("4.0.0")));
+    CHECK(is("one", fork, {}, "test.before(() => { process.env.TZ = 'UTC' })\n" + test) && is("one", fork, {}, "test.serial.beforeEach(t => { process.env.TZ = 'UTC' })\n" + test) && is("none", fork, {}, "test.after.always(() => { delete process.env.TZ })\n" + test) && is("none", fork, {}, test));
+    CHECK(is("all", fork + " test/a.test.js") && is("all", fork + " test/a.test.js:4,7-9") && is("none", fork + " test/b.test.js") && is("all", fork + " 'test/a*'") && is("one", fork + " -m 'x*' -T 10s test"));
+    CHECK(is("none", fork, package("\"files\": [\"test/b*\"]")) && is("none", fork, package("\"files\": [\"!test/a*\"]")) && is("all", fork, package("\"files\": [\"test/*\", \"!test/b*\"]")));
+    CHECK(is("none", fork, {{"test/_c.js", set}, {"test/helpers/c.js", set}, {"test/c.ts", set}}, test) && is("one", fork, {{"x/test-c.js", set + test}}, test));
+    // What is loaded first. The configuration runs in the process that starts the threads.
+    CHECK(is("all", fork, package("\"environmentVariables\": {\"A\": \"b\", \"TZ\": \"UTC\"}"), test) && is("none", "ava", package("\"environmentVariables\": {\"TZ\": \"UTC\"}"), test) && is("none", fork, package("\"environmentVariables\": {\"MY_TZ\": \"UTC\"}"), test));
+    CHECK(is("all", "ava", {{"ava.config.js", set + "export default {}\n"}}, test) && is("all", "ava", {{"ava.config.mjs", "export default () => {\n  process.env.TZ = 'UTC'\n  return {}\n}\n"}}, test));
+    const std::string required = "export default { workerThreads: false, require: ['./set.js'] }\n";
+    CHECK(is("all", "ava", {{"ava.config.js", required}, {"set.js", set}}, test) && is("all", "ava", {{"ava.config.js", required}, {"set.js", "export default () => { process.env.TZ = 'UTC' }\n"}}, test) && is("none", "ava", {{"ava.config.js", required}, {"set.js", "export const f = () => { process.env.TZ = 'UTC' }\n"}}, test) && is("all", fork + " --node-arguments=--import=./set.js", {{"set.js", set}}, test));
+}
+
 // Folders that make and the shell go to, if only running something could tell which
 static void folders_of_a_command() {
     const TempDir tmp;
@@ -1772,11 +1840,64 @@ static void folders_of_a_command() {
     for (const std::string recipe : {"for d in r s; do $(MAKE) -C $$d; done", "for d in $(DIRS); do $(MAKE) -C $${d} test || exit 1; done", "@set -e; for d in r s; do \\\n\t  (cd $$d && $(MAKE)); \\\n\tdone", "for d in */; do $(MAKE) -C $$d; done", "D=s; $(MAKE) -C $$D", "D=s && cd $$D && $(MAKE)", "(cd r && $(MAKE)); (cd s && $(MAKE))", "for a in r; do for d in s; do $(MAKE) -C $$d; done; done", "f=s/Makefile; $(MAKE) -C $${f%/*}", "for d in */; do $(MAKE) -C $${d%/}; done", "d=x/s; $(MAKE) -C $${d##*/}",
                                     "sh -c 'for d in r s; do $(MAKE) -C $$d; done'", "pushd s && $(MAKE) && popd", "pushd r; popd; $(MAKE) -C s", "cd r && cd - && $(MAKE) -C s", "for f in $$(find . -mindepth 2 -name Makefile); do $(MAKE) -C $$(dirname $$f); done", "ls | while read d; do $(MAKE) -C $$d; done", "for d in r s; do if [ -d $$d ]; then $(MAKE) -C $$d; fi; done"})
         CHECK(by(recipe, {}, "DIRS = r s\n") == found && by(recipe, {{"s/Makefile", ours}}, "DIRS = r s\n").empty());
-    CHECK(by("for d in r; do $(MAKE) -C $$d; done").empty() && by("for d in r; do cd $$d; done; $(MAKE) -C s") == found && by("(cd r); $(MAKE) -C s") == found && by("for d in; do x; done; for").empty());
+    CHECK(by("for d in r; do $(MAKE) -C $$d; done").empty() && by("for d in r; do cd $$d; cd ..; done; $(MAKE) -C s") == found && by("for d in s; do cd $$d; done; $(MAKE)") == found && by("(cd r); $(MAKE) -C s") == found && by("for d in; do x; done; for").empty());
     // The same in a script, which often starts with its own folder.
     auto script = [&](const std::string& text) { return by("ci/t.sh", {{"ci/t.sh", "#!/bin/sh\n" + text}, {"ci/lib.sh", "TOP=\"$(cd \"$HERE/..\" && pwd)\"\n"}}); };
     CHECK(script("cd \"$(dirname \"$0\")/..\"\nmake -C s\n") == found && script("HERE=\"$(cd -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" && pwd)\"\ncd \"$HERE/../s\"\nmake test\n") == found && script("cd \"${0%/*}/../r\"\nmake\n").empty());
     CHECK(script("HERE=$(cd $(dirname $0) && pwd)\n. \"$HERE/lib.sh\"\ncd \"$TOP\"\nMAKE_BIN=\"${MAKE:-make}\"\nexec \"$MAKE_BIN\" -C s\n") == found && script("cd \"$NOBODY_KNOWS\"\nmake -C s\n") == found && script("make -C s 2>&1 | tee log\nmake -C r > test\n") == found && script("out=$(make -C s 2>&1)\necho \"$out\"\n") == found);
+}
+
+// Folders that a script or a function of the shell gets as an argument
+static void arguments_of_the_shell() {
+    const TempDir tmp;
+    int at = 0;
+    using Files = std::map<std::string, std::string>;
+    // `script` is t.sh, and @ in it or in the command stands for the folder.
+    auto found = [&](const std::string& script, const std::string& command, const std::string& folder, const Files& more = {}) {
+        const auto dir = tmp.path() / ("a" + std::to_string(++at));
+        auto with = [&](std::string text) {
+            for (size_t i; (i = text.find('@' + std::string("@"))) != std::string::npos;) text.replace(i, 2, folder);
+            return text;
+        };
+        Files files = more;
+        files["t.sh"] = with(script), files["s/Makefile"] = "test:\n\tTZ=UTC pytest\n", files["r/Makefile"] = "test:\n\tpytest\n";
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((dir / file).parent_path());
+            std::ofstream(dir / file) << text;
+        }
+        return pinned_by_files({"sh", "-c", with(command)}, dir).zone == "s/Makefile";
+    };
+    auto tells = [&](const std::string& script, const std::string& command = "bash ./t.sh @@", const Files& more = {}) { return found(script, command, "s", more) && !found(script, command, "r", more); };
+    for (const std::string script : {"cd \"$1\"\nmake\n", "make -C \"${1}\" test\n", "(cd $1 && make)\n", "dir=\"$1\"\ncd \"$dir\"\nmake\n", "cd \"${1:-x}\"\nmake\n", "D=\"${1:?usage: t.sh dir}\"\ncd \"$D\"\nmake\n", "cd \"./$1/\"\nmake\n", "for d in \"$@\"; do make -C \"$d\"; done\n", "for d; do\n  make -C \"$d\"\ndone\n", "while [ $# -gt 0 ]; do\n  make -C \"$1\"\n  shift\ndone\n", "set -- r $1\nmake -C \"$2\"\n", "make -C \"${@: -1}\"\n",
+                                     "sh ./u.sh x \"$@\"\n", "D=$(basename \"$1\")\nmake -C \"$D\"\n", "if [ \"$1\" = s ]; then\n  cd s\nelse\n  cd r\nfi\nmake\n", "case \"$1\" in\n  s) make -C s;;\n  r) make -C r;;\nesac\n", "eval \"make -C $1\"\n", "A=(\"$@\")\nmake -C \"${A[0]}\"\n", "sh -c 'cd \"$1\" && make' _ \"$1\"\n", "[ -d \"$1\" ] && cd \"$1\" # goes there\nmake\n"})
+        CHECK(tells(script, "bash ./t.sh @@", {{"u.sh", "cd \"$2\"\nmake\n"}}));
+    const std::string there = "cd \"$1\"\nmake\n";
+    for (const std::string command : {"sh -eu t.sh @@", "sh t.sh r && sh t.sh @@", "A=b sh t.sh @@ > out 2>&1", "sh t.sh @@ | cat", "for d in r @@; do sh t.sh $d; done"}) CHECK(tells(there, command));
+    CHECK(tells("shift 2\ncd \"$1\"\nmake\n", "sh t.sh x y @@") && tells("d=$1\nshift\nmake -C \"$d\" \"$@\"\n", "sh t.sh @@ test") && tells("cd \"$1\"\nshift\n\"$@\"\n", "sh t.sh @@ make test") && tells("cd \"${1%/}\"\nmake\n", "sh t.sh @@/") && tells(there, "make -f M D=@@", {{"M", "test:\n\tsh t.sh $(D)\n"}}));
+    CHECK(tells("while [ $# -gt 0 ]; do\n  case \"$1\" in\n    -d) D=\"$2\"; shift 2;;\n    *) shift;;\n  esac\ndone\nmake -C \"$D\"\n", "sh t.sh -v -d @@") && tells("while getopts \"d:v\" o; do\n  case $o in\n    d) D=$OPTARG;;\n  esac\ndone\nmake -C \"$D\"\n", "sh t.sh -v -d @@") && tells("while getopts v o; do :; done\nshift $((OPTIND - 1))\nmake -C \"$1\"\n", "sh t.sh -v @@"));
+    // Functions
+    const std::string f = "run() {\n  (cd \"$1\" && make)\n}\n";
+    for (const std::string script : {f + "run @@\n", f + "for d in r @@; do run $d; done\n", f + "run r\nrun @@\n", f + "if run @@; then echo ok; fi\n", f + "out=$(run @@)\n", f + "! run @@ | tee out\n", std::string("function run {\n  cd \"$1\" && make\n}\nrun @@\n"), std::string("run()\n{\n  local d=\"$1\"\n  make -C \"$d\"\n}\nrun @@\n"), std::string("run() (\n  cd \"$1\"\n  make\n)\nrun @@\n"), std::string("go() { cd \"$1\" || exit 1; }\ngo @@\nmake\n"), std::string("a() { b x \"$@\"; }\nb() { make -C \"$2\"; }\na @@\n"),
+                                     std::string("in_dir() { (cd \"$1\"; shift; \"$@\"); }\nin_dir @@ make\n"), std::string("retry() { \"$@\" || \"$@\"; }\nt() { make -C \"$1\"; }\nretry t @@\n"), std::string("D=(\n  r\n  @@\n)\nrun() { make -C \"$1\"; }\nfor d in \"${D[@]}\"; do run \"$d\"; done\n"), std::string("run() { make -C @@; }\ntrap run EXIT\n"), std::string("pick() { D=$1; }\npick @@\nmake -C \"$D\"\n"), std::string("run() {\n  [ -d \"$1\" ] || { echo no; return 1; }\n  make -C \"$1\"\n}\nrun @@\n"), std::string(". ./lib.sh\nlib @@\n")})
+        CHECK(tells(script, "bash t.sh", {{"lib.sh", "lib() { make -C \"$1\"; }\n"}}));
+    CHECK(tells("main() {\n  cd \"$1\"\n  make\n}\nmain \"$@\"\n") && tells("cmd_t() { make -C \"$1\"; }\nc=$1; shift\n\"cmd_$c\" \"$@\"\n", "sh t.sh t @@"));
+    // Never called, or it calls itself
+    CHECK(!found("run() { cd s; make; }\ncd r\nmake\n", "sh t.sh", "") && found("run() { [ -z \"$1\" ] && return; make -C \"$1\"; shift; run \"$@\"; }\nrun r s\n", "sh t.sh", "") && !found("a() { a; a; b; }\nb() { a; b x; }\na\n", "sh t.sh", ""));
+    // Nobody can tell: every folder counts.
+    for (const std::string script : {"read -r d < list\nmake -C \"$d\"\n", "D=x\nmake -C \"${D^^}\"\n", "make -C \"$(./x $1)\"\n"}) CHECK(found(script, "sh t.sh r", ""));
+    CHECK(found(there, "ls | xargs -n1 sh t.sh", "") && found("", "find . -name Makefile -execdir make \\;", "") && found(there, "find . -type d -exec sh t.sh {} \\;", ""));
+    // Two ways through an "if"
+    CHECK(found("if [ -n \"$X\" ]; then D=s; else D=r; fi\nmake -C $D\n", "sh t.sh", "") && found("if x; then cd s; else cd r; fi\nmake\n", "sh t.sh", "") && !found("if [ a = b ]; then cd s; else cd r; fi\nmake\n", "sh t.sh", ""));
+    std::string many;
+    for (int i = 0; i < 40; ++i) many += "if x" + std::to_string(i) + "; then A" + std::to_string(i) + "=1; else D=r; fi\n";
+    CHECK(found("D=s\n" + many + "make -C $D\n", "sh t.sh", ""));
+    // LC_ALL=C in front of a program that is no test, and text that is no command
+    auto language = [&](const std::string& script) {
+        std::ofstream(tmp.path() / "l.sh") << script;
+        return !pinned_by_files({"sh", "-c", "sh l.sh # " + std::to_string(++at)}, tmp.path()).language.empty();
+    };
+    CHECK(!language("ls | LC_ALL=C sort -u\npytest\n") && language("export LC_ALL=C\npytest\n") && language("LC_ALL=C pytest\n") && !found("cat <<END\nmake -C s\nEND\nmake -C r\n", "sh t.sh", "") && found("su - me <<'END'\nmake -C s\nEND\n", "sh t.sh", "") && found("cat <<END | sh\nmake -C s\nEND\n", "sh t.sh", ""));
+    for (const std::string script : {"run() {", "case $1 in", "if", "while [", "function", "function a {", "A=(", "for d", "sh -c '$1", "${1", "${1:", "$(", "esac", "getopts", "while getopts", "a() (", "shift 9", "set --", "I=if\n$I x; then y; fi", "C=case\n$C a in a) b;; esac", "I=while\n$I [ $1 ]; do shift; done", "F=function\n$F a { b; }"}) CHECK(!found(script, "sh t.sh r", ""));
 }
 
 int main() {
@@ -1816,6 +1937,9 @@ int main() {
     loaded_env_files();
     zone_in_tests();
     folders_of_a_command();
+    zone_in_functions();
+    zone_in_ava();
+    arguments_of_the_shell();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
