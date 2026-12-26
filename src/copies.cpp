@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "copies.hpp"
+#include "paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -120,18 +121,18 @@ bool starts(const std::string& s, const std::string& with) { return s.compare(0,
 bool made_again(const fs::path& dir) {
     std::error_code ec;
     const std::string name = dir.filename().string();
-    const fs::path parent = dir.parent_path();
+    const fs::path parent = folder_of(dir);
     auto beside = [&](const char* f) { return fs::exists(parent / f, ec); };
     auto inside = [&](const char* f) { return fs::exists(dir / f, ec); };
     const bool gradle = beside("build.gradle") || beside("build.gradle.kts");
     if (name == "target")
         return (beside("Cargo.toml") && inside("CACHEDIR.TAG")) || (beside("pom.xml") && inside("classes")) ||
-               (inside("streams") && (beside("build.sbt") || fs::exists(parent.parent_path() / "build.sbt", ec)));
+               (inside("streams") && (beside("build.sbt") || fs::exists(folder_of(parent) / "build.sbt", ec)));
     if (name == "build") return gradle && (inside("classes") || inside("tmp"));
     if (name == ".gradle") return gradle || beside("settings.gradle") || beside("settings.gradle.kts");
     if (name == "obj") return inside("project.assets.json");
     if ((name == "Debug" || name == "Release") && parent.filename() == "bin") {
-        for (const auto& e : fs::directory_iterator(parent.parent_path(), ec))
+        for (const auto& e : fs::directory_iterator(folder_of(parent), ec))
             if (const auto end = e.path().extension(); end == ".csproj" || end == ".fsproj" || end == ".vbproj") return true;
         return false;
     }
@@ -149,12 +150,12 @@ bool records_only(const fs::path& p) {
     if (p.filename() == "coverage")  // of Jest and others, and not a package of that name
         return fs::exists(p / "coverage-final.json", ec) || fs::exists(p / "clover.xml", ec) || fs::exists(p / "lcov.info", ec);
     // node-gyp. The finished module is loaded from where it is.
-    return p.filename() == "build" && fs::exists(p.parent_path() / "binding.gyp", ec);
+    return p.filename() == "build" && fs::exists(folder_of(p) / "binding.gyp", ec);
 }
 
 bool in_virtual_environment(const fs::path& file, const fs::path& root) {
     std::error_code ec;
-    for (fs::path p = file.parent_path(); p != root && p != p.parent_path(); p = p.parent_path())
+    for (fs::path p = folder_of(file); p != root && p != folder_of(p); p = folder_of(p))
         if (fs::exists(p / "pyvenv.cfg", ec)) return true;
     return false;
 }
@@ -194,7 +195,7 @@ bool mounts_need_profile() {
 fs::path project_root(const fs::path& dir) {
     const fs::path home = env_or_empty("HOME");
     std::error_code ec;
-    for (fs::path p = dir; p != p.parent_path() && !fs::equivalent(p, home, ec); p = p.parent_path())
+    for (fs::path p = dir; p != folder_of(p) && !fs::equivalent(p, home, ec); p = folder_of(p))
         if (fs::exists(p / ".git")) return p;
     return dir;
 }
@@ -356,7 +357,7 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count, bool cma
         const std::uintmax_t need = size.bytes * static_cast<unsigned>(count);
         if (const auto free = fs::space(scratch).available; need > free / 10 * 9) {
             problem_ = std::to_string(count) + " copies need " + readable(need) + " and " +
-                       scratch.parent_path().string() + " has " + readable(free) + " free";
+                       folder_of(scratch).string() + " has " + readable(free) + " free";
             return;
         }
         for (int i = 1; i <= count; ++i) {
@@ -382,7 +383,7 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count, bool cma
         for (const auto& folder : folders_) {
             left_out_.clear();
             if (const std::string file = detach(folder, spellings_, left_out_, cmake_again); !file.empty()) {
-                for (fs::path p = (folder / file).parent_path(); p != folder && cmake_build_.empty(); p = p.parent_path())
+                for (fs::path p = folder_of(folder / file); p != folder && cmake_build_.empty(); p = folder_of(p))
                     if (fs::exists(p / "CMakeCache.txt")) cmake_build_ = p.lexically_relative(folder / dir.lexically_relative(root_)).string();
                 problem_ = file + " contains the path of this folder, so a copy would test the original";
                 places_.clear();

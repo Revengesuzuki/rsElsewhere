@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "js_zone.hpp"
+#include "paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -1390,7 +1391,7 @@ fs::path code_at(const fs::path& path) {
         if (const fs::path file = path.string() + ending; fs::is_regular_file(file, ec)) return file.lexically_normal();
     if (code && end.find('j') != std::string::npos)
         for (const std::string& ending : {std::string(end).replace(end.find('j'), 1, "t"), std::string(".tsx")})
-            if (fs::path file = path; fs::is_regular_file(file.replace_extension(ending), ec)) return file.lexically_normal();
+            if (const fs::path file = path.string().substr(0, path.string().size() - end.size()) + ending; fs::is_regular_file(file, ec)) return file.lexically_normal();
     if (fs::is_directory(path, ec))
         for (const char* index : {"index.ts", "index.js", "index.tsx", "index.jsx", "index.mts", "index.mjs", "index.cts", "index.cjs"})
             if (fs::is_regular_file(path / index, ec)) return (path / index).lexically_normal();
@@ -1426,14 +1427,14 @@ std::string text_at(const std::string& json, const char* key) {
 fs::path JsFiles::resolve(const std::string& module, const fs::path& from) {
     if (module.empty() || module.rfind("node:", 0) == 0) return {};
     std::error_code ec;
-    fs::path dir = from.parent_path();
+    fs::path dir = folder_of(from);
     const bool relative = module[0] == '.' || module[0] == '/';
     if (!relative) {
         // All folders below the same package.json or tsconfig.json find the same.
         const auto [scope, unknown] = scopes_.try_emplace(dir.string());
         if (unknown) {
             fs::path up = dir;
-            while (up != up.parent_path() && !fs::exists(up / "package.json", ec) && !fs::exists(up / "tsconfig.json", ec) && !fs::exists(up / "jsconfig.json", ec) && !fs::exists(up / "node_modules", ec)) up = up.parent_path();
+            while (up != folder_of(up) && !fs::exists(up / "package.json", ec) && !fs::exists(up / "tsconfig.json", ec) && !fs::exists(up / "jsconfig.json", ec) && !fs::exists(up / "node_modules", ec)) up = folder_of(up);
             scope->second = up;
         }
         dir = scope->second;
@@ -1460,7 +1461,7 @@ fs::path JsFiles::resolve_package(const std::string& module, const fs::path& dir
     const size_t slash = module.find('/', module[0] == '@' ? module.find('/') + 1 : 0);
     const std::string package = module.substr(0, slash), rest = slash == std::string::npos ? "" : module.substr(slash + 1);
     bool own = false;  // whether the package.json closest to the file was there already
-    for (fs::path up = dir;; up = up.parent_path()) {
+    for (fs::path up = dir;; up = folder_of(up)) {
         // "paths" of tsconfig.json, also of the one it extends
         for (const char* name : {"tsconfig.json", "jsconfig.json"}) {
             fs::path config = up / name;
@@ -1472,11 +1473,11 @@ fs::path JsFiles::resolve_package(const std::string& module, const fs::path& dir
                 }
                 const Config& c = known->second;
                 for (const auto& [pattern, targets] : c.paths)
-                    if (fs::path file = fitting(pattern, targets, config.parent_path() / c.base); !file.empty()) return out = file;
+                    if (fs::path file = fitting(pattern, targets, folder_of(config) / c.base); !file.empty()) return out = file;
                 if (!c.base.empty())
-                    if (fs::path file = code_at(config.parent_path() / c.base / module); !file.empty()) return out = file;
+                    if (fs::path file = code_at(folder_of(config) / c.base / module); !file.empty()) return out = file;
                 if (c.extends.empty() || c.extends[0] != '.') break;
-                config = config.parent_path() / c.extends;
+                config = folder_of(config) / c.extends;
                 if (config.extension() != ".json") config += ".json";
             }
         }
@@ -1506,7 +1507,7 @@ fs::path JsFiles::resolve_package(const std::string& module, const fs::path& dir
                         if (file = code_at(real / target); !file.empty()) return out = file;
             return out = code_at(rest.empty() ? real / "src" : real / "src" / rest);
         }
-        if (up == up.parent_path() || fs::exists(up / ".git", ec)) break;
+        if (up == folder_of(up) || fs::exists(up / ".git", ec)) break;
     }
     return out;
 }

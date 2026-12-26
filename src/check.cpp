@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "check.hpp"
+#include "paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -411,7 +412,7 @@ std::string Checker::way_back() const {
     if (language_ != Language::python || copies_->place(0).mounted) return {};
     std::vector<fs::path> environments{env_or_empty("VIRTUAL_ENV"), env_or_empty("CONDA_PREFIX")};
     if (const fs::path program = options_.command.at(0); program.has_parent_path())
-        environments.push_back(fs::absolute(program).parent_path().parent_path());
+        environments.push_back(folder_of(folder_of(fs::absolute(program))));
     for (const auto& env : environments)
         if (!env.empty() && !copies_->covers(env.lexically_normal()) && !pointing_environment(env, copies_->spellings()).empty())
             return env.lexically_normal().string();

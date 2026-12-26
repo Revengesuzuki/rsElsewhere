@@ -22,6 +22,7 @@
 #include "find_command.hpp"
 #include "js_zone.hpp"
 #include "json.hpp"
+#include "paths.hpp"
 #include "settings.hpp"
 
 namespace fs = std::filesystem;
@@ -1251,13 +1252,13 @@ private:
     // The first number in "packageManager": "pnpm@9.1.0" of this project, or 0. Yarn 1 has no .yarnrc.yml.
     static int manager_version(const std::string& tool, const fs::path& dir) {
         std::error_code ec;
-        for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+        for (fs::path at = dir.lexically_normal();; at = folder_of(at)) {
             const std::string text = read_text(at / "package.json");
             if (const size_t is = text.find("\"" + tool + "@"); is != std::string::npos && text.find("packageManager") < is) return std::atoi(text.c_str() + is + tool.size() + 2);
             if (tool == "yarn" && is_file(at / ".yarnrc.yml")) return 4;
             const std::string installed = tool == "pnpm" ? read_text(at / "node_modules/.modules.yaml") : "";
             if (const size_t is = installed.find("pnpm@"); is != std::string::npos) return std::atoi(installed.c_str() + is + 5);
-            if (at == at.parent_path() || fs::exists(at / ".git", ec)) return 0;
+            if (at == folder_of(at) || fs::exists(at / ".git", ec)) return 0;
         }
     }
 
@@ -1482,7 +1483,7 @@ private:
         auto file_in = [](const fs::path& folder) { return parse_json(read_text(is_file(folder / "turbo.json") ? folder / "turbo.json" : folder / "turbo.jsonc")); };
         // The file of a package "extends" that of the root.
         fs::path root = dir.lexically_normal();
-        while (root != root.parent_path() && (file_in(root).null || !file_in(root)["extends"].null)) root = root.parent_path();
+        while (root != folder_of(root) && (file_in(root).null || !file_in(root)["extends"].null)) root = folder_of(root);
         if (file_in(root).null) root = dir;
 
         std::vector<fs::path> folders = packages(root, "");
@@ -1644,7 +1645,7 @@ private:
         if (!many && verb != "run" && !verb.empty()) targets = {verb};
 
         fs::path root = dir.lexically_normal();
-        while (!is_file(root / "nx.json") && root != root.parent_path()) root = root.parent_path();
+        while (!is_file(root / "nx.json") && root != folder_of(root)) root = folder_of(root);
         if (!is_file(root / "nx.json")) root = dir;
         const Json settings = parse_json(read_text(root / "nx.json"));
         const std::vector<NxProject> all = nx_projects(root);
@@ -1785,7 +1786,7 @@ private:
         if (!runner.empty()) {
             if (config.empty()) return test_config(runner, more, p.folder);
             vitest_.clear();
-            config_file(root / filled(config), (root / filled(config)).parent_path(), runner, 0);
+            config_file(root / filled(config), folder_of(root / filled(config)), runner, 0);
             if (runner == "vitest") vitest_tests(more, p.folder);
             return;
         }
@@ -1862,9 +1863,9 @@ private:
     }
 
     const NxProject* nx_owner(fs::path at) const {
-        for (;; at = at.parent_path()) {
+        for (;; at = folder_of(at)) {
             if (const auto p = nx_.folders.find(at.string()); p != nx_.folders.end()) return p->second;
-            if (at == at.parent_path()) return nullptr;
+            if (at == folder_of(at)) return nullptr;
         }
     }
 
@@ -1900,7 +1901,7 @@ private:
                 at = text[close] == '\n' ? close + 1 : close;  // a closing one can also be the next that opens
                 if (!import) continue;
                 if (from.rfind("..", 0) == 0) {
-                    if (const NxProject* other = nx_owner((it->path().parent_path() / from).lexically_normal())) out.insert(other);
+                    if (const NxProject* other = nx_owner((folder_of(it->path()) / from).lexically_normal())) out.insert(other);
                     continue;
                 }
                 for (;; from.resize(from.find_last_of('/'))) {
@@ -1995,8 +1996,8 @@ private:
         vitest_.clear();
         if (files.empty()) config_in(tool == "jest" ? start : dir, tool);
         for (const auto& f : files) config_file(f, dir, tool, 0);
-        for (const auto& f : lists) projects(read_text(f), f.parent_path(), dir, tool, true);
-        for (const auto& f : folders) is_file(f) ? config_file(f, f.parent_path(), tool, 0) : config_in(f, tool);
+        for (const auto& f : lists) projects(read_text(f), folder_of(f), dir, tool, true);
+        for (const auto& f : folders) is_file(f) ? config_file(f, folder_of(f), tool, 0) : config_in(f, tool);
         if (tool == "vitest") vitest_tests(words, dir);
     }
 
@@ -2126,7 +2127,7 @@ private:
             any = true;
             if (what[0] == 'w' && value.size() > 2 && (value[0] == '"' || value[0] == '\'') && value.find(value[0], 1) == value.size() - 1) {  // workspace: './projects.ts'
                 const fs::path file = dir / value.substr(1, value.size() - 2);
-                projects(read_text(file), file.parent_path(), root, tool, true);
+                projects(read_text(file), folder_of(file), root, tool, true);
             } else if (!plain_list(value, globs)) built = true;
         }
         if (!any && std::regex_search(code, shorthand)) built = true;  // from another file
@@ -2136,7 +2137,7 @@ private:
 
     bool in_repository(const fs::path& folder) const {
         std::error_code ec;
-        for (fs::path at = folder; at != at.parent_path(); at = at.parent_path())
+        for (fs::path at = folder; at != folder_of(at); at = folder_of(at))
             if (fs::exists(at / ".git", ec)) return true;
         return folder.lexically_relative(base_.lexically_normal()).string().rfind("..", 0) != 0;
     }
@@ -2170,7 +2171,7 @@ private:
                 for (const char* more : {"", ".js", ".ts", ".mjs", ".cjs", ".mts", ".cts", "/index.js", "/index.ts"}) {
                     const fs::path file = (folder / (one + more)).lexically_normal();
                     if (!is_file(file)) continue;
-                    if (seen.insert(file.string()).second) texts.emplace_back(without_comments(read_text(file)), file.parent_path());
+                    if (seen.insert(file.string()).second) texts.emplace_back(without_comments(read_text(file)), folder_of(file));
                     break;
                 }
             }
@@ -2228,8 +2229,8 @@ private:
         for (const auto& [plain, out] : above)
             for (size_t n = 0; plain.compare(3 * n, 3, "../") == 0; ++n) up = std::max(up, n + 1);
         fs::path from = dir.lexically_normal();
-        if (from.filename().empty()) from = from.parent_path();
-        for (size_t n = 0; n < up; ++n) from = from.parent_path();
+        if (from.filename().empty()) from = folder_of(from);
+        for (size_t n = 0; n < up; ++n) from = folder_of(from);
         std::vector<std::pair<std::regex, bool>> patterns;
         for (const auto& [plain, out] : above) patterns.emplace_back(folder_pattern((dir / plain).lexically_normal().lexically_relative(from).string()), out);
         std::vector<fs::path> chosen;
@@ -2254,7 +2255,7 @@ private:
 
     void project(const fs::path& at, const std::string& tool) {
         const bool file = is_file(at);
-        const fs::path folder = file ? at.parent_path() : at;
+        const fs::path folder = file ? folder_of(at) : at;
         if (tool == "vitest" && !only_projects_.empty()) {
             std::string name, text = file ? read_text(at) : "";
             for (const char* f : {"vitest.config.js", "vitest.config.ts", "vitest.config.mjs", "vitest.config.mts", "vite.config.js", "vite.config.ts", "vite.config.mjs", "vite.config.mts"})
@@ -2322,18 +2323,18 @@ private:
         // test: { env: parse(...) } of Vitest
         static const std::regex table(R"re(\benv\s*[:,}])re"), parsed(R"re(\bparsed\b|\bparse(?:Env)?\()re");
         if (tool == "vitest" && config && std::regex_search(text, table) && std::regex_search(text, parsed) && (text.find("otenv") != std::string::npos || text.find("parseEnv") != std::string::npos)) take_over(texts_with_env(text), file, "js", cwd_);
-        if (tool != "jest" && tool != "vitest") return follow_strings(text, file.parent_path(), root, tool, depth);
+        if (tool != "jest" && tool != "vitest") return follow_strings(text, folder_of(file), root, tool, depth);
         // Those of a shared base count from the folder of the first file.
         const fs::path outer = top_;
-        if (depth == 0) top_ = file.parent_path();
+        if (depth == 0) top_ = folder_of(file);
         const std::string base = file.filename().string();
         const bool whole = depth == 0 && base.rfind("vitest.workspace.", 0) == 0;
         if (whole || raw.find("projects") != std::string::npos || raw.find("workspace") != std::string::npos) projects(raw, top_, root, tool, whole);
         if (tool == "jest") text = without_setup_files(text);
-        follow_strings(text, file.parent_path(), root, tool, depth);
+        follow_strings(text, folder_of(file), root, tool, depth);
         // A project in the list can have a folder of its own.
         for (std::sregex_iterator it(text.begin(), text.end(), folder), end; it != end && depth == 0; ++it)
-            if (const fs::path at = (file.parent_path() / (*it)[2].str()).lexically_normal(); at != file.parent_path().lexically_normal()) follow_strings(text, at, at, tool, depth);
+            if (const fs::path at = (folder_of(file) / (*it)[2].str()).lexically_normal(); at != folder_of(file).lexically_normal()) follow_strings(text, at, at, tool, depth);
         top_ = outer;
     }
 
@@ -2667,10 +2668,10 @@ private:
         fs::path config = option(words, {"--config"});
         if (!config.empty()) config = dir / config;
         std::error_code ec;
-        for (fs::path up = dir.lexically_normal(); config.empty() && text.empty(); up = up.parent_path()) {
+        for (fs::path up = dir.lexically_normal(); config.empty() && text.empty(); up = folder_of(up)) {
             for (const char* end : {"js", "cjs", "mjs"})
                 if (const fs::path file = up / (std::string("ava.config.") + end); is_file(file)) config = file;
-            if (up == up.parent_path() || fs::exists(up / ".git", ec)) break;
+            if (up == folder_of(up) || fs::exists(up / ".git", ec)) break;
         }
         if (is_file(config)) {
             text = without_comments(read_text(config));
@@ -2800,9 +2801,9 @@ private:
     }
 
     static int tool_version(const std::string& tool, const fs::path& dir) {
-        for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+        for (fs::path at = dir.lexically_normal();; at = folder_of(at)) {
             if (const std::string text = read_text(at / "node_modules" / tool / "package.json"); !text.empty()) return std::max(1, std::atoi(parse_json(text)["version"].text.c_str()));
-            if (at == at.parent_path()) return 0;
+            if (at == folder_of(at)) return 0;
         }
     }
 
@@ -2816,7 +2817,7 @@ private:
         std::string named;
         size_t from = 0;
         for (std::sregex_iterator it(text.begin(), text.end(), own), end; it != end; ++it) {
-            named += text.substr(from, static_cast<size_t>(it->position()) - from) + file.parent_path().string();
+            named += text.substr(from, static_cast<size_t>(it->position()) - from) + folder_of(file).string();
             from = static_cast<size_t>(it->position() + it->length());
         }
         return named + text.substr(from);
@@ -2936,8 +2937,8 @@ private:
         std::error_code ec;
         // The folders above, up to the root of the repository
         fs::path top = fs::absolute(base_, ec).lexically_normal();
-        for (int up = 0; up < 8 && !fs::exists(top / ".git", ec) && in_repository(top) && top != top.parent_path(); ++up) {
-            top = top.parent_path();
+        for (int up = 0; up < 8 && !fs::exists(top / ".git", ec) && in_repository(top) && top != folder_of(top); ++up) {
+            top = folder_of(top);
             for (const auto& name : names_in(top))
                 if ((name.rfind(".env", 0) == 0 || ends_with(name, ".env")) && !set_in(top / name).empty()) env_files_.push_back(top / name);
         }
@@ -2945,8 +2946,8 @@ private:
             std::error_code entry;
             const std::string name = it->path().filename().string();
             static const std::set<std::string> makes = {"Makefile", "makefile", "GNUmakefile"}, starts = {"package.json", "tox.ini", "pytest.ini", "pyproject.toml", "setup.cfg", "conftest.py", "manage.py", "go.mod", "Cargo.toml", "composer.json", "Gemfile", "Rakefile", "justfile", "noxfile.py", "CMakeLists.txt", "meson.build"};
-            if (makes.count(name)) folders_[it->path().parent_path().lexically_normal()] = true;
-            else if (starts.count(name)) folders_.try_emplace(it->path().parent_path().lexically_normal(), false);
+            if (makes.count(name)) folders_[folder_of(it->path()).lexically_normal()] = true;
+            else if (starts.count(name)) folders_.try_emplace(folder_of(it->path()).lexically_normal(), false);
             if (it->is_directory(entry)) {
                 if (others.count(name) || it->is_symlink(entry) || it.depth() > 12) it.disable_recursion_pending();
             } else if (name.rfind(".env", 0) == 0 || ends_with(name, ".env")) {
@@ -3072,9 +3073,9 @@ private:
         const std::string word = std::regex_replace(std::regex_replace(inside, quoted, ""), std::regex(R"re(\b(?:override|overwrite|verbose|encoding|debug|quiet|interpolate|recurse|silent)\s*[:=]\s*\w*|find_dotenv\(\s*\)|usecwd=True)re"), "");
         std::set<fs::path> folders = {dir, base_};
         const fs::path root = base_.lexically_normal();
-        for (fs::path at = file.parent_path().lexically_normal();; at = at.parent_path()) {
+        for (fs::path at = folder_of(file).lexically_normal();; at = folder_of(at)) {
             folders.insert(at);
-            if (at == root || at == at.parent_path() || at.string().size() <= root.string().size()) break;
+            if (at == root || at == folder_of(at) || at.string().size() <= root.string().size()) break;
         }
         bool there = false;
         auto look = [&](const fs::path& at) {
@@ -3226,12 +3227,12 @@ private:
                 (kind == "alias" ? into.aliases : kind == "set" ? into.settings : into.variables)[name] = unquoted(value);
                 if (kind == "export") into.exported.insert(name);
             } else if (std::regex_match(t, m, module)) {
-                const fs::path at = file.parent_path();
+                const fs::path at = folder_of(file);
                 const std::string name = m[1].str(), path = unquoted(trimmed(m[2].str()));
                 if (path.empty()) into.modules[name] = {at / (name + ".just"), at / name};
                 else into.modules[name].push_back(at / path);
             } else if (t.rfind("import", 0) == 0) {
-                if (const Words name = quoted_words(t); !name.empty() && depth < 3) read_justfile(file.parent_path() / name[0], into, depth + 1);
+                if (const Words name = quoted_words(t); !name.empty() && depth < 3) read_justfile(folder_of(file) / name[0], into, depth + 1);
             } else if (const size_t colon = colon_of(t); colon != std::string::npos) {
                 const std::string head = t.substr(0, colon);
                 const Words words = split(head, " \t");
@@ -3263,10 +3264,10 @@ private:
                 if (chosen[0].empty()) chosen.erase(chosen.begin());
             }
         // It looks in the folders above too, and starts the recipes where the file is.
-        for (fs::path at = dir.lexically_normal(); file.empty(); at = at.parent_path()) {
+        for (fs::path at = dir.lexically_normal(); file.empty(); at = folder_of(at)) {
             file = justfile_in(at);
             if (!file.empty()) dir = at;
-            if (at == at.parent_path()) break;
+            if (at == folder_of(at)) break;
         }
         // foo::test and "foo test" are the same.
         Words path;
@@ -3314,9 +3315,9 @@ private:
             if (parsed.settings["dotenv-override"] != "true") return;
             const std::string path = parsed.settings["dotenv-path"], name = parsed.settings["dotenv-filename"];
             if (!path.empty()) return dotenv(dir / path);
-            for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+            for (fs::path at = dir.lexically_normal();; at = folder_of(at)) {
                 if (const fs::path env = at / (name.empty() ? ".env" : name); is_file(env)) return dotenv(env);
-                if (at == at.parent_path()) return;
+                if (at == folder_of(at)) return;
             }
         };
         // Goes to a recipe, or to one of a module: {"foo", "test"}
@@ -3329,7 +3330,7 @@ private:
                     if (fs::is_directory(at, ec)) source = is_file(at / "mod.just") ? at / "mod.just" : justfile_in(at);
                     if (!is_file(source)) continue;
                     override_file();
-                    recipes(source, source.parent_path(), Words(path.begin() + 1, path.end()), handed, depth + 1);
+                    recipes(source, folder_of(source), Words(path.begin() + 1, path.end()), handed, depth + 1);
                     break;
                 }
                 return true;
@@ -3367,7 +3368,7 @@ private:
         while (i < words.size() && words[i][0] == '-') ++i;
         if (i + 1 >= words.size() || words[i] != "run") return false;
         fs::path at = dir.lexically_normal();
-        while (!is_file(at / "Pipfile") && at != at.parent_path()) at = at.parent_path();
+        while (!is_file(at / "Pipfile") && at != folder_of(at)) at = folder_of(at);
         if (!is_file(at / "Pipfile")) at = dir;
         const std::string elsewhere = env_or_empty("PIPENV_DOTENV_LOCATION");
         if (env_or_empty("PIPENV_DONT_LOAD_ENV").empty()) dotenv(elsewhere.empty() ? at / ".env" : dir / elsewhere);
@@ -3443,7 +3444,7 @@ private:
         };
         if (is_file(at / "CTestTestfile.cmake")) return cmake_file(at / "CTestTestfile.cmake", chosen, 0);
         // The command makes the build folder itself.
-        cmake_file(is_file(dir / "CMakeLists.txt") ? dir / "CMakeLists.txt" : dir.parent_path() / "CMakeLists.txt", nullptr, 0);
+        cmake_file(is_file(dir / "CMakeLists.txt") ? dir / "CMakeLists.txt" : folder_of(dir) / "CMakeLists.txt", nullptr, 0);
     }
 
     // CMakeLists.txt, or the CTestTestfile.cmake that CMake makes from it
@@ -3452,9 +3453,9 @@ private:
         for (const auto& [name, args] : cmake_calls(read_text(file))) {
             if (args.empty()) continue;
             if (name == "subdirs" || name == "add_subdirectory") {
-                for (const auto& folder : args) cmake_file(file.parent_path() / folder / file.filename(), chosen, depth + 1);
+                for (const auto& folder : args) cmake_file(folder_of(file) / folder / file.filename(), chosen, depth + 1);
             } else if (name == "include") {
-                cmake_file(file.parent_path() / args[0], chosen, depth + 1);
+                cmake_file(folder_of(file) / args[0], chosen, depth + 1);
             } else if (name == "add_test") {
                 // add_test(NAME x COMMAND env TZ=UTC ./x)
                 bool env = false;
@@ -3501,9 +3502,9 @@ private:
             utsname host{};
             if (kind == "penv") out += variable_of_command(name);
             else if (name == "sourceDir") out += dir.string();
-            else if (name == "sourceParentDir") out += dir.parent_path().string();
+            else if (name == "sourceParentDir") out += folder_of(dir).string();
             else if (name == "sourceDirName") out += dir.filename().string();
-            else if (name == "fileDir") out += file.parent_path().string();
+            else if (name == "fileDir") out += folder_of(file).string();
             else if (name == "hostSystemName" && uname(&host) == 0) out += host.sysname;
             else if (name == "dollar") out += '$';
             else if (name == "pathListSep") out += ':';
@@ -3524,7 +3525,7 @@ private:
         if (!kept) kept = std::make_unique<Json>(parse_json(read_text(file)));
         const Json& root = *kept;
         const int version = std::atoi(root["version"].text.c_str());
-        for (const auto& [name, value] : root["include"].inside) read_presets(file.parent_path() / with_macros(value.text, file, dir, version), dir, into, depth + 1);
+        for (const auto& [name, value] : root["include"].inside) read_presets(folder_of(file) / with_macros(value.text, file, dir, version), dir, into, depth + 1);
         for (const char* kind : {"configurePresets", "buildPresets", "testPresets", "workflowPresets"})
             for (const auto& [name, value] : root[kind].inside) into[std::string(kind) + " " + value["name"].text] = {&value, file};
     }
@@ -3648,7 +3649,7 @@ private:
 
         // Where the project is. Before "meson setup" ran, the folder of the command or the one above.
         fs::path source = parse_json(read_text(at / "meson-info/meson-info.json"))["directories"]["source"].text;
-        if (!is_file(source / "meson.build")) source = is_file(dir / "meson.build") ? dir : at.parent_path();
+        if (!is_file(source / "meson.build")) source = is_file(dir / "meson.build") ? dir : folder_of(at);
         const fs::path file = source / "meson.build";
         std::vector<std::string> code;
         read_meson(source, code, 0);
@@ -3767,9 +3768,9 @@ private:
                 if (is_file(file)) break;
             }
         };
-        for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+        for (fs::path at = dir.lexically_normal();; at = folder_of(at)) {
             look(at / ".cargo");
-            if (at == at.parent_path()) break;
+            if (at == folder_of(at)) break;
         }
         const std::string home = env_or_empty("CARGO_HOME");
         look(!home.empty() ? fs::path(home) : fs::path(env_or_empty("HOME")) / ".cargo");
@@ -3854,7 +3855,7 @@ private:
             const fs::path p = dir / w.substr(0, w.find("::"));
             if (w[0] == '-' || !fs::exists(p, ec)) continue;
             named = true;
-            for (fs::path f = p.lexically_normal(); f.string().size() > dir.string().size(); f = f.parent_path()) folders.push_back(f);
+            for (fs::path f = p.lexically_normal(); f.string().size() > dir.string().size(); f = folder_of(f)) folders.push_back(f);
         }
         if (!named) folders.push_back(dir / "tests"), folders.push_back(dir / "test");
         for (const auto& f : folders) python_file(f / "conftest.py"), python_file(f / "__init__.py");
@@ -4010,9 +4011,9 @@ private:
         std::smatch m;
         if (settings.empty()) settings = env_or_empty("DJANGO_SETTINGS_MODULE");
         if (settings.empty() && std::regex_search(text, m, module)) settings = m[1].str();
-        fs::path file = python_module(settings, manage.parent_path());
+        fs::path file = python_module(settings, folder_of(manage));
         if (file.empty()) file = python_module(settings, dir);
-        if (!file.empty()) django_zone(file, manage.parent_path());
+        if (!file.empty()) django_zone(file, folder_of(manage));
     }
 
     // Django sets TZ itself, to the zone of Chicago if the settings name none. Only TIME_ZONE = None keeps ours.
@@ -4025,8 +4026,8 @@ private:
                 if (std::regex_match(line, m, set)) value = m[1].str();
                 if (depth >= 5 || !std::regex_match(line, m, all)) return;
                 fs::path from = root;
-                if (m[1].length() > 0) from = f.parent_path();
-                for (long up = 1; up < m[1].length(); ++up) from = from.parent_path();
+                if (m[1].length() > 0) from = folder_of(f);
+                for (long up = 1; up < m[1].length(); ++up) from = folder_of(from);
                 if (const fs::path next = python_module(m[2].str(), from); !next.empty())
                     if (const std::string there = zone(next, depth + 1); !there.empty()) value = there;
             });
@@ -4102,7 +4103,7 @@ private:
         static const std::regex ini(R"re(<ini\s+(?:name="date\.timezone"\s+value="[^"]+"|value="[^"]+"\s+name="date\.timezone"))re"), attribute(R"re(\sbootstrap="([^"]+)")re");
         std::smatch m;
         if (std::regex_search(text, ini)) found.zone = shown(file);
-        if (bootstrap.empty() && std::regex_search(text, m, attribute)) bootstrap = file.parent_path() / m[1].str();
+        if (bootstrap.empty() && std::regex_search(text, m, attribute)) bootstrap = folder_of(file) / m[1].str();
         if (!bootstrap.empty()) php_file(bootstrap);
         php_file(dir / "tests/Pest.php");
 
@@ -4394,7 +4395,7 @@ private:
         texts.push_back(joined);
         for (const auto& t : texts) {
             if (t.empty()) continue;
-            for (const auto& from : {dir, file.parent_path(), dir / "lib"}) {
+            for (const auto& from : {dir, folder_of(file), dir / "lib"}) {
                 const size_t star = t.find('*');
                 if (star == std::string::npos) {
                     for (const char* end : {"", ".rb", ".rake"}) read_rakefile(from / (t + end), dir, into, depth + 1, scope);
@@ -4408,7 +4409,7 @@ private:
                 std::error_code ec;
                 int looked = 0;
                 for (fs::recursive_directory_iterator it(at, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end && ++looked < 20000; it.increment(ec))
-                    if ((any ? it->path().extension() == ".rake" : it->path().extension() == fs::path(t).extension()) && (t.find("**") != std::string::npos || it->path().parent_path() == at)) files.push_back(it->path());
+                    if ((any ? it->path().extension() == ".rake" : it->path().extension() == fs::path(t).extension()) && (t.find("**") != std::string::npos || folder_of(it->path()) == at)) files.push_back(it->path());
                 std::sort(files.begin(), files.end());
                 for (const auto& f : files) read_rakefile(f, dir, into, depth + 1, scope);
             }
@@ -4427,11 +4428,11 @@ private:
             else if (w[0] != '-' && w.find('=') == std::string::npos) asked.push_back(w.substr(0, w.find('[')));
         }
         // It also looks in the folders above.
-        for (fs::path at = dir; file.empty(); at = at.parent_path()) {
+        for (fs::path at = dir; file.empty(); at = folder_of(at)) {
             const auto there = names_in(at);
             for (const char* name : {"rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"})
                 if (file.empty() && there.count(name) && is_file(at / name)) file = at / name, dir = at;
-            if (at == at.parent_path()) break;
+            if (at == folder_of(at)) break;
         }
         if (file.empty()) return;
         file = dir / file;
@@ -5146,7 +5147,7 @@ private:
                     for (size_t at; (at = word.find("\\n")) != std::string::npos;) word.replace(at, 2, " ");
                     if (word[0] != '-') out += " " + escaped(word);
                 }
-            } else if (tool == "pwd") out += " " + (at.filename().empty() ? at.parent_path() : at).string();
+            } else if (tool == "pwd") out += " " + (at.filename().empty() ? folder_of(at) : at).string();
             else if ((tool == "which" || (tool == "command" && words.size() > 2 && words[1] == "-v")) && known(words.back())) out += installed(words.back()) ? " " + words.back() : "";
             else if ((tool == "dirname" || tool == "basename") && words.size() == 2 && known(words[1])) {
                 const size_t slash = words[1].find_last_of('/');
@@ -5158,12 +5159,12 @@ private:
             } else if (tool == "go" && words.size() == 3 && words[1] == "env" && (words[2] == "GOBIN" || !go_env(words[2]).empty())) out += " " + go_env(words[2]);
             else if (joined(words) == "git rev-parse --show-toplevel") {
                 std::error_code ec;
-                for (fs::path top = at; !top.empty(); top = top.parent_path()) {
+                for (fs::path top = at; !top.empty(); top = folder_of(top)) {
                     if (fs::exists(top / ".git", ec)) {
                         out += " " + top.string();
                         break;
                     }
-                    if (top == top.parent_path()) break;
+                    if (top == folder_of(top)) break;
                 }
             }
             else if (tool == "printenv" && words.size() == 2) {
@@ -5519,8 +5520,8 @@ private:
 
     static fs::path tox_folder(std::string text, const fs::path& file) {
         for (const std::string own : {"{toxinidir}", "{tox_root}"})
-            for (size_t at; (at = text.find(own)) != std::string::npos;) text.replace(at, own.size(), file.parent_path().string());
-        return text.find('{') == std::string::npos ? (file.parent_path() / text).lexically_normal() : file.parent_path();
+            for (size_t at; (at = text.find(own)) != std::string::npos;) text.replace(at, own.size(), folder_of(file).string());
+        return text.find('{') == std::string::npos ? (folder_of(file) / text).lexically_normal() : folder_of(file);
     }
 
     // One line of set_env: "TZ=UTC" or "file|x.env"
