@@ -2305,27 +2305,30 @@ static void options_behind_python_tools() {
 }
 
 // Tasks of pdm, poetry, poe, pixi and just. Compared with the real tools before 2.5.13. s/Makefile sets TZ, r/Makefile does not.
+// What the reader finds behind a command, once with "s" where @ stands and once with "r". Only s/Makefile sets TZ.
+static std::string both(const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) {
+    std::string found;
+    for (const std::string dir : {"s", "r"}) {
+        const TempDir tmp;
+        auto put = [&](const std::string& name, std::string t) {
+            for (size_t i = 0; (i = t.find('@', i)) != std::string::npos;)
+                if (t.compare(i, 5, "@nox.") == 0) ++i;
+                else t.replace(i, 1, dir);
+            std::filesystem::create_directories((tmp.path() / name).parent_path());
+            std::ofstream(tmp.path() / name) << t;
+        };
+        put("s/Makefile", "all:\n\tTZ=UTC pytest\n"), put("r/Makefile", "all:\n\tpytest\n"), put("x/Makefile", "all:\n\tpytest\n"), put(file, text);
+        for (const auto& [name, t] : more) put(name, t);
+        std::string now = command;
+        for (size_t i = 0; (i = now.find('@', i)) != std::string::npos;) now.replace(i, 1, dir);
+        if (file.rfind("mise-tasks", 0) == 0) std::filesystem::permissions(tmp.path() / file, std::filesystem::perms::owner_all);
+        found += dir + "=" + pinned_by_files({"sh", "-c", now}, tmp.path()).zone + " ";
+    }
+    return found;
+}
+
 static void tasks_of_tools() {
-    TempDir tmp;
-    int at = 0;
-    // Each of them once with "s" where @ stands and once with "r"
-    auto is = [&](const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) {
-        std::string found;
-        for (const std::string dir : {"s", "r"}) {
-            const auto root = tmp.path() / ("t" + std::to_string(++at));
-            auto put = [&](const std::string& name, std::string t) {
-                for (size_t i = 0; (i = t.find('@', i)) != std::string::npos;) t.replace(i, 1, dir);
-                std::filesystem::create_directories((root / name).parent_path());
-                std::ofstream(root / name) << t;
-            };
-            put("s/Makefile", "all:\n\tTZ=UTC pytest\n"), put("r/Makefile", "all:\n\tpytest\n"), put("x/Makefile", "all:\n\tpytest\n"), put(file, text);
-            for (const auto& [name, t] : more) put(name, t);
-            std::string now = command;
-            for (size_t i = 0; (i = now.find('@', i)) != std::string::npos;) now.replace(i, 1, dir);
-            found += dir + "=" + pinned_by_files({"sh", "-c", now}, root).zone + " ";
-        }
-        return found;
-    };
+    const auto is = [](const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) { return both(file, command, text, more); };
     const std::string right = "s=s/Makefile r= ";
     const std::string file = "pyproject.toml", scripts = "[tool.pdm.scripts]\n", poe = "[tool.poe.tasks]\n", pixi = "pixi.toml", tasks = "[tasks]\n";
 
@@ -2358,6 +2361,65 @@ static void tasks_of_tools() {
     CHECK(is(j, "just t @", "set positional-arguments\nt d:\n  make -C $1\n") == right && is(j, "just t @", "t $D:\n  #!/bin/sh\n  make -C $D\n") == right && is(j, "just", "[working-directory: \"@\"]\nt:\n  make\n") == right && is(j, "cd @ && just", "[no-cd]\nt:\n  make\n") == right);
     CHECK(is(j, "just t --dir @", "[arg(\"d\", long=\"dir\")]\nt d:\n  make -C {{d}}\n") == right && is(j, "just", "[windows]\nt:\n  make -C s\n[unix]\nt:\n  make -C @\n") == right && is(j, "just m::t @", "mod m\n", {{"m.just", "t d:\n  make -C {{d}}\n"}}) == right);
     CHECK(is(j, "just", "t:\n  cd s\n  make -C @\n") == right && is(j, "just", "f(a) := \"./\" + a\nt:\n  make -C {{ f(\"@\") }}\n") == right && is(j, "just --no-deps t", "t: u\n  make -C @\nu:\n  make -C s\n") == right && is(j, "just -n t", "t:\n  make -C s\n") == "s= r= ");
+}
+
+static void tasks_of_task_and_mise() {
+    const std::string right = "s=s/Makefile r= ", f = "Taskfile.yml", v = "version: '3'\n", t = v + "tasks:\n  t:\n    cmds:\n      ";
+    const auto is = [&](const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) { return both(file, command, text, more) == right; };
+    CHECK(is(f, "task t", t + "- make -C @\n") && is(f, "task", v + "tasks:\n  default: make -C @\n") && is(f, "task -d . t", v + "tasks:\n  t: [make -C x, make -C @]\n") && is(f, "cd x && task t", t + "- make -C @\n"));
+    CHECK(is(f, "task t -- @", t + "- make -C {{.CLI_ARGS}}\n") && is(f, "task t D=@", t + "- make -C {{.D}}\n") && is(f, "D=@ task t", t + "- make -C {{.D | default \"x\"}}\n") && is(f, "task t", v + "vars: {D: '@'}\ntasks:\n  t:\n    dir: '{{.D}}'\n    cmds:\n      - make\n"));
+    CHECK(is(f, "task t", v + "tasks:\n  t:\n    deps: [{task: u, vars: {D: '@'}}]\n  u:\n    requires: {vars: [D]}\n    cmds:\n      - cmd: make -C {{.D}}\n        silent: true\n") && is(f, "task t", t + "- defer: make -C @\n      - make -C x\n"));
+    CHECK(is(f, "task t", t + "- for: [x, '@']\n        cmd: make -C {{.ITEM}}\n") && is(f, "task t", v + "tasks:\n  t:\n    vars: {L: 'x,@'}\n    cmds:\n      - for: {var: L, split: ','}\n        cmd: make -C {{.ITEM}}\n") && is(f, "task t", t + "- '{{range $i, $d := list \"x\" \"@\"}}make -C {{$d}};{{end}}'\n"));
+    CHECK(is(f, "task t:@", v + "tasks:\n  t:*:\n    vars: {D: '{{index .MATCH 0}}'}\n    cmds: ['make -C {{.D}}']\n") && is(f, "task short", v + "tasks:\n  t:\n    aliases: [short]\n    cmds: [make -C @]\n") && is(f, "task t", v + "tasks:\n  t:\n    vars:\n      D:\n        sh: echo @\n    cmds: ['make -C {{.D}}']\n"));
+    CHECK(is(f, "task m:t", v + "includes:\n  m:\n    taskfile: ./m\n    vars: {D: '@'}\n", {{"m/Taskfile.yml", v + "tasks:\n  t:\n    cmds: ['make -C {{.D}}']\n"}}) && is(f, "task t", v + "includes:\n  m: {taskfile: ./m.yml, flatten: true}\n", {{"m.yml", v + "tasks:\n  t: make -C @\n"}}));
+    CHECK(is(f, "task t", t + "- cmd: make -C s\n        platforms: [windows]\n      - make -C @\n") && is(f, "task t", t + "- |\n        cd x\n        make -C ../@\n") && is(f, "task t", t + "- '{{if eq OS \"windows\"}}make -C s{{else}}make -C @{{end}}'\n"));
+    // Task keeps a TZ that is there already, and a command can set one of its own.
+    CHECK(is(f, "task t", v + "env: {TZ: UTC}\ntasks:\n  t: make -C @\n") && both(f, "task t", t + "- TZ=UTC make -C r\n") == "s=Taskfile.yml r=Taskfile.yml ");
+    CHECK(both(f, "TASK_X_ENV_PRECEDENCE=1 task t", v + "env: {TZ: UTC}\ntasks:\n  t: make -C r\n") == "s=Taskfile.yml r=Taskfile.yml ");
+
+    const std::string m = "mise.toml", w = "[tasks]\n";
+    CHECK(is(m, "mise run t", w + "t = \"make -C @\"\n") && is(m, "mise check", w + "check = [\"make -C x\", \"make -C @\"]\n") && is(m, "mise r t @", w + "t = \"make -C\"\n") && is(m, "mise run t ::: u", w + "t = \"make -C x\"\nu = \"make -C @\"\n"));
+    CHECK(is(m, "mise run t", "[tasks.t]\nrun = \"make\"\ndir = \"@\"\n") && is(m, "mise run t", "[tasks.t]\ndepends = [\"u @\"]\n[tasks.u]\nrun = \"make -C\"\n") && is(m, "mise run t", "[tasks.t]\nrun = [{task = \"u\"}]\n[tasks.u]\nrun = \"make -C @\"\n"));
+    CHECK(is(m, "mise run t", "[env]\nD = \"@\"\n" + w + "t = \"make -C $D\"\n") && is(m, "mise run t @", w + "t = \"make -C {{arg(name='d')}}\"\n") && is(m, "mise run t --dir @", "[tasks.t]\nusage = 'flag \"--dir <dir>\"'\nrun = \"make -C $usage_dir\"\n"));
+    CHECK(is("mise-tasks/t", "mise run t", "#!/bin/sh\n#MISE description=\"a\"\nmake -C @\n") && is(".config/mise.toml", "mise run t", w + "t = \"make -C @\"\n") && is(m, "mise x -- make -C @", "") && is(m, "mise exec node@22 -c 'make -C @'", ""));
+    CHECK(both(m, "mise run t", "[env]\nTZ = \"UTC\"\n" + w + "t = \"make -C r\"\n") == "s=mise.toml r=mise.toml " && both(m, "mise run t", "[tasks.t]\nenv = {TZ = \"UTC\"}\nrun = \"make -C r\"\n") == "s=mise.toml r=mise.toml ");
+}
+
+static void commands_of_python() {
+    const std::string right = "s=s/Makefile r= ", f = "run.py", go = "python3 run.py", os = "import os, sys, subprocess\n", make = "subprocess.run(['make', '-C', '@'])\n";
+    const auto is = [&](const std::string& text, const std::string& command = "python3 run.py", const std::map<std::string, std::string>& more = {}) { return both(f, command, text, more) == right; };
+    CHECK(is(os + make) && is("import os\nos.system('make -C @')\n") && is("from subprocess import check_call as c\nc('make -C @', shell=True)\n") && is("import subprocess as sp\nsp.Popen(['make'], cwd='@').wait()\n") && is("import os\nos.execlp('make', 'make', '-C', '@')\n"));
+    CHECK(is("print('make -C s')\n# subprocess.run(['make', '-C', 's'])\n" + os + "def never():\n    subprocess.run(['make', '-C', 's'])\n" + make) && is(os + make + "sys.exit(0)\nsubprocess.run(['make', '-C', 's'])\n"));
+    CHECK(is(os + "def run(cmd, **kw):\n    print('+', *cmd)\n    subprocess.run(cmd, check=True, **kw)\ndef main():\n    for d in ('x', '@'):\n        run(['make'], cwd=d)\nif __name__ == '__main__':\n    main()\n"));
+    CHECK(is(os + "class A:\n    def __init__(self, d):\n        self.d = d\n    def run(self):\n        subprocess.run(['make', '-C', self.d])\nA('@').run()\n") && is(os + "cmd = ['make']\ncmd += ['-C', f'./{sys.argv[1]}']\nsubprocess.run(cmd)\n", go + " @"));
+    CHECK(is(os + "import argparse\np = argparse.ArgumentParser()\np.add_argument('--dir', default='x')\np.add_argument('--all', action='store_true')\na = p.parse_args()\nif a.all:\n    subprocess.run(['make', '-C', 's'])\nsubprocess.run('make -C %s' % a.dir, shell=True)\n", go + " --dir=@"));
+    CHECK(is(os + "T = {'t': lambda: subprocess.run(['make', '-C', '@']), 'u': lambda: subprocess.run(['make', '-C', 's'])}\nT[sys.argv[1]]()\n", go + " t") && is(os + "if sys.platform == 'win32':\n    subprocess.run(['make', '-C', 's'])\nelse:\n    " + make));
+    CHECK(is(os + "from pathlib import Path\nROOT = Path(__file__).resolve().parent\nos.chdir(ROOT / 'x')\nsubprocess.run(['make', '-C', '../@'])\n") && is(os + "with open('cmds') as c:\n    for line in c:\n        os.system(line)\n", go, {{"cmds", "make -C x\nmake -C @\n"}}));
+    // The environment that the command gets
+    const auto env = [&](std::string text) {
+        for (size_t i; (i = text.find("%")) != std::string::npos;) text.replace(i, 1, "T@Z");
+        std::string found;
+        for (const std::string name : {"TZ", "TY"}) {
+            std::string now = text;
+            for (size_t i; (i = now.find("T@Z")) != std::string::npos;) now.replace(i, 3, name);
+            found += both(f, go, os + now);
+        }
+        return found == "s=run.py r=run.py s= r= ";
+    };
+    CHECK(env("subprocess.run(['make', '-C', 'r'], env={**os.environ, '%': 'UTC'})\n") && env("os.environ['%'] = 'UTC'\nsubprocess.run(['make', '-C', 'r'])\n") && env("e = os.environ.copy()\ne.update(%='UTC')\nsubprocess.run(['make', '-C', 'r'], env=e)\n"));
+    CHECK(env("subprocess.run(['make', '-C', 'r'], env={k: v for k, v in os.environ.items() if k != '%'})\n") && both(f, go, os + "subprocess.run(['make', '-C', 'r'], env={'PATH': os.environ['PATH']})\n") == "s=run.py r=run.py ");
+    CHECK(is(os + "os.environ.setdefault('TZ', 'UTC')\n" + make) && is(os + "subprocess.run(['git', 'log'], env={**os.environ, 'TZ': 'UTC'})\n" + make) && is(os + "e = dict(os.environ, TZ='UTC')\n" + make) && is(os + "old = os.environ['TZ']\nos.environ['TZ'] = 'UTC'\nos.environ['TZ'] = old\n" + make));
+    CHECK(env("import time, unittest\nos.environ['%'] = 'UTC'\ntime.tzset()\nunittest.main()\n"));
+    // Other ways to start it
+    CHECK(is(os + make, "python -m run") && is(os + make, "chmod +x run.py; ./run.py") && is(os + make, "coverage run run.py") && is("import two\ntwo.go('@')\n", go, {{"two.py", "import subprocess\ndef go(d):\n    subprocess.run(['make', '-C', d])\n"}}) && is(os + "subprocess.run([sys.executable, 'two.py'])\n", go, {{"two.py", os + make}}));
+    CHECK(is("", "python3 -c 'import os; os.system(\"make -C @\")'") && is("", "python3 - <<'END'\n" + os + make + "END\n") && is(os + make, "sh go.sh", {{"go.sh", "set -e\ncd x\npython3 ../run.py\n"}}) == false);
+    CHECK(both("pyproject.toml", "pdm run t", "[tool.pdm.scripts]\nt = {call = \"two:go('@')\"}\n", {{"two.py", "import subprocess\ndef go(d):\n    subprocess.run(['make', '-C', d])\n"}}) == right && both("pyproject.toml", "poe t", "[tool.poe.tasks]\nt = {script = \"two:go\"}\n", {{"two.py", os + "def go():\n    " + make}}) == right);
+    CHECK(both("x/go.sh", "sh x/go.sh", "cd .\npython3 -c \"import subprocess\nsubprocess.run(['make', '-C', '@'])\"\n") == right);
+    CHECK(both("noxfile.py", "nox", "import nox, subprocess\n@nox.session\ndef t(session):\n    " + make) == right);
+    CHECK(both("justfile", "just t", "t:\n  #!/usr/bin/env python3\n  import subprocess\n  " + make) == right);
+    // Nonsense and programs without an end
+    const std::string deep(5000, '('), many(5000, '[');
+    for (const std::string& text : {deep, many, std::string("def a():\n    a()\na()\n"), std::string("while True:\n    pass\n"), std::string("import subprocess, sys\nfor a in 'abcdef':\n    subprocess.run([sys.executable, *sys.argv, a])\n"), std::string("a = []\na.append(a)\nprint(a)\nimport run\n"), std::string("class A:\n    def __init__(s):\n        s.a = A()\nA()\n"), "f'" + std::string(3000, '{') + "'\n", std::string("if x\n  y = \n\t)\nelse:\n ") + std::string(3, '\'')}) both(f, go, text + "\n");
 }
 
 int main() {
@@ -2407,6 +2469,8 @@ int main() {
     zone_in_maps();
     options_behind_python_tools();
     tasks_of_tools();
+    tasks_of_task_and_mise();
+    commands_of_python();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

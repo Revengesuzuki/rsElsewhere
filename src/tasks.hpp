@@ -12,7 +12,7 @@
 
 namespace rse {
 
-// What pdm, poetry, poe, pixi and just start. A part that only running it could tell is the character '\1'.
+// What pdm, poetry, poe, pixi, just, Task and mise start. A part that only running it could tell is the character '\1'.
 struct Task {
     std::string text;                              // for a shell
     std::string folder;                            // where it starts
@@ -22,6 +22,7 @@ struct Task {
     std::set<std::string> without;                 // variables that it does not get
     std::string file;                              // where it is written
     std::string python;                            // a file with a function that it calls, instead of a text
+    std::string call, modules;                     // "function" or "function(1)" of that file, and where its modules are
 };
 
 struct Outside {
@@ -35,6 +36,8 @@ Tasks pdm_tasks(const std::vector<std::string>& words, const std::string& folder
 Tasks poetry_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 Tasks poe_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 Tasks pixi_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks taskfile_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks mise_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 Tasks just_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 
 // For the files above
