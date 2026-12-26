@@ -22,6 +22,7 @@
 #include "find_command.hpp"
 #include "js_zone.hpp"
 #include "json.hpp"
+#include "nox_sessions.hpp"
 #include "paths.hpp"
 #include "settings.hpp"
 
@@ -340,12 +341,28 @@ private:
 
     enum class Answer { no, yes, perhaps };
 
+    // How things stand at one place of a script
+    struct ShellState {
+        fs::path dir;
+        std::map<std::string, std::string> own, exported;
+        std::optional<Words> arguments;
+        fs::path before;               // cd -
+        std::vector<fs::path> pushed;  // pushd
+        Answer worked = Answer::perhaps;  // the last command, for && and ||
+        bool operator==(const ShellState& o) const { return dir == o.dir && worked == o.worked && arguments == o.arguments && own == o.own && exported == o.exported; }
+    };
+    using States = std::vector<ShellState>;
     struct Shell {
-        std::map<std::string, std::string> exported, own;  // variables
+        std::map<std::string, std::string> exported, own;  // variables. A list is "a b", and one with names has "list[name]" too.
         std::optional<Words> arguments;                    // $1 and so on, if they can be told
-        size_t steps = 0, depth = 0, ways = 0;
+        fs::path before;
+        std::vector<fs::path> pushed;
+        Answer worked = Answer::perhaps;
+        size_t steps = 0, depth = 0, ways = 0, parts = 0;
         std::set<std::string> inside;  // the functions that run right now
-        std::set<size_t> seen;  // how things stood behind each "if"
+        std::set<size_t> seen;         // how things stood behind each "if"
+        States *ends = nullptr, *breaks = nullptr, *returns = nullptr;  // where the part that runs now, its loop and its function put how they end
+        std::vector<std::map<std::string, std::map<std::string, std::string>>> locals;  // what the variables of each function hide
     };
     struct ShellFunction {
         std::vector<Words> body;
@@ -355,6 +372,10 @@ private:
     static constexpr char print_ = '\5';  // stands around the number of a command in $( )
 
     static constexpr const char* pattern_ = "case)";
+    static constexpr char space_ = '\6';  // in quotes in a list: A=("b c" d)
+    static constexpr char list_ = '\7';   // starts the text of a list
+    static constexpr char refers_ = '\x0e';  // starts the value of "local -n a=b"
+    static constexpr char jump_ = '\x0f';    // stands in front of exit, return, break and continue
 
     // Writes a few things in a way that needs no quotes: A=(b c) as A="b c", and "sh -c 'cd $1' _ a" as "( set -- a; cd $1 )".
     static std::string plainer(std::string text) {
@@ -368,12 +389,34 @@ private:
             for (int depth = 0; close < text.size(); ++close)
                 if (depth += text[close] == '(' ? 1 : text[close] == ')' ? -1 : 0; depth == 0) break;
             if (name == end_of_name || close >= text.size()) continue;
-            std::string inside = text.substr(at + 2, close - at - 2);
-            inside.erase(std::remove_if(inside.begin(), inside.end(), [](char c) { return c == '"' || c == '\''; }), inside.end());
-            std::replace(inside.begin(), inside.end(), '\n', ' ');
-            const std::string own = text.substr(name, end_of_name - name), now = own + "=\"" + (more ? "${" + own + "} " : "") + inside + "\"";
+            std::string inside;
+            char quote = 0;
+            int depth = 0;
+            for (size_t i = at + 2; i < close; ++i) {
+                const char c = text[i];
+                depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+                if (quote ? c == quote : c == '"' || c == '\'') quote = quote ? 0 : c;
+                else inside += c == '"' || c == '\'' ? std::string() : std::string(1, c == '\n' ? ' ' : quote && depth == 0 && (c == ' ' || c == '\t') ? space_ : c);
+            }
+            const std::string own = text.substr(name, end_of_name - name), now = own + (more ? "+=\"" : "=\"") + list_ + inside + "\"";
             text.replace(name, close + 1 - name, now);
             at = name + own.size();
+        }
+        // ?(a|b) in a pattern
+        static const std::regex group(R"re([?*+@]\([^()\s]{0,200}\))re");
+        if (text.find("esac") != std::string::npos) text = std::regex_replace(text, group, std::string(1, unknown_));
+        // M["a b"]
+        static const std::regex named(R"re((\w\[)(?:"([^"'\]\n]{0,200})"|'([^"'\]\n]{0,200})')\])re");
+        if (text.find("[\"") != std::string::npos || text.find("['") != std::string::npos) {
+            std::string out;
+            size_t from = 0;
+            for (std::sregex_iterator it(text.begin(), text.end(), named), end; it != end; ++it) {
+                std::string key = (*it)[2].str() + (*it)[3].str();
+                std::replace(key.begin(), key.end(), ' ', space_);
+                out += text.substr(from, static_cast<size_t>(it->position()) - from) + (*it)[1].str() + key + "]";
+                from = static_cast<size_t>(it->position() + it->length());
+            }
+            text = out + text.substr(from);
         }
         for (const std::string last : {"${@: -1}", "${!#}"})
             for (size_t at; (at = text.find(last)) != std::string::npos;) text.replace(at, last.size(), "${@:last}");
@@ -399,10 +442,20 @@ private:
         return out + text.substr(from);
     }
 
-    // Like commands_in(), but ( and ) are commands too, and $( ) and ` ` are part of a word.
+    // Like commands_in(), but ( ) && || and | are commands too, and $( ) and ` ` are part of a word.
     static std::vector<Words> shell_commands(const std::string& raw, Words& printed) {
         const std::string text = plainer(raw);
+        const size_t before = printed.size();
+        bool closed = true;
+        auto out = shell_commands(text, printed, true, closed);
+        if (closed) return out;
+        printed.resize(before);  // Nobody knows what stands in quotes, so all counts.
+        return shell_commands(text, printed, false, closed);
+    }
+
+    static std::vector<Words> shell_commands(const std::string& text, Words& printed, bool signs, bool& closed) {
         std::vector<Words> out;
+        char quote = 0;
         std::string plain;
         auto flush = [&] {
             for (auto& words : commands_in(plain))
@@ -412,6 +465,14 @@ private:
         size_t open = 0;
         for (size_t i = 0; i < text.size(); ++i) {
             const bool tick = text[i] == '`';
+            if (signs && text[i] == '\\' && quote != '\'' && i + 1 < text.size() && text[i + 1] != '\n') {
+                plain += text[i++];
+                if (text[i] != '(' && text[i] != ')' && text[i] != '$' && text[i] != '`') {
+                    plain += text[i];
+                    continue;
+                }
+            }
+            if (signs && (quote ? text[i] == quote : text[i] == '"' || text[i] == '\'')) quote = quote ? 0 : text[i];
             if (tick || (text[i] == '$' && i + 1 < text.size() && text[i + 1] == '(')) {
                 size_t end = i + (tick ? 1 : 2);
                 for (int depth = 1; end < text.size(); ++end) {
@@ -439,16 +500,180 @@ private:
                 ++i;
                 continue;
             }
+            if (signs && !quote && (text[i] == '|' || text.compare(i, 2, "&&") == 0) && !(i > 0 && text[i - 1] == '>')) {
+                flush();
+                const bool two = i + 1 < text.size() && text[i + 1] == text[i];
+                out.push_back({text.substr(i, two ? 2 : 1)});
+                i += two || (i + 1 < text.size() && text[i + 1] == '&');  // |&
+                continue;
+            }
+            if (signs && !quote && std::isalpha(static_cast<unsigned char>(text[i])) && (i == 0 || std::isspace(static_cast<unsigned char>(text[i - 1])) || text[i - 1] == ';'))
+                for (const std::string word : {"exit", "return", "break", "continue"}) {
+                    if (text.compare(i, word.size(), word) != 0 || (i + word.size() < text.size() && (std::isalnum(static_cast<unsigned char>(text[i + word.size()])) || text[i + word.size()] == '_' || text[i + word.size()] == '='))) continue;
+                    const size_t last = plain.find_last_not_of(" \t");
+                    const size_t start = last == std::string::npos ? 0 : plain.find_last_of(" \t\n;&", last) + 1;
+                    if (last == std::string::npos || std::string("\n;&").find(plain[last]) != std::string::npos || one_of_these(plain.substr(start, last + 1 - start), {"then", "else", "do", "{"})) plain += jump_;
+                }
             plain += text[i];
         }
         flush();
+        closed = !quote;
         return out;
+    }
+
+    // ---- the variables of the shell
+
+    // The name behind "local -n"
+    static std::string meant(const Shell& shell, std::string name) {
+        for (int i = 0; i < 10; ++i) {
+            const size_t open = name.find('[');
+            const auto is = shell.own.find(name.substr(0, open));
+            if (is == shell.own.end() || is->second.size() < 2 || is->second[0] != refers_) break;
+            name = is->second.substr(1) + (open == std::string::npos ? "" : name.substr(open));
+        }
+        return name;
+    }
+
+    static auto elements(std::map<std::string, std::string>& own, const std::string& list) { return std::pair(own.lower_bound(list + "["), own.lower_bound(list + "\\")); }
+
+    // Writes a list anew after one of its elements changed.
+    static void gather(std::map<std::string, std::string>& own, const std::string& list) {
+        std::string all;
+        const auto [from, to] = elements(own, list);
+        for (auto it = from; it != to && all.size() < 5000; ++it) {
+            std::string value = it->second;
+            std::replace(value.begin(), value.end(), ' ', space_);
+            all += (all.empty() ? "" : " ") + value;
+        }
+        own[list] = list_ + all;
+    }
+
+    // Whether the value of a variable is a list, and what it is without the sign for that
+    static bool is_list(const std::string& value) { return !value.empty() && value[0] == list_; }
+    static std::string bare(const std::string& value) { return is_list(value) ? value.substr(1) : value; }
+
+    // Gives each element of a list its number.
+    static void spread(std::map<std::string, std::string>& own, const std::string& list) {
+        const auto [from, to] = elements(own, list);
+        if (from != to || !own.count(list)) return;
+        const Words all = is_list(own[list]) ? split(own[list].substr(1), " \t\r\n") : own[list].empty() ? Words() : Words{own[list]};
+        for (size_t i = 0; i < all.size() && i < 500; ++i) own[list + "[" + std::to_string(i) + "]"] = spaced(all[i]);
+    }
+
+    static std::string spaced(std::string text) {
+        std::replace(text.begin(), text.end(), space_, ' ');
+        return text;
+    }
+
+    static void forget(std::map<std::string, std::string>& own, const std::string& name) {
+        if (const size_t open = name.find('['); open != std::string::npos) {
+            spread(own, name.substr(0, open));
+            own.erase(name);
+            return gather(own, name.substr(0, open));
+        }
+        const auto [from, to] = elements(own, name);
+        own.erase(from, to);
+        own.erase(name);
+    }
+
+    static void set(Shell& shell, std::string name, std::string value) {
+        const bool more = !name.empty() && name.back() == '+';
+        if (more) name.pop_back();
+        if (const auto is = shell.own.find(name); is != shell.own.end() && is->second == std::string(1, refers_)) return void(is->second += value);  // local -n a; a=b
+        name = meant(shell, name);
+        std::replace(name.begin(), name.end(), ' ', space_);
+        auto& own = shell.own;
+        if (const size_t open = name.find('['); open != std::string::npos) {
+            const std::string list = name.substr(0, open);
+            spread(own, list);
+            if (const auto [from, to] = elements(own, list); std::distance(from, to) > 500) return;
+            own[name] = (more ? own[name] : "") + spaced(value);
+            return gather(own, list);
+        }
+        const bool list = is_list(value);
+        if (list) value.erase(0, 1);
+        else value = spaced(value);
+        static const std::regex named(R"re(^(\[[^\]]*\])=)re");
+        const Words parts = list ? split(value, " \t\r\n") : Words();
+        const bool names = std::any_of(parts.begin(), parts.end(), [](const std::string& p) { return p[0] == '[' && std::regex_search(p.substr(0, 300), named); });
+        if (list && more && !names) {
+            if (const auto [from, to] = elements(own, name); from != to) {
+                size_t next = static_cast<size_t>(std::distance(from, to));
+                for (const auto& p : parts) own[name + "[" + std::to_string(next++) + "]"] = spaced(p);
+                return gather(own, name);
+            }
+        }
+        if (names) {
+            if (!more) forget(own, name);
+            else spread(own, name);
+            size_t next = 0;
+            for (const auto& p : parts) {
+                std::smatch m;
+                const std::string front = p.substr(0, 300);
+                if (next > 500) break;
+                if (std::regex_search(front, m, named)) own[name + m[1].str()] = spaced(p.substr(static_cast<size_t>(m.length())));
+                else own[name + "[" + std::to_string(next) + "]"] = spaced(p);
+                ++next;
+            }
+            return gather(own, name);
+        }
+        const std::string old = more && own.count(name) ? own[name] : "";
+        if (more && !list && is_list(old)) return set(shell, name + "[0]+", value);
+        forget(own, name);
+        value = bare(old) + (list && !old.empty() ? " " : "") + value;
+        if (value.size() >= 500) value = joined(different(split(value, " \t\r\n")));  // a list that a loop adds to
+        if (const auto is = shell.exported.find(name); is != shell.exported.end()) is->second = spaced(value);
+        own[name] = (list ? std::string(1, list_) : "") + value;
+    }
+
+    // ${list[key]}, or nothing if there is no such element
+    static std::optional<std::string> element(const Shell& shell, const std::string& list, std::string key, const std::string& all) {
+        std::replace(key.begin(), key.end(), ' ', space_);
+        const auto from = shell.own.lower_bound(list + "["), to = shell.own.lower_bound(list + "\\");
+        if (const auto is = shell.own.find(list + "[" + key + "]"); is != shell.own.end()) return is->second;
+        if (has_unknown(key) || key.find('$') != std::string::npos || std::any_of(from, to, [](const auto& e) { return has_unknown(e.first); })) return std::string(1, unknown_);
+        // A number, "n", "n + 1" or "-1"
+        static const std::regex sum(R"re(^(-?\w+)(?:([+-])(\d{1,6}))?$)re");
+        std::smatch m;
+        key.erase(std::remove(key.begin(), key.end(), space_), key.end());
+        if (key.size() > 100 || !std::regex_match(key, m, sum)) return from == to ? std::optional<std::string>(std::string(1, unknown_)) : std::nullopt;
+        std::string first = m[1].str();
+        if (first[0] != '-' && !std::isdigit(static_cast<unsigned char>(first[0]))) {
+            const auto is = shell.own.find(first);
+            if (is != shell.own.end() && !is->second.empty() && is->second.find_first_not_of("0123456789") == std::string::npos) first = is->second;
+            else return from == to ? std::optional<std::string>(std::string(1, unknown_)) : std::nullopt;
+        }
+        const Words parts = is_list(all) ? split(all.substr(1), " \t\r\n") : all.empty() ? Words() : Words{all};
+        long number = std::atol(first.c_str()) + (m[2].matched ? (m[2] == "-" ? -1 : 1) * std::atol(m[3].str().c_str()) : 0);
+        if (from != to)
+            if (const auto is = shell.own.find(list + "[" + std::to_string(number) + "]"); is != shell.own.end()) return is->second;
+        if (number < 0) number += static_cast<long>(parts.size());
+        if (has_unknown(all)) return std::string(1, unknown_);
+        if (number < 0 || number >= static_cast<long>(parts.size()) || (from != to && first[0] != '-')) return std::nullopt;
+        return spaced(parts[static_cast<size_t>(number)]);
+    }
+
+    // Where the bracket that opens at `open` closes
+    static size_t end_of_bracket(const std::string& w, size_t open) {
+        int depth = 0;
+        for (size_t i = open; i < w.size(); ++i)
+            if (depth += w[i] == w[open] ? 1 : w[i] == (w[open] == '{' ? '}' : ']') ? -1 : 0; depth == 0) return i;
+        return w.find(w[open] == '{' ? '}' : ']', open);
     }
 
     // Puts in what $NAME and $(command) stand for. A part that only running it could tell becomes unknown_.
     Words filled_in(const Words& words, const fs::path& dir, Shell& shell) {
         Words out;
-        for (const auto& w : words) {
+        for (std::string w : words) {
+            // ~+/a and ~-/a, also in D=~+/a
+            for (const size_t at : {size_t{0}, w.find("=~") == std::string::npos ? size_t{0} : w.find("=~") + 1})
+                if (w.size() > at + 1 && w[at] == '~' && (w.size() == at + 2 || w[at + 2] == '/')) {
+                    const char which = w[at + 1];
+                    const auto number = static_cast<size_t>(which - '0');
+                    if (which == '+' || which == '0') w.replace(at, 2, dir.string());
+                    else if (which == '-' && !shell.before.empty()) w.replace(at, 2, shell.before.string());
+                    else if (which > '0' && which <= '9' && number <= shell.pushed.size()) w.replace(at, 2, shell.pushed[shell.pushed.size() - number].string());
+                }
             if (w.find_first_of(std::string("$") + print_) == std::string::npos) {
                 if (w.size() > 3 && w[0] != '-' && w.find('=') == std::string::npos && w.find('{') < w.find(',') && w.find(',') < w.find('}') && w.find('}') != std::string::npos)
                     for (const auto& one : expand_braces(w)) out.push_back(one);  // {a,b}
@@ -473,7 +698,8 @@ private:
                         else if (text.empty() || text.back() != unknown_) text += unknown_;
                     several = true;
                     i = end;
-                } else if (w[i] == '$' && i + 1 < w.size()) {
+                } else if (w[i] == '\\' && i + 1 < w.size() && w[i + 1] == '$') continue;  // sh -c "make -C \$D"
+                else if (w[i] == '$' && i + 1 < w.size()) {
                     const bool braces = w[i + 1] == '{';
                     size_t end = i + 1 + braces;
                     if (shell.arguments && end < w.size() && (w[end] == '@' || w[end] == '*' || w[end] == '#') && (!braces || (end + 1 < w.size() && w[end + 1] == '}'))) {
@@ -496,81 +722,154 @@ private:
                         const auto number = static_cast<size_t>(std::atoi(name.c_str()));
                         shell.own[name] = number <= shell.arguments->size() ? (*shell.arguments)[number - 1] : "";
                     }
-                    const auto own = shell.own.find(name), given = variables_.find(name);
-                    const bool known = !name.empty() && name != "TZ" && name != "LC_ALL" && (own != shell.own.end() || given != variables_.end());
-                    // ${MAKE:-make}
-                    const size_t close = braces ? w.find('}', end) : std::string::npos;
-                    if (const size_t other = close == std::string::npos ? close : w.find_first_not_of(":", end); other != std::string::npos && other < close && (w[other] == '-' || w[other] == '=' || w[other] == '?') && !name.empty() && name != "TZ" && name != "LC_ALL") {
-                        text += own != shell.own.end() && !own->second.empty() ? own->second : given != variables_.end() && !given->second.empty() ? given->second : w[other] == '?' ? "" : joined(filled_in({w.substr(other + 1, close - other - 1)}, dir, shell));
+                    const size_t close = braces ? end_of_bracket(w, i + 1) : std::string::npos;
+                    auto put = [&](const std::string& what, size_t last) {
+                        text += what;
                         several = true;
-                        i = close;
-                        continue;
-                    }
-                    // ${list[@]} and ${list[0]}
-                    if (known && close != std::string::npos && w[end] == '[') {
-                        const Words list = split(own != shell.own.end() ? own->second : given->second, " \t\r\n");
-                        const char which = w[end + 1];
-                        const auto number = static_cast<size_t>(std::atoi(w.c_str() + end + 1));
-                        if (which == '@' || which == '*') text += joined(list);
-                        else if (!std::isdigit(static_cast<unsigned char>(which))) text += unknown_;
-                        else if (number < list.size()) text += list[number];
-                        several = true;
-                        i = close;
-                        continue;
-                    }
-                    // ${f/a/b}
-                    if (known && close != std::string::npos && w[end] == '/' && w.find_first_of("*?[$", end) > close) {
-                        std::string value = own != shell.own.end() ? own->second : given->second;
-                        const bool all = w[end + 1] == '/';
-                        const size_t middle = std::min(w.find('/', end + 1 + all), close);
-                        const std::string old = w.substr(end + 1 + all, middle - end - 1 - all), now = middle < close ? w.substr(middle + 1, close - middle - 1) : "";
-                        for (size_t at = 0; !old.empty() && (at = value.find(old, at)) != std::string::npos; at += now.size()) {
-                            value.replace(at, old.size(), now);
-                            if (!all) break;
+                        i = last;
+                    };
+                    // ${!name}, ${!list[@]}, ${!front@} and ${#list[@]}
+                    if (name.empty() && close != std::string::npos && (w[end] == '!' || w[end] == '#') && end + 1 < close) {
+                        size_t behind = end + 1;
+                        while (behind < close && (std::isalnum(static_cast<unsigned char>(w[behind])) || w[behind] == '_')) ++behind;
+                        const std::string of = w.substr(end + 1, behind - end - 1), rest = w.substr(behind, close - behind), list = meant(shell, of);
+                        const bool all = rest == "[@]" || rest == "[*]";
+                        const auto is = shell.own.find(all ? list : of);
+                        const auto [from, to] = elements(shell.own, list);
+                        const auto size = all && from != to ? static_cast<size_t>(std::distance(from, to)) : is == shell.own.end() ? 0 : split(bare(is->second), " \t\r\n").size();
+                        if (w[end] == '#') {
+                            if (!of.empty() && (rest.empty() || all) && is != shell.own.end() && !has_unknown(is->second)) put(std::to_string(all ? size : is->second.size()), close);
+                            else if (!of.empty() && all && is == shell.own.end()) put("0", close);
+                            else put(std::string(1, unknown_), close);
+                        } else if (all) {
+                            Words keys;
+                            if (from != to)
+                                for (auto it = from; it != to; ++it) keys.push_back(it->first.substr(list.size() + 1, it->first.size() - list.size() - 2));
+                            else
+                                for (size_t n = 0; n < size && n < 500; ++n) keys.push_back(std::to_string(n));
+                            put(joined(keys), close);
+                        } else if (rest == "@" || rest == "*") {
+                            std::set<std::string> names;
+                            for (const auto* known : {&shell.own, &variables_})
+                                for (auto it = known->lower_bound(of); it != known->end() && it->first.rfind(of, 0) == 0; ++it) names.insert(it->first.substr(0, it->first.find('[')));
+                            put(joined(Words(names.begin(), names.end())), close);
+                        } else if (is != shell.own.end() && is->second.size() > 1 && is->second[0] == refers_) put(is->second.substr(1), close);
+                        else {
+                            const std::string other = of.empty() ? "" : joined(filled_in({"${" + of + "}"}, dir, shell));
+                            if (other.empty() || has_unknown(other) || (!std::isalnum(static_cast<unsigned char>(other[0])) && other[0] != '_') || other.find_first_of("${} ") != std::string::npos) put(std::string(1, unknown_), close);
+                            else put(joined(filled_in({"${" + other + rest + "}"}, dir, shell)), close);
                         }
-                        text += value;
-                        several = true;
-                        i = close;
                         continue;
                     }
-                    // ${f%/*} and ${f##*/}
-                    if (known && close != std::string::npos && (w[end] == '%' || w[end] == '#')) {
-                        const std::string value = own != shell.own.end() ? own->second : given->second;
-                        const bool twice = w[end + 1] == w[end], front = w[end] == '#';
-                        const std::string cut = w.substr(end + 1 + twice, close - end - 1 - twice);
-                        size_t best = 0;  // how many characters go
-                        for (size_t n = 1; n <= value.size() && !(best && !twice); ++n)
-                            if (fits_glob(front ? value.substr(0, n) : value.substr(value.size() - n), cut)) best = n;
-                        text += front ? value.substr(best) : value.substr(0, value.size() - best);
-                        several = true;
-                        i = close;
+                    // What the variable is, or its element
+                    std::string value, real = meant(shell, name);
+                    bool known = false;
+                    if (!name.empty() && name != "TZ" && name != "LC_ALL") {
+                        std::string key;
+                        bool in_list = false;
+                        if (const size_t open = real.find('['); open != std::string::npos) key = real.substr(open + 1, real.size() - open - 2), real.erase(open), in_list = true;
+                        const auto own = shell.own.find(real), given = variables_.find(real);
+                        known = own != shell.own.end() || given != variables_.end();
+                        if (known) value = own != shell.own.end() ? own->second : given->second;
+                        else if (name == "PWD" || (name == "OLDPWD" && !shell.before.empty())) value = (name == "PWD" ? dir : shell.before).string(), known = true;
+                        if (known && !value.empty() && value[0] == refers_) value = std::string(1, unknown_);
+                        if (const size_t bracket = close != std::string::npos && end < w.size() && w[end] == '[' ? end_of_bracket(w, end) : std::string::npos; bracket < close) {
+                            key = w.substr(end + 1, bracket - end - 1);
+                            if (key.find_first_of(std::string("$") + print_) != std::string::npos) key = joined(filled_in({key}, dir, shell));
+                            in_list = true;
+                            end = bracket + 1;
+                        }
+                        if (in_list && (key == "@" || key == "*")) {
+                            static const std::regex part(R"re(^:\s*(\d{1,4})(?::(\d{1,4}))?$)re");
+                            const std::string cut = w.substr(end, close - end);
+                            if (std::smatch m; known && std::regex_match(cut, m, part)) {  // ${list[@]:1}
+                                Words all = split(bare(value), " \t\r\n");
+                                all.erase(all.begin(), all.begin() + static_cast<long>(std::min<size_t>(all.size(), static_cast<size_t>(std::atoi(m[1].str().c_str())))));
+                                if (m[2].matched && all.size() > static_cast<size_t>(std::atoi(m[2].str().c_str()))) all.resize(static_cast<size_t>(std::atoi(m[2].str().c_str())));
+                                put(joined(all), close);
+                                continue;
+                            }
+                            value = bare(value);
+                        } else if (in_list) {
+                            const auto one = element(shell, real, key, value);
+                            known = one && known;
+                            value = one.value_or("");
+                        } else if (is_list(value)) {
+                            const auto first = element(shell, real, "0", value);
+                            value = first.value_or("");
+                        }
+                        if (in_list && !known) {
+                            known = true;  // nothing
+                            if (w[end] == '}') {
+                                put("", close);
+                                continue;
+                            }
+                        }
+                    }
+                    if (name.empty() || name == "TZ" || name == "LC_ALL") {
+                        if (close != std::string::npos && name.empty() && w[end] == '!') put(std::string(1, unknown_), close);
+                        else text += w[i];
                         continue;
                     }
-                    if (!known && name == "PWD") {
-                        text += dir.string();
-                        i = braces ? end : end - 1;
+                    const std::string cut = close == std::string::npos ? "" : w.substr(end, close - end);  // what stands behind the name
+                    // ${MAKE:-make}, ${X+a}
+                    if (const size_t sign = cut.find_first_not_of(":"); sign < 2 && std::string("-=?+").find(cut[sign]) != std::string::npos) {
+                        const bool there = !value.empty();
+                        const std::string other = cut.substr(sign + 1);
+                        std::string now = value;
+                        if ((cut[sign] == '+') == there) now = other.empty() || cut[sign] == '?' ? "" : joined(filled_in({other}, dir, shell));
+                        else if (cut[sign] == '+') now.clear();
+                        if (cut[sign] == '=' && !there) set(shell, name, now);
+                        put(now, close);
                         continue;
                     }
-                    // ${f^^}, ${f:1} and ${!f}: something, but nobody knows what
-                    if (close != std::string::npos && w[end] != '}' && (known || (name.empty() && w[end] == '!'))) {
-                        text += unknown_;
-                        several = true;
-                        i = close;
-                        continue;
-                    }
-                    if (!known || (braces && (end >= w.size() || w[end] != '}'))) {
+                    if (!known) {
                         text += w[i];
                         continue;
                     }
-                    text += own != shell.own.end() ? own->second : given->second;
-                    several = true;
-                    i = braces ? end : end - 1;
+                    if (cut.empty()) {
+                        put(value, braces ? close == std::string::npos ? w.size() : close : end - 1);
+                        continue;
+                    }
+                    if (has_unknown(value)) {
+                        put(std::string(1, unknown_), close);
+                        continue;
+                    }
+                    // ${f/a/b}
+                    if (cut[0] == '/' && cut.find_first_of("*?[$") == std::string::npos) {
+                        const bool all = cut.size() > 1 && cut[1] == '/';
+                        const size_t middle = std::min(cut.find('/', 1 + all), cut.size());
+                        const std::string old = cut.substr(1 + all, middle - 1 - all), now = middle < cut.size() ? cut.substr(middle + 1) : "";
+                        for (size_t at = 0; !old.empty() && (at = value.find(old, at)) != std::string::npos && value.size() < 100000; at += now.size()) {
+                            value.replace(at, old.size(), now);
+                            if (!all) break;
+                        }
+                        put(value, close);
+                        continue;
+                    }
+                    // ${f%/*} and ${f##*/}
+                    if (cut[0] == '%' || cut[0] == '#') {
+                        const bool twice = cut.size() > 1 && cut[1] == cut[0], front = cut[0] == '#';
+                        const std::string off = cut.find('$') == std::string::npos ? cut.substr(1 + twice) : joined(filled_in({cut.substr(1 + twice)}, dir, shell));
+                        size_t best = 0;  // how many characters go
+                        for (size_t n = 1; n <= value.size() && !(best && !twice); ++n)
+                            if (fits_glob(front ? value.substr(0, n) : value.substr(value.size() - n), off)) best = n;
+                        put(has_unknown(off) ? std::string(1, unknown_) : front ? value.substr(best) : value.substr(0, value.size() - best), close);
+                        continue;
+                    }
+                    // ${f:1:2}, ${f^^} and ${f,,}
+                    static const std::regex part(R"re(^:(\d{1,4})(?::(\d{1,4}))?$)re");
+                    if (std::smatch m; std::regex_match(cut, m, part)) put(value.substr(std::min(value.size(), static_cast<size_t>(std::atoi(m[1].str().c_str()))), m[2].matched ? static_cast<size_t>(std::atoi(m[2].str().c_str())) : std::string::npos), close);
+                    else if (cut == "^^" || cut == ",,") {
+                        std::transform(value.begin(), value.end(), value.begin(), [&](unsigned char c) { return static_cast<char>(cut == "^^" ? std::toupper(c) : std::tolower(c)); });
+                        put(value, close);
+                    } else put(std::string(1, unknown_), close);
                 } else text += w[i];
             }
             const size_t equals = text.find('=');
             if (several && (equals == std::string::npos || text.find(' ') < equals)) {
-                for (const auto& one : split(text, " \t\r\n")) out.push_back(one);
-            } else out.push_back(text);
+                for (const auto& one : split(text, " \t\r\n")) out.push_back(spaced(one));
+            } else out.push_back(equals != std::string::npos && is_list(text.substr(equals + 1)) ? text : spaced(text));
         }
         return out;
     }
@@ -647,49 +946,142 @@ private:
         const bool can = std::any_of(all.begin(), all.end(), [](const Words& words) {
             size_t i = 0;
             while (i < words.size() && (in_front(words[i]) || words[i] == "{")) ++i;
-            return std::count(words.begin(), words.end(), "eval") > 0 || (i < words.size() && (words[i] == "trap" || (words[i][0] == '$' && words[i].find("MAKE") == std::string::npos)));
+            return (i < words.size() && (words[i] == "trap" || (words[i][0] == '$' && words[i].find("MAKE") == std::string::npos)));
         });
         if (!can) return;
         for (const auto& [name, f] : std::map(functions_)) {
-            if (functions_[name].named || f.dir.empty()) continue;
+            if (functions_[name].named || f.dir.empty() || !once("rest " + name + " " + dir.string() + " " + std::to_string(f.body.size()))) continue;
             shell.arguments = Words(9, std::string(1, unknown_));
-            run(f.body, 0, f.body.size(), dir, shell);
+            finish(f.body, 0, f.body.size(), dir, shell);
         }
     }
 
-    // Goes on in a function of the shell, and returns the folder it ends in
-    fs::path call(const std::string& name, Words arguments, const fs::path& dir, Shell& shell) {
+    static ShellState state_of(const Shell& shell, const fs::path& dir) { return {dir, shell.own, shell.exported, shell.arguments, shell.before, shell.pushed, shell.worked}; }
+
+    static fs::path go_to(const ShellState& state, Shell& shell) {
+        shell.own = state.own, shell.exported = state.exported, shell.arguments = state.arguments, shell.before = state.before, shell.pushed = state.pushed, shell.worked = state.worked;
+        return state.dir;
+    }
+
+    static void add(States& all, const States& more) {
+        for (const auto& s : more)
+            if (std::find(all.begin(), all.end(), s) == all.end()) all.push_back(s);
+    }
+
+    // Leaves one for each folder. A variable that they do not agree on is unknown then.
+    static States fewer(States all) {
+        States out;
+        for (auto& e : all) {
+            const auto same = std::find_if(out.begin(), out.end(), [&](const ShellState& f) { return f.dir == e.dir; });
+            if (same == out.end()) {
+                out.push_back(std::move(e));
+                continue;
+            }
+            for (auto [mine, its] : {std::pair(&same->own, &e.own), std::pair(&same->exported, &e.exported)}) {
+                for (const auto& [name, value] : *its)
+                    if (const auto [at, isNew] = mine->try_emplace(name, value); !isNew && at->second != value) at->second = std::string(1, unknown_);
+            }
+            if (same->arguments != e.arguments) same->arguments = Words(9, std::string(1, unknown_));
+            same->worked = Answer::perhaps;
+        }
+        return out;
+    }
+
+    // Runs a part of a script, and returns every way it can end. That is none if it always leaves the script.
+    States finish(const std::vector<Words>& all, size_t from, size_t to, const fs::path& dir, Shell& shell) {
+        States ends;
+        const auto outside = std::exchange(shell.ends, &ends);
+        ++shell.parts;
+        run(all, from, to, dir, shell);
+        shell.ends = outside;
+        return ends;
+    }
+
+    // Goes on in a function of the shell
+    States call(const std::string& name, Words arguments, const fs::path& dir, Shell& shell) {
         functions_[name].named = true;
-        if (shell.depth > 20) return dir;
+        if (shell.depth > 20 || (steps_ > most_ && !once("function " + name))) return {state_of(shell, dir)};
         const auto body = functions_[name].body;
         const auto outside = shell.arguments;
         arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const std::string& w) { return w.empty() || w.find_first_of("<>") != std::string::npos; }), arguments.end());
         const std::string own = name + " " + joined(arguments) + "\n" + dir.string();
-        if (!shell.inside.insert(own).second) return shell.arguments = outside, dir;  // It calls itself.
+        if (!shell.inside.insert(own).second) return {state_of(shell, dir)};  // It calls itself.
         shell.arguments = std::move(arguments);
         ++shell.depth;
-        const fs::path end = run(body, 0, body.size(), dir, shell);
+        shell.locals.emplace_back();
+        States returns;
+        const auto over = std::exchange(shell.returns, &returns), loop = std::exchange(shell.breaks, nullptr);
+        shell.worked = Answer::perhaps;
+        States ends = finish(body, 0, body.size(), dir, shell);
+        add(ends, returns);
+        shell.returns = over, shell.breaks = loop;
+        const auto hidden = std::move(shell.locals.back());
+        shell.locals.pop_back();
         --shell.depth;
         shell.inside.erase(own);
-        shell.arguments = outside;
-        return body.empty() || body[0][0] == "(" ? dir : end;
+        States out;
+        for (auto& e : ends) {
+            for (const auto& [variable, was] : hidden) {
+                forget(e.own, variable);
+                e.own.insert(was.begin(), was.end());
+            }
+            for (auto it = e.own.begin(); it != e.own.end();) it = !it->first.empty() && it->first.find_first_not_of("0123456789") == std::string::npos ? e.own.erase(it) : std::next(it);
+            e.arguments = outside;
+            add(out, {e});
+        }
+        return out.size() > (steps_ > many_ ? 1 : 12) ? fewer(std::move(out)) : out;
     }
 
-    // Calls `body` for each option that getopts would find.
-    static void options(const std::string& letters, const std::string& name, Shell& shell, const std::function<void()>& body) {
+    // The options that getopts would find, each with its value. The last one has no name.
+    static std::vector<std::pair<std::string, std::string>> options(const std::string& letters, const Shell& shell) {
+        std::vector<std::pair<std::string, std::string>> out;
+        const Words& given = *shell.arguments;
         size_t next = 0;
-        for (; next < shell.arguments->size() && (*shell.arguments)[next].size() > 1 && (*shell.arguments)[next][0] == '-' && (*shell.arguments)[next] != "--"; ++next) {
-            const std::string word = (*shell.arguments)[next];
+        for (; next < given.size() && given[next].size() > 1 && given[next][0] == '-' && given[next] != "--"; ++next) {
+            const std::string word = given[next];
             for (size_t i = 1; i < word.size(); ++i) {
                 const size_t at = letters.find(word[i], letters[0] == ':');
                 const bool value = at != std::string::npos && at + 1 < letters.size() && letters[at + 1] == ':';
-                shell.own[name] = std::string(1, word[i]);
-                if (value) shell.own["OPTARG"] = i + 1 < word.size() ? word.substr(i + 1) : next + 1 < shell.arguments->size() ? (*shell.arguments)[++next] : "";
-                body();
-                if (value || next >= shell.arguments->size()) break;
+                out.emplace_back(std::string(1, word[i]), !value ? "" : i + 1 < word.size() ? word.substr(i + 1) : next + 1 < given.size() ? given[++next] : "");
+                if (value || next >= given.size()) break;
             }
         }
-        shell.own["OPTIND"] = std::to_string(next + 1);
+        out.emplace_back("", std::to_string(next + 1));
+        return out;
+    }
+
+    // How many commands belong to the one at `i`: ( ... ), { ... } or a loop as a whole
+    static size_t length_of(const std::vector<Words>& all, size_t i, size_t to) {
+        const bool round = all[i][0] == "(", braces = all[i][0] == "{";
+        int depth = 0;
+        for (size_t c = i; c < to; ++c) {
+            if (round || braces) {
+                for (const auto& w : all[c]) {
+                    depth += w == (round ? "(" : "{") ? 1 : w == (round ? ")" : "}") ? -1 : 0;
+                    if (depth == 0) return c + 1 - i;
+                }
+                continue;
+            }
+            size_t w = 0;
+            while (w + 1 < all[c].size() && one_of_these(all[c][w], {"do", "then", "else", "{", "!", "time"})) ++w;
+            depth += one_of_these(all[c][w], {"if", "case", "for", "while", "until"}) ? 1 : one_of_these(all[c][w], {"fi", "esac", "done"}) ? -1 : 0;
+            if (depth <= 0) return c + 1 - i;
+        }
+        return 1;
+    }
+
+    // Whether a command works, for the && or || behind it. In front of && a usual one counts as "yes", since a script that fails tells nothing.
+    static Answer works(const Words& words, const fs::path& dir, bool either) {
+        size_t i = 0;
+        while (i + 1 < words.size() && one_of_these(words[i], {"do", "then", "else", "{", "}", "time", "command"})) ++i;
+        if (i >= words.size()) return Answer::perhaps;
+        if (words[i] == "false") return Answer::no;
+        if (one_of_these(words[i], {"!", "[", "[[", "test"})) return condition(words, i, dir);
+        static const std::set<std::string> usual = {":", "true", "cd", "pushd", "popd", "mkdir", "cp", "mv", "rm", "ln", "echo", "printf", "export", "set", "shift", "local", "declare", "typeset", "readonly", "source", ".", "make", "gmake", "npm", "npx", "yarn", "pnpm", "bun", "go", "cargo", "cmake", "ninja",
+                                                    "pip", "pip3", "python", "python3", "pytest", "tox", "node", "tar", "touch", "sleep", "sed", "cat", "apt-get", "chmod", "eval", "unset", "trap"};
+        std::error_code ec;
+        const bool sure = words[i].find('=') != std::string::npos || one_of_these(words[i], {":", "true", "echo", "printf", "export", "set", "shift", "local", "declare", "typeset", "readonly"}) || (words[i] == "cd" && i + 1 < words.size() && fs::is_directory(dir / words[i + 1], ec));
+        return sure || (!either && usual.count(base_name(words[i]))) ? Answer::yes : Answer::perhaps;
     }
 
     // What a test in [ ] gives, if that can be told
@@ -760,7 +1152,8 @@ private:
                     for (size_t i = body == c ? static_cast<size_t>(std::find(all[c].begin(), all[c].end(), "in") - all[c].begin()) + 1 : 0; i < all[body].size(); ++i) patterns.push_back(all[body][i]);
                 if (body < mark && !sure) {
                     const bool fits = std::any_of(patterns.begin(), patterns.end(), [&](const std::string& p) { return fits_glob(value, p); }), any = std::count(patterns.begin(), patterns.end(), "*") > 0;
-                    if (!known || fits) out.emplace_back(body + 1, mark);
+                    const bool perhaps = !fits && std::any_of(patterns.begin(), patterns.end(), [](const std::string& p) { return has_unknown(p) || p.find_first_of("[$") != std::string::npos; });
+                    if (!known || fits || perhaps) out.emplace_back(body + 1, mark);
                     sure = any || (known && fits);
                 }
                 from = mark + 1;
@@ -771,19 +1164,102 @@ private:
     }
 
     // Returns the folder it ends in.
-    fs::path run(const std::vector<Words>& all, size_t from, size_t to, fs::path dir, Shell& shell) {
-        std::vector<fs::path> outer, pushed;  // ( cd a; ... ) comes back
-        fs::path before = dir;                // cd -
+    // Follows the commands, and adds how they end to shell.ends.
+    void run(const std::vector<Words>& all, size_t from, size_t to, fs::path dir, Shell& shell) {
+        auto ended = [&] {
+            if (shell.ends) add(*shell.ends, {state_of(shell, dir)});
+        };
         for (size_t c = from; c < to; ++c) {
-            if (++shell.steps > 20000) return dir;
-            if (all[c].size() == 1 && all[c][0] == "(") {
-                outer.push_back(dir);
+            if (++shell.steps > 20000 || ++steps_ > 4 * most_) return ended();
+            // Goes on at command `next` once for every way that things can stand. False if there is none.
+            auto go_on = [&](States ends, size_t next) {
+                if (ends.empty()) {
+                    if (shell.ends) return false;
+                    c = next - 1;  // A script that always ends here has nothing behind it, but who knows.
+                    return true;
+                }
+                if (next >= to || all[next][0] != "&&")
+                    if (next >= to || all[next][0] != "||") {
+                        States same;
+                        for (auto& e : ends) e.worked = Answer::perhaps, add(same, {e});
+                        ends = std::move(same);
+                    }
+                if ((shell.ways += ends.size() - 1) > 24 || shell.steps > 3000 || steps_ > many_) ends = fewer(std::move(ends));  // too many ways
+                if (steps_ > most_) ends.erase(ends.begin(), ends.end() - 1);
+                for (size_t i = 0; i < ends.size(); ++i) {
+                    dir = go_to(ends[i], shell);
+                    std::string state = std::to_string(shell.parts) + " " + std::to_string(reinterpret_cast<std::uintptr_t>(&all[0])) + " " + std::to_string(next) + " " + std::to_string(static_cast<int>(shell.worked)) + dir.string() + "\n" + (shell.arguments ? joined(*shell.arguments) : "");
+                    for (const auto& [name, value] : shell.own) state += "\n" + name + "=" + value;
+                    if (i + 1 == ends.size()) break;
+                    if (!shell.seen.insert(std::hash<std::string>()(state)).second) continue;
+                    const size_t parts = shell.parts;
+                    run(all, next, to, dir, shell);
+                    shell.parts = parts;
+                }
+                c = next - 1;
+                return true;
+            };
+            // Runs the body of a loop once for each of `count`, from every way that the one before can end.
+            auto each = [&](size_t count, size_t first, size_t last, const std::function<bool(size_t)>& before) {
+                States now = {state_of(shell, dir)}, breaks, out;
+                const auto outside = std::exchange(shell.breaks, &breaks);
+                for (size_t i = 0; i < count && !now.empty(); ++i) {
+                    States next;
+                    for (const auto& s : now) {
+                        dir = go_to(s, shell);
+                        if (before(i)) add(next, finish(all, first, last, dir, shell));
+                        else add(out, {state_of(shell, dir)});
+                    }
+                    now = next.size() > (steps_ > many_ ? 1 : 12) ? fewer(std::move(next)) : std::move(next);
+                }
+                shell.breaks = outside;
+                add(out, now), add(out, breaks);
+                return out.size() > (steps_ > many_ ? 1 : 12) ? fewer(std::move(out)) : out;
+            };
+            if (all[c].empty()) continue;
+            if (all[c].size() == 1 && (all[c][0] == ";;" || all[c][0] == pattern_ || all[c][0] == ")")) continue;
+            // a && b, a || b: whether b runs, if that can be told
+            if (all[c].size() == 1 && (all[c][0] == "&&" || all[c][0] == "||")) {
+                if (c + 1 >= to) break;
+                const Answer worked = shell.worked, wanted = all[c][0] == "&&" ? Answer::yes : Answer::no;
+                if (worked == wanted || one_of_these(all[c + 1][0], {"then", "do", "fi", "done", "else"})) continue;
+                const size_t next = std::min(to, c + 1 + length_of(all, c + 1, to));
+                States ends;
+                if (worked == Answer::perhaps) {
+                    const ShellState now = state_of(shell, dir);
+                    ends = finish(all, c + 1, next, dir, shell);
+                    dir = go_to(now, shell);
+                    shell.worked = wanted == Answer::yes ? Answer::no : Answer::yes;
+                }
+                add(ends, {state_of(shell, dir)});
+                if (!go_on(std::move(ends), next)) return;
                 continue;
             }
-            if (all[c].empty()) continue;
-            if (all[c].size() == 1 && (all[c][0] == ";;" || all[c][0] == pattern_)) continue;
-            if (all[c].size() == 1 && all[c][0] == ")") {
-                if (!outer.empty()) dir = outer.back(), outer.pop_back();
+            // (( n++ )), let n=n+1
+            if (all[c][0] == "let" || (all[c].size() == 1 && all[c][0] == "(" && c + 1 < to && all[c + 1].size() == 1 && all[c + 1][0] == "(")) {
+                const size_t next = std::min(to, c + length_of(all, c, to));
+                static const std::regex changes(R"re(([A-Za-z_]\w*)\s*(?:\+\+|--|(?:[-+*/%]|<<|>>)?=(?!=))|(?:\+\+|--)([A-Za-z_]\w*))re");
+                for (; c < next; ++c) {
+                    const std::string text = joined(all[c]).substr(0, 1000);
+                    for (std::sregex_iterator it(text.begin(), text.end(), changes), end; it != end; ++it) set(shell, (*it)[1].str() + (*it)[2].str(), std::string(1, unknown_));
+                }
+                --c;
+                shell.worked = Answer::perhaps;
+                continue;
+            }
+            // ( a ) and what stands behind a | have a shell of their own.
+            if (all[c].size() == 1 && (all[c][0] == "(" || all[c][0] == "|") && c + 1 < to) {
+                const bool pipe = all[c][0] == "|";
+                const size_t length = length_of(all, pipe ? c + 1 : c, to);
+                if (!pipe && length == 1) continue;
+                const size_t next = std::min(to, c + length + pipe);
+                const ShellState now = state_of(shell, dir);
+                const auto returns = std::exchange(shell.returns, nullptr), breaks = std::exchange(shell.breaks, nullptr);
+                const States ends = finish(all, c + 1, pipe ? next : next - 1, dir, shell);
+                shell.returns = returns, shell.breaks = breaks;
+                dir = go_to(now, shell);
+                shell.worked = ends.size() == 1 ? ends[0].worked : ends.empty() ? Answer::perhaps : shell.worked;
+                c = next - 1;
                 continue;
             }
             if (std::string name; true) {
@@ -796,92 +1272,162 @@ private:
                     continue;
                 }
             }
+            // exit, return, break and continue
+            if (const auto leaves = std::find_if(all[c].begin(), all[c].end(), [](const std::string& w) { return w[0] == jump_; }); leaves != all[c].end()) {
+                const std::string word = leaves->substr(1);
+                const auto now = state_of(shell, dir);
+                if (word == "return" && shell.returns) return add(*shell.returns, {now});
+                if (word == "break" && shell.breaks) return add(*shell.breaks, {now});
+                if (word == "continue" && shell.breaks) return ended();
+                if (word == "exit" && shell.ends) return;
+                continue;
+            }
             django_settings_.clear();
-            variables_ = shell.exported;
+            if (variables_ != shell.exported) variables_ = shell.exported;
             Words words = filled_in(all[c], dir, shell);
             if (words.empty()) continue;
+            shell.worked = works(words, dir, c + 1 < to && all[c + 1][0] == "||");
 
+            size_t front = 0;
+            while (front + 1 < words.size() && one_of_these(words[front], {"do", "then", "else", "{"})) ++front;
+            // eval "$command", and sh -c "$command"
+            if (const auto shell_word = std::find_if(words.begin() + static_cast<long>(front), words.end(), [](const std::string& w) { return !in_front(w) || w == "eval" || one_of_these(base_name(w), {"sh", "bash", "dash", "zsh", "ksh"}); });
+                shell_word != words.end() && shell_word + 1 != words.end() && (*shell_word == "eval" || (in_front(*shell_word) && (shell_word + 1)->size() > 1 && (*(shell_word + 1))[0] == '-' && (shell_word + 1)->back() == 'c' && shell_word + 2 != words.end()))) {
+                const bool eval = *shell_word == "eval";
+                Words parts(shell_word + (eval ? 1 : 2), words.end());
+                for (auto& w : parts)
+                    if (const size_t equals = w.find('='); equals != std::string::npos && equals < w.find(' ') && w.find(' ') != std::string::npos && w.find_first_of("\"\n;&|") == std::string::npos) w = w.substr(0, equals + 1) + "\"" + w.substr(equals + 1) + "\"";
+                const std::string text = joined(parts);
+                const bool several = std::any_of(shell_word + 1, words.end(), [](const std::string& w) { return w.find_first_of(" ;&|") != std::string::npos; });
+                if ((eval || several) && shell.depth < 20) {
+                    const auto inside = shell_commands(text, printed_);
+                    const ShellState now = state_of(shell, dir);
+                    ++shell.depth;
+                    States ends = inside.size() == 1 && inside[0].empty() ? States{now} : finish(inside, 0, inside.size(), dir, shell);
+                    --shell.depth;
+                    if (!eval) ends = {now};
+                    if (!go_on(std::move(ends), c + 1)) return;
+                    continue;
+                }
+            }
+            // sh -c D=a
+            if (size_t i = front; one_of_these(words[i], {"sh", "bash", "dash", "zsh", "ksh"})) {
+                while (i + 1 < words.size() && words[i + 1][0] == '-' && words[i].back() != 'c') ++i;
+                if (words[i][0] == '-' && words[i].back() == 'c' && i + 1 < words.size()) words.erase(words.begin() + static_cast<long>(front), words.begin() + static_cast<long>(i) + 1);
+            }
+            // export, local and their kind
+            if (one_of_these(words[front], {"export", "local", "declare", "typeset", "readonly"})) {
+                std::string flags;
+                size_t i = front + 1;
+                for (; i < words.size() && (words[i][0] == '-' || words[i][0] == '+'); ++i) flags += words[i][0] == '-' ? words[i].substr(1) : "";
+                const auto has = [&](char f) { return flags.find(f) != std::string::npos; };
+                const bool own = !shell.locals.empty() && !has('g') && words[front] != "export" && words[front] != "readonly";
+                if (!has('f') && !has('F') && !has('p'))
+                    for (; i < words.size(); ++i) {
+                        const size_t equals = words[i].find('=');
+                        std::string name = words[i].substr(0, equals), value = equals == std::string::npos ? "" : words[i].substr(equals + 1);
+                        const std::string list = name.substr(0, name.find_first_of("[+"));
+                        if (list.empty() || list.find_first_of("<>|&;}") != std::string::npos) continue;
+                        if (own && !shell.locals.back().count(list)) {
+                            auto& was = shell.locals.back()[list];
+                            const auto [from, last] = elements(shell.own, list);
+                            was.insert(from, last);
+                            if (const auto is = shell.own.find(list); is != shell.own.end()) was.insert(*is);
+                            forget(shell.own, list);
+                        }
+                        if (has('l') || has('u')) std::transform(value.begin(), value.end(), value.begin(), [&](unsigned char c) { return static_cast<char>(has('l') ? std::tolower(c) : std::toupper(c)); });
+                        if (has('n')) shell.own[name] = refers_ + value;
+                        else if (equals != std::string::npos) set(shell, name, value);
+                        if (words[front] == "export" || has('x'))
+                            if (const auto is = shell.own.find(list); is != shell.own.end()) shell.exported[list] = spaced(bare(is->second));
+                        if (list == "DJANGO_SETTINGS_MODULE") django_settings_ = value;
+                    }
+                shell.worked = Answer::yes;
+                continue;
+            }
+            if (words[front] == "unset") {
+                for (size_t i = front + 1; i < words.size(); ++i)
+                    if (words[i][0] != '-') forget(shell.own, meant(shell, words[i])), shell.exported.erase(words[i]);
+                continue;
+            }
+            // trap "make clean" EXIT
+            if (words[front] == "trap") {
+                while (words.size() > front + 1 && (words.back().find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") == std::string::npos)) words.pop_back();
+                words.erase(words.begin(), words.begin() + static_cast<long>(front) + 1);
+                if (words.empty() || words[0][0] == '-') continue;
+                const ShellState now = state_of(shell, dir);
+                finish({words}, 0, 1, dir, shell);
+                dir = go_to(now, shell);
+                continue;
+            }
+            // env -C a make
+            fs::path at = dir;
+            for (size_t i = front; i + 2 < words.size(); ++i)
+                if (base_name(words[i]) == "env" && words[i + 1] == "-C" && !has_unknown(words[i + 2])) at = dir / words[i + 2], words.erase(words.begin() + static_cast<long>(i) + 1, words.begin() + static_cast<long>(i) + 3);
             // for d in a b; do make -C $d; done
             size_t loop = 0;
             while (loop < words.size() && (words[loop] == "do" || words[loop] == "then" || words[loop] == "else" || words[loop] == "{" || words[loop] == "@" || words[loop] == "sh" || words[loop] == "bash" || (words[loop][0] == '-' && loop > 0 && words[loop].back() == 'c'))) ++loop;
             // ls | while read d; do make -C $d; done
             if (loop + 2 < words.size() && words[loop] == "while" && std::find(words.begin(), words.end(), "read") != words.end())
                 for (size_t i = words.size() - 1; words[i] != "read"; --i)
-                    if (words[i][0] != '-') shell.own[words[i]] = std::string(1, unknown_);
+                    if (words[i][0] != '-') set(shell, words[i], std::string(1, unknown_));
             // Other commands that fill a variable
-            if (loop + 1 < words.size() && one_of_these(words[loop], {"read", "mapfile", "readarray", "printf"}) && (words[loop] != "printf" || words[loop + 1] == "-v")) {
-                for (size_t i = loop + 1; i < words.size() && words[i].find('<') == std::string::npos; ++i)
+            size_t fills = loop;
+            while (fills + 1 < words.size() && words[fills].find('=') != std::string::npos) ++fills;  // IFS=: read a
+            if (fills + 1 < words.size() && one_of_these(words[fills], {"read", "mapfile", "readarray", "printf"}) && (words[fills] != "printf" || words[fills + 1] == "-v")) {
+                for (size_t i = fills + 1; i < words.size() && words[i].find('<') == std::string::npos; ++i)
                     if (words[i][0] != '-') {
-                        shell.own[words[i]] = std::string(1, unknown_);
-                        if (words[loop] == "printf") break;
+                        set(shell, words[i], (words[fills] == "mapfile" || words[fills] == "readarray" ? std::string(1, list_) : "") + unknown_);
+                        if (words[fills] == "printf") break;
                     }
                 continue;
             }
-            // while [ $# -gt 0 ]; do make -C $1; shift; done
-            if (loop < words.size() && (words[loop] == "while" || words[loop] == "until") && shell.arguments) {
+            if (loop < words.size() && (words[loop] == "while" || words[loop] == "until")) {
                 const size_t end = end_of_loop(all, c, to);
-                if (loop + 3 < words.size() && words[loop + 1] == "getopts") {
-                    options(words[loop + 2], words[loop + 3], shell, [&] { dir = run(all, c + 1, end, dir, shell); });
-                    c = end;
-                    continue;
+                States ends;
+                if (loop + 3 < words.size() && words[loop + 1] == "getopts" && shell.arguments) {
+                    const auto given = options(words[loop + 2], shell);
+                    ends = each(given.size(), c + 1, end, [&](size_t i) {
+                        if (!given[i].first.empty()) return set(shell, words[loop + 3], given[i].first), set(shell, "OPTARG", given[i].second), true;
+                        return set(shell, "OPTIND", given[i].second), false;
+                    });
+                } else {
+                    // while [ $# -gt 0 ]; do make -C $1; shift; done. Others go round twice, since the second time can be different.
+                    const bool shifts = shell.arguments && std::any_of(all.begin() + static_cast<long>(c), all.begin() + static_cast<long>(end), [](const Words& w) { return std::find(w.begin(), w.end(), "shift") != w.end(); });
+                    const bool alone = c + 1 < to && all[c + 1][0] == "do";
+                    States some;
+                    ends = each(shifts ? shell.arguments->size() + 2 : 3, c + 1, end, [&](size_t round) {
+                        const Words asked = filled_in(all[c], dir, shell);
+                        const Answer now = asked.size() <= loop + 1 || !alone ? Answer::perhaps : one_of_these(asked[loop + 1], {"true", ":"}) ? Answer::yes : condition(asked, loop + 1, dir);
+                        if (now == (words[loop] == "while" ? Answer::no : Answer::yes)) return false;
+                        if (now == Answer::perhaps) {
+                            add(some, {state_of(shell, dir)});
+                            if (round >= 2 && (!shifts || shell.arguments->empty())) return false;
+                        }
+                        return shifts ? !(shell.arguments->empty() && now == Answer::perhaps) : round < 2;
+                    });
+                    add(ends, some);
+                    if (ends.size() > (steps_ > many_ ? 1 : 12)) ends = fewer(std::move(ends));
                 }
-                if (std::any_of(all.begin() + static_cast<long>(c), all.begin() + static_cast<long>(end), [](const Words& w) { return std::find(w.begin(), w.end(), "shift") != w.end(); })) {
-                    for (size_t left = shell.arguments->size() + 1; shell.arguments->size() < left;) {
-                        left = shell.arguments->size();
-                        const Answer goes_on = condition(filled_in(all[c], dir, shell), loop + 1, dir);
-                        if (goes_on == (words[loop] == "while" ? Answer::no : Answer::yes) || (left == 0 && goes_on == Answer::perhaps)) break;
-                        dir = run(all, c + 1, end, dir, shell);
-                    }
-                    c = end;
-                    continue;
-                }
+                if (!go_on(std::move(ends), end + 1)) return;
+                continue;
             }
             if (loop < words.size() && (words[loop] == "if" || words[loop] == "case") && std::count(all[c].begin(), all[c].end(), words[loop]) > 0) {
                 size_t end = c;
-                if (words[loop] == "if") dir = run({Words(all[c].begin() + (std::find(all[c].begin(), all[c].end(), "if") - all[c].begin()) + 1, all[c].end())}, 0, 1, dir, shell);
+                if (words[loop] == "if") {
+                    const States asked = finish({Words(all[c].begin() + (std::find(all[c].begin(), all[c].end(), "if") - all[c].begin()) + 1, all[c].end())}, 0, 1, dir, shell);
+                    if (!asked.empty()) dir = go_to(asked.back(), shell);
+                }
                 const auto parts = branches(all, c, to, loop, words, dir, end);
                 if (!parts.empty()) {
-                    // Goes on behind it once for every way it can end.
-                    struct End {
-                        fs::path dir;
-                        std::map<std::string, std::string> own, exported;
-                        std::optional<Words> arguments;
-                        bool operator==(const End& o) const { return dir == o.dir && own == o.own && exported == o.exported && arguments == o.arguments; }
-                    };
-                    std::vector<End> ends;
-                    const End start{dir, shell.own, shell.exported, shell.arguments};
+                    States ends;
+                    const ShellState start = state_of(shell, dir);
                     for (const auto& [first, last] : parts) {
-                        shell.own = start.own, shell.exported = start.exported, shell.arguments = start.arguments;
-                        const fs::path at = run(all, first, last, dir, shell);
-                        for (const auto& [name, value] : shell.own)  // $1 is no variable
-                            if (name.find_first_not_of("0123456789") == std::string::npos) shell.own[name].clear();
-                        End e{at, shell.own, shell.exported, shell.arguments};
-                        if (std::find(ends.begin(), ends.end(), e) == ends.end()) ends.push_back(std::move(e));
+                        dir = go_to(start, shell);
+                        shell.worked = Answer::perhaps;
+                        add(ends, finish(all, first, last, dir, shell));
                     }
-                    if ((shell.ways += ends.size() - 1) > 60 || shell.steps > 8000) {
-                        // Too many ways. A variable that they do not agree on is unknown then.
-                        std::vector<End> fewer;
-                        for (auto& e : ends) {
-                            const auto same = std::find_if(fewer.begin(), fewer.end(), [&](const End& f) { return f.dir == e.dir; });
-                            if (same == fewer.end()) {
-                                fewer.push_back(std::move(e));
-                                continue;
-                            }
-                            for (const auto& [name, value] : e.own)
-                                if (const auto [at, isNew] = same->own.try_emplace(name, value); !isNew && at->second != value) at->second = std::string(1, unknown_);
-                            if (same->arguments != e.arguments) same->arguments = Words(9, std::string(1, unknown_));
-                        }
-                        ends = std::move(fewer);
-                    }
-                    for (size_t i = 0; i < ends.size(); ++i) {
-                        shell.own = ends[i].own, shell.exported = ends[i].exported, shell.arguments = ends[i].arguments, dir = ends[i].dir;
-                        std::string state = std::to_string(reinterpret_cast<std::uintptr_t>(&all[0])) + " " + std::to_string(end) + " " + dir.string() + "\n" + (shell.arguments ? joined(*shell.arguments) : "");
-                        for (const auto& [name, value] : shell.own) state += "\n" + name + "=" + value;
-                        if (i + 1 == ends.size()) break;
-                        if (!shell.seen.insert(std::hash<std::string>()(state)).second) continue;
-                        run(all, end + 1, to, dir, shell);
-                    }
-                    c = end;
+                    if (!go_on(std::move(ends), end + 1)) return;
                     continue;
                 }
             }
@@ -899,11 +1445,12 @@ private:
                         for (const auto& file : like(words[i].substr(0, words[i].find_last_not_of('/') + 1), dir)) values.push_back(file);
                 }
                 values = different(values);
-                for (size_t i = 0; i < values.size() && i < 500; ++i) {
-                    shell.own[name] = values[i];
-                    dir = run(all, c + 1, end, dir, shell);
-                }
-                c = end;
+                States ends = each(std::min<size_t>(values.size(), 500), c + 1, end, [&](size_t i) {
+                    if (const auto is = shell.own.find(name); is != shell.own.end() && !is->second.empty() && is->second[0] == refers_) is->second = refers_ + values[i];
+                    else set(shell, name, values[i]);
+                    return true;
+                });
+                if (!go_on(std::move(ends), end + 1)) return;
                 continue;
             }
             for (const auto& w : words) {
@@ -928,20 +1475,22 @@ private:
             // make -C a*
             for (size_t i = 1; i < words.size(); ++i)
                 if (words[i - 1] == "-C") std::replace(words[i].begin(), words[i].end(), '*', unknown_);
-            const bool only_sets = std::all_of(words.begin(), words.end(), [](const std::string& w) { return w.find('=') != std::string::npos || one_of_these(w, {"export", "local", "readonly", "declare", "typeset", "{", "do", "then", "else"}); });
+            const bool only_sets = std::all_of(words.begin(), words.end(), [](const std::string& w) { return w.find('=') != std::string::npos || one_of_these(w, {"{", "do", "then", "else"}); });
             // Only make and cd do something with a folder that nobody knows.
             const bool open = !only_sets && std::any_of(words.begin(), words.end(), has_unknown);
             if (open && std::none_of(words.begin(), words.end(), [&](const std::string& w) { return w == "cd" || w == "pushd" || w == "xargs" || w == "find" || base_name(w) == "make" || base_name(w) == "gmake" || functions_.count(w) || ends_with(w, ".sh") || (w.find('/') != std::string::npos && !has_unknown(w) && is_file(dir / w)); })) words = without_unknown(words);
             if (words.empty()) continue;
             // Functions that another program starts
-            if (one_of_these(words[0], {"trap", "xargs", "find", "parallel"}) && !functions_.empty())
+            if (one_of_these(words[0], {"xargs", "find", "parallel"}) && !functions_.empty())
                 for (size_t i = 1; i < words.size(); ++i)
                     if (functions_.count(words[i])) {
                         Words handed(words.begin() + static_cast<long>(i) + 1, words.end());
                         for (auto& w : handed)
                             if (w == "{}") w = std::string(1, unknown_);
                         if (words[0] == "xargs") handed.emplace_back(1, unknown_);
+                        const ShellState now = state_of(shell, dir);
                         call(words[i], handed, dir, shell);
+                        dir = go_to(now, shell);
                         break;
                     }
             // xvfb "$@", also if xvfb is nothing we know
@@ -955,50 +1504,55 @@ private:
                 if (const size_t equals = words[i].find('='); equals != std::string::npos && words[i][0] != '-') {
                     const std::string name = words[i].substr(0, equals), value = words[i].substr(equals + 1);
                     variables_[name] = value;
-                    if (only_sets) shell.own[name] = value.size() < 500 ? value : joined(different(split(value, " \t\r\n")));  // a list that a loop adds to
-                    if (std::count(words.begin(), words.begin() + static_cast<long>(i), "export") > 0) shell.exported = variables_;
+                    if (only_sets) set(shell, name, value);
                 }
-                if (words[i] == "popd" && !pushed.empty()) dir = pushed.back(), pushed.pop_back();
+                if (words[i] == "popd" && !shell.pushed.empty()) dir = shell.pushed.back(), shell.pushed.pop_back();
                 if ((words[i] == "cd" || words[i] == "pushd") && i + 1 < words.size()) {  // also as "sh -c cd"
-                    if (words[i] == "pushd") pushed.push_back(dir);
+                    if (words[i] == "pushd") shell.pushed.push_back(dir);
+                    fs::path& before = shell.before;
                     if (words[i + 1] == "-") {
-                        std::swap(dir, before);
+                        if (!before.empty()) std::swap(dir, before);
                         break;
                     }
                     std::error_code ec;
-                    if (!has_unknown(words[i + 1]) && !fs::exists(dir / words[i + 1], ec) && fs::exists(before / words[i + 1], ec)) dir = before;  // x && cd a || cd b
+                    if (!has_unknown(words[i + 1]) && !fs::exists(dir / words[i + 1], ec) && !before.empty() && fs::exists(before / words[i + 1], ec)) dir = before;  // x && cd a || cd b
                     before = dir;
                     std::replace(words[i + 1].begin(), words[i + 1].end(), '*', unknown_);
                     if (has_unknown(words[i + 1])) {
-                        for (const auto& folder : folders_like(words[i + 1], dir, false)) run(all, c + 1, to, folder, shell);
-                        return dir;
+                        const ShellState now = state_of(shell, dir);
+                        for (const auto& folder : folders_like(words[i + 1], dir, false)) finish(all, c + 1, to, folder, shell), go_to(now, shell);
+                        return ended();
                     }
                     const std::string& folder = words[i + 1] == "--" && i + 2 < words.size() ? words[i + 2] : words[i + 1];
                     if (folder.find_first_of("$}") == std::string::npos) dir = (dir / folder).lexically_normal();  // else nobody knows where that is
                 }
                 if ((words[i] == "." || words[i] == "source") && i + 1 < words.size()) {
                     // The variables and functions of that file count here.
-                    const auto inside = shell_commands(shell_code(own_folder_in(dir / words[i + 1])), printed_);
-                    std::string name;
-                    for (size_t body = 0, end = 0, k = 0; k < inside.size(); ++k)
-                        if (defines(inside, k, name, body, end)) {
-                            functions_[name] = {{inside.begin() + static_cast<long>(body), inside.begin() + static_cast<long>(end)}, {}};
-                            if (body == k) functions_[name].body[0].erase(functions_[name].body[0].begin()), functions_[name].body[0][0] = "{";
-                            k = end - 1;
-                        }
-                    for (const Words& line : inside)
-                        if (std::all_of(line.begin(), line.end(), [](const std::string& w) { return w.find('=') != std::string::npos || w == "export" || w == "readonly"; }))
-                            for (const auto& w : filled_in(line, dir, shell))
-                                if (const size_t equals = w.find('='); equals != std::string::npos) shell.own[w.substr(0, equals)] = w.substr(equals + 1);
+                    const std::string file = "." + (dir / words[i + 1]).lexically_normal().string();
+                    if (shell.inside.size() < 20 && shell.inside.insert(file).second) {
+                        const auto inside = shell_commands(shell_code(own_folder_in(dir / words[i + 1])), printed_);
+                        const auto known = functions_;
+                        States returns;
+                        const auto over = std::exchange(shell.returns, &returns), breaks = std::exchange(shell.breaks, nullptr);
+                        States ends = finish(inside, 0, inside.size(), dir, shell);
+                        add(ends, returns);
+                        shell.returns = over, shell.breaks = breaks;
+                        shell.inside.erase(file);
+                        for (auto& [name, f] : functions_)
+                            if (!known.count(name)) f.dir.clear();
+                        start(words, i, dir);
+                        if (!go_on(std::move(ends), c + 1)) return;
+                        break;
+                    }
                 }
                 if (functions_.count(words[i])) {
-                    dir = call(words[i], Words(words.begin() + static_cast<long>(i) + 1, words.end()), dir, shell);
+                    if (!go_on(call(words[i], Words(words.begin() + static_cast<long>(i) + 1, words.end()), dir, shell), c + 1)) return;
                     break;
                 }
-                if (start(words, i, dir) || !(in_front(words[i]) || has_unknown(words[i]) || words[i] == "{" || only_sets)) break;
+                if (start(words, i, at == dir || i == 0 ? dir : at) || !(in_front(words[i]) || has_unknown(words[i]) || words[i] == "{" || only_sets)) break;
             }
         }
-        return dir;
+        ended();
     }
 
     static Words without_unknown(const Words& words) {
@@ -1046,7 +1600,7 @@ private:
         const std::string w = base_name(word);
         if (w.rfind("python", 0) == 0) return true;
         for (const char* n : {"env", "cross-env", "npx", "bunx", "pnpx", "exec", "dlx", "sh", "bash", "sudo", "time", "nice", "command", "node", "nyc", "c8",
-                              "coverage", "poetry", "uv", "uvx", "pipx", "hatch", "pdm", "pipenv", "run", "corepack", "xvfb-run", "php", "bundle", "if", "elif", "then", "else", "do", "!", "export", "eval"})
+                              "coverage", "poetry", "uv", "uvx", "pipx", "pdm", "pipenv", "run", "corepack", "xvfb-run", "php", "bundle", "if", "elif", "then", "else", "do", "!", "export", "eval"})
             if (w == n) return true;
         return false;
     }
@@ -1085,7 +1639,20 @@ private:
     }
 
     // Goes on with what this word starts. False if it is none of the tools below.
+    // The same command again tells nothing new.
     bool start(const Words& words, size_t i, const fs::path& dir) {
+        static const std::set<std::string> nothing = {"[", "[[", "test", "echo", "printf", "}", ":", "true", "false", "cd", "set", "fi", "done", "esac", "shift", "return", "mkdir", "rm", "cp", "mv", "cat", "sleep", "kill", "wait", "shopt"};
+        if (nothing.count(words[i])) return true;
+        std::string key = dir.string() + "\n" + django_settings_;
+        for (size_t w = i; w < words.size(); ++w) key += "\n" + words[w];
+        for (const auto& [name, value] : variables_) key += '\n', key += name, key += '=', key += value;
+        const auto [is, isNew] = started_.try_emplace(std::hash<std::string>()(key), true);
+        if (!isNew) return is->second;
+        const bool known = starts(words, i, dir);
+        return started_[std::hash<std::string>()(key)] = known;
+    }
+
+    bool starts(const Words& words, size_t i, const fs::path& dir) {
         const std::string tool = tool_name(words[i]);
         const Words rest = without_end_of_options(tool, Words(words.begin() + static_cast<long>(i) + 1, words.end()));
         if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1], false, rest.size() > 3 && rest[2] == "--" ? Words(rest.begin() + 3, rest.end()) : Words()), true;
@@ -1141,6 +1708,7 @@ private:
         if (tool == "jest" || tool == "vitest") return test_config(tool, rest, dir), true;
         if (tool == "make" || tool == "gmake") return make(rest, dir), true;
         if (tool == "tox") return tox(rest, dir), true;
+        if (tool == "hatch" && hatch(rest, dir)) return true;
         if (tool == "pytest" || tool == "py.test") return pytest(rest, dir), true;
         if (tool == "unittest") return python_file(dir / "tests/__init__.py"), true;
         if ((tool == "manage.py" || tool == "django-admin") && !rest.empty() && rest[0] == "test") return django(rest, dir / words[i], dir), true;
@@ -3926,19 +4494,145 @@ private:
         }
     }
 
+    // A variable of the shell that runs, or one from outside
+    std::string variable(const std::string& name) const {
+        const auto is = variables_.find(name);
+        return is != variables_.end() ? is->second : env_or_empty(name.c_str());
+    }
+
+    // Puts in what {name} and {name:rest} stand for, as tox and Hatch write it. `is` gets both and gives nothing for what it does not know.
+    static std::string filled_braces(const std::string& text, const std::function<std::optional<std::string>(const std::string&, const std::string&)>& is, int depth = 0) {
+        std::string out;
+        for (size_t i = 0; i < text.size() && out.size() < 100000; ++i) {
+            const size_t close = text[i] == '{' && depth < 10 ? end_of_bracket(text, i) : std::string::npos;
+            if (close == std::string::npos) {
+                out += text[i];
+                continue;
+            }
+            const std::string inside = text.substr(i + 1, close - i - 1);
+            const size_t colon = inside.find(':');
+            const auto now = is(inside.substr(0, colon), colon == std::string::npos ? "" : filled_braces(inside.substr(colon + 1), is, depth + 1));
+            out += now ? *now : text.substr(i, close + 1 - i);
+            i = close;
+        }
+        return out;
+    }
+
+    // ---- Hatch
+
+    // hatch run test:unit -k a, hatch env run -e test unit, hatch test. False if it does something else.
+    bool hatch(const Words& words, fs::path dir) {
+        while (!is_file(dir / "pyproject.toml") && !is_file(dir / "hatch.toml") && dir != folder_of(dir)) dir = folder_of(dir);
+        std::string env = variable("HATCH_ENV"), what;
+        size_t i = 0;
+        auto options = [&] {
+            for (; i < words.size() && words[i][0] == '-' && words[i] != "--"; ++i) {
+                if ((words[i] == "-e" || words[i] == "--env") && i + 1 < words.size()) env = words[++i];
+                else if (one_of_these(words[i], {"-p", "--project", "--data-dir", "--cache-dir", "--config", "-i", "--include", "-x", "--exclude", "-py", "--python", "--retries", "--retry-delay", "-f", "--filter"})) ++i;
+            }
+        };
+        options();
+        if (i < words.size() && words[i] == "env") ++i;
+        if (i >= words.size() || (words[i] != "run" && words[i] != "test")) return false;
+        const bool test = words[i++] == "test";
+        options();
+        if (i < words.size() && words[i] == "--") ++i;
+        while (!test && i < words.size() && words[i].size() > 1 && (words[i][0] == '+' || (words[i][0] == '-' && words[i].find('=') != std::string::npos))) ++i;
+        Words asked(words.begin() + static_cast<long>(std::min(i, words.size())), words.end());
+        if (const auto sign = std::find(asked.begin(), asked.end(), "--"); sign != asked.end()) asked.erase(sign);
+
+        const Json project = parse_toml(read_text(dir / "pyproject.toml")), own = parse_toml(read_text(dir / "hatch.toml"));
+        const Json all = own.inside.empty() ? project["tool"]["hatch"] : merged(project["tool"]["hatch"], own);
+        const fs::path file = own.inside.empty() ? dir / "pyproject.toml" : dir / "hatch.toml";
+        if (test) env = "hatch-test", asked.insert(asked.begin(), "run");
+        else if (const size_t colon = asked.empty() ? std::string::npos : asked[0].find(':'); colon != std::string::npos && !asked[0].substr(0, colon).empty()) env = asked[0].substr(0, colon), asked[0].erase(0, colon + 1);
+        if (env.empty()) env = "default";
+        if (all["envs"][env].null) env = env.substr(0, env.find('.'));  // test.py3.12 is one of a matrix
+        // An environment has what the one it is based on has.
+        std::vector<const Json*> from;
+        for (std::string name = env; from.size() < 10;) {
+            const Json& one = all["envs"][name];
+            from.push_back(&one);
+            const std::string base = !one["template"].text.empty() ? one["template"].text : name == "default" || test || one["detached"].text == "true" ? name : "default";
+            if (base == name) break;
+            name = base;
+        }
+        auto scripts = [&](const std::string& name) {
+            for (const Json* one : from)
+                for (const char* kind : {"scripts", "extra-scripts"})
+                    if (const Json& is = (*one)[kind][name]; !is.null) return is.text.empty() ? texts(is) : Words{is.text};
+            const Json& is = all["scripts"][name];
+            if (is.null && test && name == "run") return Words{"pytest{env:HATCH_TEST_ARGS:} {args}"};
+            return is.text.empty() ? texts(is) : Words{is.text};
+        };
+        // One script can name another one, with more behind it.
+        std::function<Words(const std::string&, int)> flat = [&](const std::string& line, int depth) {
+            std::string text = trimmed(line);
+            if (text.rfind("- ", 0) == 0) text = trimmed(text.substr(2));
+            const size_t space = std::min(text.find(' '), text.size());
+            const Words inside = depth < 10 ? scripts(text.substr(0, space)) : Words();
+            if (inside.empty()) return Words{text};
+            Words out;
+            for (const auto& c : inside)
+                for (const auto& one : flat(c, depth + 1))
+                    if (out.size() < 500) out.push_back(depth < 0 ? one : one + text.substr(space));
+            return out;
+        };
+        if (asked.empty()) return true;
+        std::string behind = joined(Words(asked.begin() + 1, asked.end()));
+        if (test && behind.empty()) {
+            for (const Json* one : from)
+                if (behind.empty()) behind = joined(texts((*one)["default-args"]));
+            if (behind.empty()) behind = "tests";
+        }
+        const auto before = variables_;
+        const auto fill = [&](const std::string& text, const std::string& arguments) {
+            return filled_braces(text, [&](const std::string& name, const std::string& rest) -> std::optional<std::string> {
+                if (name == "args") return arguments.empty() ? rest : arguments;
+                if (name == "root") return dir.string();
+                if (name == "/") return "/";
+                if (name == "env_name") return env;
+                const size_t colon = rest.find(':');
+                if (name == "matrix") return colon == std::string::npos ? std::string(1, unknown_) : rest.substr(colon + 1);
+                if (name != "env") return std::nullopt;
+                const std::string is = variable(rest.substr(0, colon));
+                return is.empty() && colon != std::string::npos ? rest.substr(colon + 1) : is;
+            });
+        };
+        for (size_t n = from.size(); n-- > 0;) {
+            for (const auto& [name, value] : (*from[n])["env-vars"].inside) {
+                if ((name == "TZ" || name == "LC_ALL") && value.text.find("{env:" + name) == std::string::npos) pin(name, file);
+                variables_[name] = fill(value.text, "");
+            }
+            // [envs.test.overrides] matrix.zone.env-vars = "TZ=UTC"
+            std::function<void(const Json&, bool)> look = [&](const Json& value, bool in) {
+                for (const std::string name : {"TZ", "LC_ALL"})
+                    if (in && value.text.rfind(name + "=", 0) == 0) pin(name, file);
+                for (const auto& [name, one] : value.inside) look(one, in || name == "env-vars" || name == "set-env-vars");
+            };
+            look((*from[n])["overrides"], false);
+        }
+        const bool script = !scripts(asked[0]).empty();
+        for (const auto& line : script ? flat(asked[0], -1) : Words{joined(asked)}) command(fill(line, script ? behind : ""), dir, shown(file));
+        variables_ = before;
+        return true;
+    }
+
     // ---- nox
 
     void nox(const Words& words, const fs::path& dir) {
         fs::path file = dir / "noxfile.py";
-        Words chosen;
-        bool named = false, listing = false;
+        Words chosen, tags;
+        bool named = false, listing = false, tagging = false;
         for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
             const std::string& w = words[i];
-            if (w[0] == '-') listing = w == "-s" || w == "-e" || w == "--session" || w == "--sessions";
+            if (w[0] == '-') listing = w == "-s" || w == "-e" || w == "--session" || w == "--sessions", tagging = w == "-t" || w == "--tag" || w == "--tags" || w == "-k" || w == "--keywords";
             else if (listing) chosen.push_back(w), named = true;
+            else if (tagging) tags.push_back(w), named = true;
             if ((w == "-f" || w == "--noxfile") && i + 1 < words.size()) file = dir / words[i + 1];
         }
         const std::string text = read_text(file);
+        if (const std::string asked = variable("NOXSESSION"); !named && !asked.empty()) chosen = split(asked, ","), named = true;
         if (!named)
             if (const size_t at = text.find("nox.options.sessions"); at != std::string::npos) chosen = quoted_words(text, at, text.find_first_of("])", at));
         auto starts = [&](const std::string& session) {
@@ -3946,15 +4640,21 @@ private:
                 if (c == session || c.rfind(session + "-", 0) == 0 || c.rfind(session + "(", 0) == 0) return true;  // tests-3.12
             return chosen.empty();
         };
+        for (const auto& c : nox_commands(text, folder_of(file).string(), behind_sign(words), [&](const std::string& name, const std::string& decorators) {
+                 if (!tags.empty()) return std::any_of(tags.begin(), tags.end(), [&](const std::string& t) { return name.find(t) != std::string::npos || decorators.find(t) != std::string::npos || t.find(' ') != std::string::npos; });
+                 return starts(name) && (decorators.find("default=False") == std::string::npos || !chosen.empty());
+             })) {
+            std::string whole;
+            for (const auto& w : c.words) whole += w + " ";
+            if (!has_unknown(c.folder)) command(whole, (folder_of(file) / c.folder).lexically_normal(), shown(file));
+        }
 
         static const std::regex set(R"re((?:['"](TZ|LC_ALL)['"]\s*(:|\]\s*=(?!=))|[(,]\s*(TZ|LC_ALL)\s*(=)(?!=))\s*([^,]*))re");
         static const std::regex own_name(R"re(\bname\s*=\s*['"]([^'"]+)['"])re");
         bool session = false, function = false, runs = true, by_default = true;
         std::string name;
-        fs::path in = dir;
-        size_t at = 0;  // of the line in `text`
         std::istringstream lines(text);
-        for (std::string line; std::getline(lines, line); at += line.size() + 1) {
+        for (std::string line; std::getline(lines, line);) {
             const std::string t = trimmed(line);
             if (t.empty() || t[0] == '#' || t.size() > 4000) continue;
             std::smatch m;
@@ -3968,8 +4668,7 @@ private:
                 function = t.rfind("def ", 0) == 0;
                 if (function) {
                     if (name.empty()) name = trimmed(t.substr(4, t.find('(') - 4));
-                    runs = !session || (starts(name) && (by_default || !chosen.empty()));
-                    in = dir;
+                    runs = !session || !tags.empty() || (starts(name) && (by_default || !chosen.empty()));
                 }
                 if (t[0] != ')') session = false, by_default = true, name.clear();
             }
@@ -3979,14 +4678,6 @@ private:
                 const std::string value = m[5].str();
                 // "if not os.environ.get('TZ'):" stands in front of an assignment that is further in.
                 if (value.find("environ") == std::string::npos && value.find("getenv") == std::string::npos && (function || !assigned || !below)) pin(m[1].str() + m[3].str(), file);
-            }
-            if (const size_t cd = t.find("session.chdir("); cd != std::string::npos)
-                if (const Words to = quoted_words(t, cd); !to.empty()) in = dir / to[0];
-            if (const size_t run = line.find("session.run("); run != std::string::npos) {
-                const std::string args = in_brackets(text, at + run + 11);
-                std::string whole;
-                for (const auto& w : quoted_words(args, 0, args.find("env="))) whole += w + " ";
-                command(whole, in, shown(file));
             }
         }
     }
@@ -5488,12 +6179,33 @@ private:
     void tox(const Words& words, const fs::path& dir) {
         std::vector<std::string> chosen;
         fs::path file;
+        tox_ = {};
+        tox_.from = dir;
+        tox_.behind = behind_sign(words);
+        static const std::set<std::string> verbs = {"run", "r", "run-parallel", "p", "legacy", "le", "list", "l", "config", "c", "devenv", "d", "depends", "de", "quickstart", "q", "exec", "e", "schema"};
+        const bool sign = std::find(words.begin(), words.end(), "--") != words.end();
         for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
             const std::string& w = words[i];
+            auto next = [&](Words& into) {
+                while (i + 1 < words.size() && words[i + 1][0] != '-') into.push_back(words[++i]);
+            };
             if (w == "-e" && i + 1 < words.size()) chosen = expand_braces(words[++i]);
             else if (w.rfind("-e", 0) == 0 && w.size() > 2) chosen = expand_braces(w.substr(2));
             else if ((w == "-c" || w == "--conf") && i + 1 < words.size()) file = dir / words[++i];
+            else if (w == "-m") next(tox_.labels);
+            else if ((w == "-x" || w == "--override") && i + 1 < words.size()) {
+                tox_.over.push_back(words[++i]);
+                while (i + 1 < words.size() && words[i + 1][0] != '-' && words[i + 1].find("env") != 0 && words[i + 1] != "tox") tox_.over.back() += " " + words[++i];
+                // Without its quotes the value is several words.
+                while (i + 2 < words.size() && tox_.over.back().find('=') != std::string::npos && !sign) tox_.over.back() += " " + words[++i];
+                if (i + 1 < words.size() && words[i + 1] != "--" && !sign) tox_.over.back() += " " + words[++i];
+            } else if (one_of_these(w, {"-f", "--workdir", "--work-dir", "--root", "--result-json", "--hashseed", "--installpkg", "--skip-env", "--runner", "--default-runner", "--index-url", "-i", "--develop-pkg"})) ++i;
+            else if (w[0] != '-' && (tox_.exec = i == 0 && (w == "exec" || w == "e"), !(i == 0 && verbs.count(w))) && !sign) tox_.behind.push_back(w);  // before version 4
         }
+        if (chosen.empty()) chosen = expand_braces(variable("TOXENV"));
+        if (tox_.exec) return command(joined(tox_.behind), dir, "");
+        tox_.all = std::count(chosen.begin(), chosen.end(), "ALL") > 0;
+        if (tox_.all) chosen.clear();
         // The first of these that has settings for tox
         std::error_code ec;
         const fs::path in = file.empty() ? dir : file;
@@ -5505,6 +6217,7 @@ private:
         }
         std::string whole = file.string();
         for (const auto& e : chosen) whole += " " + e;
+        whole += "\n" + joined(tox_.behind) + "\n" + joined(tox_.over) + joined(tox_.labels) + dir.string();
         if (!is_file(file) || !once(whole)) return;
         const std::string text = read_text(file);
         if (!ends_with(file.string(), ".toml")) return tox_ini(text, chosen, file);
@@ -5512,6 +6225,36 @@ private:
         const Json& settings = file.filename() == "pyproject.toml" ? all["tool"]["tox"] : all;
         if (const std::string& ini = settings["legacy_tox_ini"].text; !ini.empty()) return tox_ini(ini, chosen, file);
         tox_toml(settings, chosen, file);
+    }
+
+    // What the command line of tox says
+    struct Tox {
+        fs::path from;
+        Words behind, over, labels;
+        bool all = false, exec = false;
+    };
+
+    // One command of tox with all it stands for
+    std::string tox_command(std::string line, const std::string& env, const fs::path& folder, const fs::path& file, const std::map<std::string, std::string>& set, const std::function<std::optional<std::string>(const std::string&, const std::string&)>& other) {
+        while (line.rfind("- ", 0) == 0 || line.rfind("! ", 0) == 0) line = trimmed(line.substr(2));
+        Words given = tox_.behind;
+        if (folder.lexically_normal() != tox_.from.lexically_normal())
+            for (auto& g : given)
+                if (g[0] != '-' && is_there(tox_.from / g)) g = (tox_.from / g).lexically_normal().string();
+        for (size_t at; (at = line.find("[]")) != std::string::npos;) line.replace(at, 2, "{posargs}");
+        return filled_braces(line, [&](const std::string& name, const std::string& rest) -> std::optional<std::string> {
+            if (name == "posargs") return given.empty() ? rest : joined(given);
+            if (name == "envname" || name == "env_name") return env;
+            if (name == "toxinidir" || name == "tox_root") return folder_of(file).string();
+            if (name == "/") return "/";
+            if (name == "env") {
+                const size_t colon = rest.find(':');
+                const auto own = set.find(rest.substr(0, colon));
+                const std::string is = own != set.end() ? own->second : variable(rest.substr(0, colon));
+                return is.empty() && colon != std::string::npos ? rest.substr(colon + 1) : is;
+            }
+            return other(name, rest);
+        });
     }
 
     void tox_environment(const std::string& name) {
@@ -5578,6 +6321,20 @@ private:
         return out;
     }
 
+    // Lines that end with a backslash go on in the next one.
+    static Words whole_lines(const Words& lines) {
+        Words out;
+        bool more = false;
+        for (std::string line : lines) {
+            const bool next = line.back() == '\\';
+            if (next) line = trimmed(line.substr(0, line.size() - 1));
+            if (more) out.back() += " " + line;
+            else out.push_back(line);
+            more = next;
+        }
+        return out;
+    }
+
     void tox_ini(const std::string& text, std::vector<std::string> chosen, const fs::path& file) {
         IniSections sections;
         Words now;  // "[testenv:py-{a,b}]" is two sections
@@ -5606,20 +6363,52 @@ private:
                 }
             }
         }
+        for (const auto& o : tox_.over) {  // -x testenv.set_env=TZ=UTC
+            const size_t equals = o.find('='), dot = o.rfind('.', equals);
+            if (equals == std::string::npos || dot == std::string::npos) continue;
+            const bool more = o[equals - 1] == '+';
+            std::string own = trimmed(o.substr(dot + 1, equals - dot - 1 - more));
+            if (own == "setenv") own = "set_env";
+            Words& lines = sections[o.substr(0, dot)][own];
+            if (!more) lines.clear();
+            lines.push_back(trimmed(o.substr(equals + 1)));
+        }
         if (chosen.empty()) {
             std::string list;
             for (const auto& line : sections["tox"]["envlist"]) list += line + "\n";
             chosen = expand_braces(list);
         }
+        if (tox_.all || !tox_.labels.empty())
+            for (const auto& [name, values] : sections)
+                if (name.rfind("testenv:", 0) == 0 && !std::count(chosen.begin(), chosen.end(), name.substr(8))) chosen.push_back(name.substr(8));
         if (chosen.empty()) chosen.emplace_back("py");
         for (const auto& env : chosen) {
             tox_environment(env);
             auto lines = [&](const std::string& what) { return ini_lines(sections, "testenv:" + env, what, env); };
-            for (const auto& line : lines("set_env")) tox_variable(line, file);
+            if (!tox_.labels.empty() && sections["tox"]["labels"].empty()) {
+                const Words own = split(joined(lines("labels")), ", ");
+                if (std::none_of(own.begin(), own.end(), [&](const std::string& l) { return std::count(tox_.labels.begin(), tox_.labels.end(), l) > 0; })) continue;
+            }
+            std::map<std::string, std::string> set;
+            for (const auto& line : lines("set_env")) {
+                tox_variable(line, file);
+                if (const size_t equals = line.find('='); equals != std::string::npos) set[trimmed(line.substr(0, equals))] = trimmed(line.substr(equals + 1));
+            }
             for (const auto& line : lines("disallow_pass_env"))
                 for (const auto& name : split(line, ", ")) tox_keeps_out(name, file);
-            const Words folder = lines("changedir");
-            for (const auto& line : lines("commands")) command(line, tox_folder(folder.empty() ? "" : folder[0], file), shown(file));
+            const Words to = lines("changedir");
+            const fs::path folder = tox_folder(to.empty() ? "" : to[0], file);
+            // {[other]key} in a line
+            const auto other = [&](const std::string& name, const std::string&) -> std::optional<std::string> {
+                const size_t close = name.find(']');
+                if (name[0] != '[' || close == std::string::npos) return std::nullopt;
+                return joined(ini_lines(sections, name.substr(1, close - 1), name.substr(close + 1), env));
+            };
+            const auto before = variables_;
+            for (const auto& [name, value] : set) variables_[name] = value;
+            for (const char* key : {"commands_pre", "commands", "commands_post"})
+                for (const auto& line : whole_lines(lines(key))) command(tox_command(line, env, folder, file, set, other), folder, shown(file));
+            variables_ = before;
         }
     }
 
@@ -5648,7 +6437,28 @@ private:
         return all["no such key"];
     }
 
+    // ["pytest", { replace = "posargs", default = ["tests"], extend = true }] as one line
+    std::string tox_words(const Json& all, const Json& value, const std::map<std::string, std::string>& set, int depth) const {
+        if (value.inside.empty() || depth > 10) return value.text;
+        const std::string& kind = value["replace"].text;
+        auto of = [&](const Json& one) { return one.null ? "" : tox_words(all, one, set, depth + 1); };
+        if (kind == "posargs") return tox_.behind.empty() ? of(value["default"]) : joined(tox_.behind);
+        if (kind == "env") {
+            const auto own = set.find(value["name"].text);
+            const std::string is = own != set.end() ? own->second : variable(value["name"].text);
+            return is.empty() ? of(value["default"]) : is;
+        }
+        if (kind == "ref") return of(!value["of"].null ? toml_at(all, texts(value["of"])) : all["env"][value["env"].text][value["key"].text]);
+        if (kind == "if") return of(value["then"]) + " " + of(value["else"]);
+        if (!kind.empty()) return std::string(1, unknown_);
+        std::string out;
+        for (const auto& [name, one] : value.inside) out += of(one) + " ";
+        return out;
+    }
+
     void tox_toml(const Json& all, std::vector<std::string> chosen, const fs::path& file) {
+        if (tox_.all || !tox_.labels.empty())
+            for (const auto& [name, table] : all["env"].inside) chosen.push_back(name);
         if (chosen.empty())
             for (const auto& [none, e] : all["env_list"].inside) {
                 if (!e.text.empty()) chosen.push_back(e.text);
@@ -5667,11 +6477,13 @@ private:
             tox_set_env(all, tox_value(all, *env, "set_env"), file, 0);
             for (const auto& out : texts(tox_value(all, *env, "disallow_pass_env"))) tox_keeps_out(out, file);
             const fs::path folder = tox_folder(tox_value(all, *env, "change_dir").text, file);
-            for (const auto& [none, line] : tox_value(all, *env, "commands").inside) {
-                std::string text = line.text;
-                for (const auto& [index, word] : line.inside) text += word.text + " ";
-                command(text, folder, shown(file));
-            }
+            std::map<std::string, std::string> set;
+            for (const auto& [own, value] : tox_value(all, *env, "set_env").inside) set[own] = value.text;
+            const auto before = variables_;
+            for (const auto& [own, value] : set) variables_[own] = value;
+            for (const char* key : {"commands_pre", "commands", "commands_post"})
+                for (const auto& [none, line] : tox_value(all, *env, key).inside) command(tox_command(line.text.empty() ? tox_words(all, line, set, 0) : line.text, name, folder, file, set, [](const std::string&, const std::string&) { return std::nullopt; }), folder, shown(file));
+            variables_ = before;
         }
     }
 
@@ -5696,6 +6508,10 @@ private:
     std::map<std::string, std::string> variables_;  // A=1 in front of the command, and what was exported before
     std::map<std::string, std::string> given_;      // A=1 behind make, which goes to every make below too
     std::string django_settings_;  // DJANGO_SETTINGS_MODULE=... in front of the command
+    static constexpr size_t many_ = 10000, most_ = 60000;  // from there on the ways through a script are put together sooner, and then each function runs once
+    size_t steps_ = 0;                      // commands of the shell that were followed
+    Tox tox_;
+    std::map<size_t, bool> started_;  // the commands so far, and whether they start something
     std::map<std::string, ShellFunction> functions_;  // of the shell that is read right now
     Words printed_;                                   // the commands in $( )
     std::optional<Words> handed_;                      // the arguments of a script that is about to be read
