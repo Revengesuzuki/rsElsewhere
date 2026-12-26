@@ -11,6 +11,7 @@
 #include <functional>
 #include <initializer_list>
 #include <iterator>
+#include <optional>
 #include <set>
 #include <utility>
 
@@ -143,6 +144,7 @@ using Kinds = std::vector<std::string>;
 // Reads one file. What a call hands over is a text such as "0e 2o": the first argument is process.env and
 // the third the TZ from before. The letters are those of Known::of(), and in "0e.env" it is { env: process.env }.
 // The number 99 stands for "this", so "99e.env" is what z.set() gets if process.env is in z.env.
+// The parts of a list are "e.0" and "e.1", and what a Map has under "a" is "e.@a", or "e.@?" if nobody knows the key.
 class JsReader {
 public:
     // What another file hands out under a name, or what a call of it gives
@@ -238,9 +240,9 @@ private:
             if (next > i && (name(next) || own) && (may || is(next - 1, "."))) {
                 next += own;
                 out += (own ? ".#" : ".") + t_[next].text, i = next + 1;
-            } else if (is(next, "[") && t_[next].match == next + 2 && (t_[next + 1].kind == 's' || (name(next + 1) && (is_env(out) || std::isdigit(static_cast<unsigned char>(t_[next + 1].text[0])))))) {
+            } else if (is(next, "[") && t_[next].match == next + 2 && (t_[next + 1].kind == 's' || (name(next + 1) && (is_env(out) || known_.keys.count(t_[next + 1].text) || std::isdigit(static_cast<unsigned char>(t_[next + 1].text[0])))))) {
                 const Token& key = t_[next + 1];
-                out += "." + (key.kind == 's' || !is_env(out) ? key.text : known_.keys.count(key.text) ? "TZ" : "[" + key.text + "]"), i = next + 3;
+                out += "." + (key.kind == 's' || (!is_env(out) && !known_.keys.count(key.text)) ? key.text : known_.keys.count(key.text) ? "TZ" : "[" + key.text + "]"), i = next + 3;
             } else return out;
         }
     }
@@ -313,7 +315,7 @@ private:
 
     void keep(const std::string& own, const Kinds& kinds) {
         for (const auto& kind : kinds)
-            if (kind.size() < 200 && known_.envs.size() < 5000 && (kind[0] == 'e' || kind.size() == 1)) known_.of(kind[0]).insert(own + kind.substr(1));
+            if (kind.size() < 200 && known_.of(kind[0]).size() < 5000 && (one_of(kind.substr(0, 1), {"e", "k", "o"}) || kind.size() == 1)) known_.of(kind[0]).insert(own + kind.substr(1));
     }
 
     // The kinds behind a path such as ".env"
@@ -332,16 +334,168 @@ private:
         return out;
     }
 
+    // ---- lists, Map and Set
+
+    // The key of a Map in an argument, as it stands in a path
+    std::string key_at(size_t i, size_t to) const {
+        if (i < to && argument_end(i, to) == i + 1) {
+            if (name(i) && known_.keys.count(t_[i].text)) return "TZ";
+            if (t_[i].kind == 's' || std::isdigit(static_cast<unsigned char>(t_[i].text[0]))) {
+                std::string out = t_[i].text.substr(0, 50);
+                for (char& c : out)
+                    if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
+                return out;
+            }
+        }
+        return "?";
+    }
+
+    // What a Map has under any key. The number of a part of a list says nothing then.
+    static Kinds values_of(const Kinds& all, const std::string& front) {
+        Kinds out;
+        for (const auto& kind : all)
+            if (kind.compare(1, 2, ".@") == 0) out.push_back(kind[0] + front + kind.substr(std::min(kind.find('.', 2), kind.size())));
+        return out;
+    }
+
+    // [...map] is a list of pairs
+    static Kinds pairs_of(const Kinds& all) {
+        Kinds out = values_of(all, ".0.1");
+        for (const auto& kind : all)
+            if (kind == "t" || kind.compare(1, 5, ".@TZ") == 0) out.push_back("k.0.0");
+            else if (kind.compare(1, 2, ".@") != 0) out.push_back(kind);
+        return out;
+    }
+
+    // What stands under this key, and the value from token `from` to `to`
+    Kinds pair_at(const std::string& key, size_t from, size_t to) {
+        Kinds out;
+        for (const auto& kind : kinds(from, to)) out.push_back(kind[0] + (".@" + key) + kind.substr(1));
+        if (key == "TZ" && value(from, to) == What::set) out.emplace_back("t");
+        return out;
+    }
+
+    // new Map([['a', b]]), new Set([a]), new WeakRef(a)
+    Kinds made_map(const std::string& type, size_t open) {
+        const size_t first = open + 1, to = t_[open].match;
+        if (first >= to) return {};
+        if (type == "Set" || type == "WeakSet") return kinds(first, to);
+        if (type == "WeakRef") return pair_at("?", first, to);
+        Kinds out;
+        if (is(first, "[") && t_[first].match + 1 == to) {
+            for (size_t i = first + 1, end = to - 1; i < end; i = argument_end(i, end) + 1)
+                if (is(i, "[")) {
+                    const size_t close = t_[i].match, comma = argument_end(i + 1, close);
+                    if (comma < close) out = both(out, pair_at(key_at(i + 1, close), comma + 1, argument_end(comma + 1, close)));
+                } else if (is(i, "...")) out = both(out, as_map(kinds(i + 1, argument_end(i, end))));
+            return out;
+        }
+        return as_map(kinds(first, to));
+    }
+
+    // A list of pairs as a Map
+    static Kinds as_map(const Kinds& all) {
+        Kinds out;
+        for (const auto& kind : all) {
+            const size_t second = kind.find('.', 2);
+            if (kind.size() < 3 || kind[1] != '.' || !std::isdigit(static_cast<unsigned char>(kind[2]))) out.push_back(kind);
+            else if (kind[0] == 'k' && second != std::string::npos && kind.substr(second) == ".0") out.emplace_back("t");
+            else if (second != std::string::npos && kind.compare(second, 2, ".1") == 0) out.push_back(kind[0] + std::string(".@?") + kind.substr(second + 2));
+        }
+        return out;
+    }
+
+    // What map.get('a') and other methods of lists, Map and Set give
+    Kinds method(const Kinds& all, const std::string& last, size_t open) {
+        const size_t first = open + 1, to = t_[open].match;
+        if (last == "set" && argument_end(first, to) < to) return both(all, pair_at(key_at(first, to), argument_end(first, to) + 1, to));
+        if (all.empty() && last != "add") return {};
+        if (last == "get") {
+            const std::string key = key_at(first, to);
+            return key == "?" ? values_of(all, "") : both(inside(all, ".@" + key), inside(all, ".@?"));
+        }
+        if (last == "deref") return values_of(all, "");
+        if (last == "values") return both(values_of(all, ".0"), elements_in(all));
+        if (last == "entries" || last == "sort" || last == "reverse" || last == "slice" || last == "filter" || last == "concat" || last == "flat") return all;
+        if (last == "add") {
+            Kinds out = all;
+            for (const auto& kind : lasting(kinds(first, to))) out.push_back(kind[0] + std::string(".0") + kind.substr(1));
+            return out;
+        }
+        return {};
+    }
+
+    static Kinds elements_in(const Kinds& all) {
+        Kinds out;
+        std::copy_if(all.begin(), all.end(), std::back_inserter(out), [](const std::string& kind) { return kind.size() > 2 && std::isdigit(static_cast<unsigned char>(kind[2])); });
+        return out;
+    }
+
+    // Object.entries(a) and its kind
+    std::optional<Kinds> of_object(const std::string& what, size_t open) {
+        if (!one_of(what, {"Object.entries", "Object.keys", "Object.values", "Object.fromEntries", "Array.from"})) return std::nullopt;
+        const Kinds all = kinds(open + 1, argument_end(open + 1, t_[open].match));
+        if (what == "Array.from") return pairs_of(all);
+        Kinds out;
+        if (what == "Object.fromEntries") {
+            for (const auto& kind : as_map(all))
+                if (kind.compare(1, 2, ".@") == 0) out.push_back(kind[0] + ("." + kind.substr(3)));
+                else out.push_back(kind);
+            return out;
+        }
+        const bool keys = what == "Object.keys", entries = what == "Object.entries";
+        for (const auto& kind : all) {
+            const size_t second = std::min(kind.find('.', 2), kind.size());
+            if (!entries && !keys && kind.size() > 1) out.push_back(kind[0] + std::string(".0") + kind.substr(second));
+            if (entries && kind.size() > 1) out.push_back(kind[0] + std::string(".0.1") + kind.substr(second));
+            if ((entries || keys) && (kind == "t" || kind.compare(1, std::string::npos, ".TZ") == 0)) out.emplace_back(keys ? "k.0" : "k.0.0");
+        }
+        return out;
+    }
+
+    // for (const k of ['TZ']), for (const [k, v] of map): what the names in front of "of" are
+    void learn_loop(size_t open) {
+        if (!is(open, "(") || t_[open].match <= open) return;
+        size_t i = open + 1;
+        if (is(i, "const") || is(i, "let") || is(i, "var")) ++i;
+        const size_t of = is(i, "[") || is(i, "{") ? t_[i].match + 1 : i + 1;
+        if (!is(of, "of") || of > t_[open].match) return;
+        const Kinds all = kinds(of + 1, t_[open].match);
+        if (name(i)) {
+            known_.keys.erase(t_[i].text), known_.saved.erase(t_[i].text);
+            return keep(t_[i].text, elements(all));
+        }
+        if (is(i, "{")) return;
+        const Kinds pair = elements(pairs_of(all));
+        size_t number = 0;
+        for (size_t k = i + 1, end = t_[i].match; k < end; k = argument_end(k, end) + 1, ++number)
+            if (name(k)) {
+                known_.keys.erase(t_[k].text), known_.saved.erase(t_[k].text);
+                keep(t_[k].text, inside(pair, "." + std::to_string(number)));
+            }
+    }
+
+    // Where "a.b(c)[0]" starts, of which the last token is in front of `end`
+    size_t start_of(size_t end) const {
+        size_t i = end;
+        while (i > 0) {
+            if ((is(i - 1, ")") || is(i - 1, "]")) && t_[i - 1].match < i - 1) {
+                i = t_[i - 1].match;
+                if (i > 0 && (name(i - 1) || is(i - 1, ")") || is(i - 1, "]")) && !one_of(t_[i - 1].text, {"return", "of", "in", "await", "case"})) continue;
+            } else if (name(i - 1)) --i;
+            else break;
+            if (i == 0 || !is(i - 1, ".")) break;
+            --i;
+        }
+        return i > 0 && is(i - 1, "new") ? i - 1 : i;
+    }
+
     // Fields of objects, parts of lists and what functions give, if process.env is in there
     void learn_kept(size_t i, size_t to) {
-        if (is(i, "of") && i > 1 && name(i - 1) && !is(i - 1, "}")) {  // for (const e of [process.env])
-            size_t open = i;
-            while (open > 0 && open + 4 > i && !is(open, "(")) --open;
-            if (is(open, "(") && open > 0 && (is(open - 1, "for") || is(open - 1, "await")) && t_[open].match > i) keep(t_[i - 1].text, elements(kinds(i + 1, t_[open].match)));
-            return;
-        }
+        if (is(i, "for")) return learn_loop(is(i + 1, "await") ? i + 2 : i + 1);
+        if ((is(i, "set") || is(i, "add")) && is(i + 1, "(") && i > 1 && is(i - 1, ".") && name(i - 2)) return keep(left_of(i - 1), method({}, t_[i].text, i + 1));
         if (is(i, "push") && is(i + 1, "(") && i > 1 && is(i - 1, ".") && name(i - 2)) {
-            for (const auto& kind : envs_in(kinds(i + 2, t_[i + 1].match))) keep(left_of(i - 1), {"e.0" + kind.substr(1)});
+            for (const auto& kind : lasting(kinds(i + 2, t_[i + 1].match))) keep(left_of(i - 1), {kind[0] + std::string(".0") + kind.substr(1)});
             return;
         }
         if (is(i, "default") && i > 0 && is(i - 1, "export")) return keep("default", kinds(i + 1, expression_end(i + 1, to)));
@@ -360,6 +514,8 @@ private:
             if (field[0] != '#')
                 for (const auto& [at, own] : classes_)
                     if (at < i && i < t_[at].match) keep(own + "." + field, all);
+        } else if (is(i - 1, "]") && t_[i - 1].match + 2 == i - 1 && t_[i - 1].match > 0 && (t_[i - 2].text == "TZ" || known_.keys.count(t_[i - 2].text))) {
+            if (const std::string own = left_of(t_[i - 1].match); !own.empty()) keep(own + ".TZ", all);  // saved[k] = process.env[k]
         } else if (const std::string own = left_of(i); !own.empty()) {
             keep(own, all);
         }
@@ -476,6 +632,10 @@ private:
 
     // What the call with its ( at `open` gives. `receiver` is what stands in front of the last dot.
     Kinds result_at(const std::string& callee, size_t open, bool makes, const Kinds& receiver = {}) {
+        if (makes && one_of(callee, {"Map", "Set", "WeakMap", "WeakSet", "WeakRef"}) && !functions_.count(callee)) return made_map(callee, open);
+        if (const auto all = of_object(callee, open)) return *all;
+        if (const size_t dot = callee.rfind('.'); dot != std::string::npos && one_of(callee.substr(dot + 1), {"get", "set", "add", "values", "entries", "deref", "sort", "reverse", "slice", "filter", "concat", "flat"}))
+            if (const Kinds own = method(both(receiver, whole(callee.substr(0, dot))), callee.substr(dot + 1), open); !own.empty()) return both(own, result_of(callee, with_this(given(open), callee, receiver), makes));
         return callee == "require" ? Kinds() : result_of(callee, with_this(given(open), callee, receiver), makes);
     }
 
@@ -491,7 +651,15 @@ private:
     Kinds held(const std::string& what) const {
         Kinds out;
         if (minified_) return out;  // where every name stands for a hundred things
-        for (auto e = known_.envs.lower_bound(what + "."); e != known_.envs.end() && e->rfind(what + ".", 0) == 0 && out.size() < 20; ++e) out.push_back("e" + e->substr(what.size()));
+        for (const auto& [kind, names] : {std::pair("e", &known_.envs), {"k", &known_.keys}, {"o", &known_.saved}})
+            for (auto e = names->lower_bound(what + "."); e != names->end() && e->rfind(what + ".", 0) == 0 && out.size() < 20; ++e) out.push_back(kind + e->substr(what.size()));
+        return out;
+    }
+
+    // The same, and whether it is an object with a new TZ
+    Kinds whole(const std::string& what) const {
+        Kinds out = held(what);
+        if (known_.tables.count(what)) out.emplace_back("t");
         return out;
     }
 
@@ -533,6 +701,7 @@ private:
         for (const size_t from = i; i < to; ++i) {
             if (t_[i].kind == '.' && one_of(t_[i].text, {",", ";", ")", "]", "}"})) return i;
             if (i > from && breaks(i)) return i;
+            if (is(i, "new") && name(i + 1) && is(i + 2, "<")) i = std::max(i + 1, behind_generic(i + 2, to));
             if (t_[i].kind == '.' && t_[i].match > i) i = t_[i].match;
         }
         return to;
@@ -594,7 +763,7 @@ private:
 
     void run(const Function& f, const Region& region, const std::string& given = "") {
         Known before;
-        const bool changes = !given.empty() || std::any_of(known_.envs.begin(), known_.envs.end(), [&](const std::string& e) { return names_argument(f, e); });
+        const bool changes = !given.empty() || std::any_of(known_.envs.begin(), known_.envs.end(), [&](const std::string& e) { return names_argument(f, e); }) || std::any_of(known_.keys.begin(), known_.keys.end(), [&](const std::string& e) { return names_argument(f, e); });
         if (changes) before = known_, take(f, given);
         if (!given.empty()) learn_names(f.body, f.end);
         if (is(f.body, "{")) walk(f.body + 1, t_[f.body].match, region);
@@ -618,8 +787,10 @@ private:
 
     // Where the , behind an argument stands, or the end
     size_t argument_end(size_t i, size_t to) const {
-        for (; i < to && !is(i, ","); ++i)
+        for (; i < to && !is(i, ","); ++i) {
+            if (is(i, "new") && name(i + 1) && is(i + 2, "<")) i = std::max(i + 1, behind_generic(i + 2, to));  // new Map<string, string>()
             if (t_[i].kind == '.' && t_[i].match > i) i = t_[i].match;
+        }
         return std::min(i, to);
     }
 
@@ -646,8 +817,11 @@ private:
         if (is(from, "[") && t_[from].match < to) {
             size_t number = 0;
             for (size_t i = from + 1, end = t_[from].match; i < end && number < 100; i = argument_end(i, end) + 1, ++number)
-                for (const auto& kind : kinds(i, argument_end(i, end))) out.push_back(kind[0] + ("." + std::to_string(number)) + kind.substr(1));
-            return envs_in(out);
+                if (is(i, "...")) {
+                    for (const auto& kind : elements_in(pairs_of(kinds(i + 1, argument_end(i, end))))) out.push_back(kind);
+                } else
+                    for (const auto& kind : kinds(i, argument_end(i, end))) out.push_back(kind[0] + ("." + std::to_string(number)) + kind.substr(1));
+            return behind(lasting(out), "", t_[from].match + 1, to);
         }
         if (is(from, "{") && t_[from].match < to) {
             for (size_t i = from + 1, end = t_[from].match; i < end; ++i) {
@@ -684,24 +858,7 @@ private:
         if (is(from, "(") && from < to) {
             // get(), get().env and new Zone(process.env).use(b)
             out = result_at(what, from, makes);
-            std::string callee = what;
-            for (from = t_[from].match + 1; from < to;) {
-                if (is(from, "!")) ++from;
-                if (is(from, "(")) return {};
-                if (!is(from, ".") && !is(from, "?.") && !is(from, "[")) return {};
-                size_t at = is(from, "[") ? from : from + 1;
-                if (is(at, "[")) {
-                    if (t_[at].match != at + 2) return {};
-                    out = inside(out, "." + t_[at + 1].text), from = at + 3;
-                    continue;
-                }
-                if (!name(at)) return {};
-                callee += "." + t_[at].text;
-                from = at + 1;
-                if (is(from, "(")) out = result_at(callee, from, false, out), from = t_[from].match + 1;
-                else out = inside(out, "." + t_[at].text);
-            }
-            return out;
+            return behind(out, what, t_[from].match + 1, to);
         }
         if (from < to || makes) return {};
         if (is_env(what)) out.push_back("e");
@@ -711,6 +868,34 @@ private:
         else if (known_.keys.count(what)) out.push_back("k");
         else if (what == "process" || what == "globalThis.process") out.push_back("e.env");
         return both(out, held(what));
+    }
+
+    // The same after .a, [0] and .get() behind it
+    Kinds behind(Kinds out, std::string callee, size_t from, size_t to) {
+        while (from < to) {
+            if (is(from, "!")) ++from;
+            if (from >= to) break;
+            if (!is(from, ".") && !is(from, "?.") && !is(from, "[")) return {};
+            size_t at = is(from, "[") ? from : from + 1;
+            if (is(at, "[")) {
+                if (t_[at].match != at + 2) return {};
+                out = inside(out, "." + t_[at + 1].text), from = at + 3;
+                continue;
+            }
+            if (!name(at)) return {};
+            callee += "." + t_[at].text;
+            from = behind_generic(at + 1, to);
+            if (is(from, "(") && from < to) out = result_at(callee, from, false, out), from = t_[from].match + 1;
+            else out = inside(out, "." + t_[at].text);
+        }
+        return out;
+    }
+
+    // Those that can be in a list
+    static Kinds lasting(const Kinds& all) {
+        Kinds out;
+        std::copy_if(all.begin(), all.end(), std::back_inserter(out), [](const std::string& kind) { return one_of(kind.substr(0, 1), {"e", "k", "o"}); });
+        return out;
     }
 
     static Kinds envs_in(const Kinds& all) {
@@ -759,6 +944,7 @@ private:
                 const auto usual = sign < stop ? kinds(sign + 1, stop) : std::vector<std::string>();
                 for (char kind : {'e', 'k', 't'})
                     if (!std::count(usual.begin(), usual.end(), std::string(1, kind))) known_.of(kind).erase(own);
+                for (auto* names : {&known_.keys, &known_.saved}) std::erase_if(*names, [&](const std::string& n) { return n.rfind(own + ".", 0) == 0; });
                 if (handed == by_number.end()) return;
                 for (const auto& kind : handed->second)
                     if (path.empty()) {
@@ -766,7 +952,16 @@ private:
                         if (field) known_.of(kind[0]).insert("this." + own + kind.substr(1));
                     } else if (kind.compare(1, path.size(), path) == 0 && (kind.size() == path.size() + 1 || kind[path.size() + 1] == '.')) known_.of(kind[0]).insert(own + kind.substr(path.size() + 1));
             };
-            if (name(i)) call_it(i, end, "");
+            if (is(i, "...") && name(i + 1)) {  // (...keys)
+                for (const auto& [n, all] : by_number)
+                    if (const size_t at = static_cast<size_t>(std::atoi(n.c_str())); at >= number && at < 99)
+                        for (const auto& kind : lasting(all)) keep(t_[i + 1].text, {kind[0] + ("." + std::to_string(at - number)) + kind.substr(1)});
+            } else if (name(i)) call_it(i, end, "");
+            else if (is(i, "[")) {
+                size_t part = 0;
+                for (size_t k = i + 1, close = t_[i].match; k < close; k = argument_end(k, close) + 1, ++part)
+                    if (name(k)) call_it(k, argument_end(k, close), "." + std::to_string(part));
+            }
             else if (is(i, "{"))
                 for (size_t k = i + 1, close = t_[i].match; k < close; ++k) {
                     const size_t next = argument_end(k, close);
@@ -839,6 +1034,9 @@ private:
                     else group(i, region), i = t.match + 1;
                     continue;
                 }
+                // [...set][0].TZ = 'UTC'
+                if (is(i, "[") && t.match > i && is(t.match + 1, "[") && t_[t.match + 1].match == t.match + 3 && is(t.match + 4, ".") && is(t.match + 5, "TZ"))
+                    if (const Kinds of = kinds(i, t.match + 4); std::count(of.begin(), of.end(), "e")) zone(i, t.match + 6, to, region);
                 ++i;  // The inside of { and [ belongs to the same region.
                 continue;
             }
@@ -859,6 +1057,15 @@ private:
                 if (i < to && is(i, "{")) i = t_[i].match + 1;
                 continue;
             }
+            if (t.text == "for") learn_loop(is(i + 1, "await") ? i + 2 : i + 1);
+            if (t.text == "for" && is(i + 1, "(")) {
+                // for (const k in process.env) delete process.env[k]
+                const size_t close = t_[i + 1].match, body = is(close + 1, "{") ? close + 2 : close + 1;
+                size_t at = i + 2;
+                while (at < close && !is(at, "in") && !is(at, "of")) ++at;
+                size_t all = is(at, "of") && is(at + 1, "Object") && is(at + 3, "keys") ? at + 5 : at + 1, gone = body + 1;
+                if (at + 1 < close && (is(at, "in") || all == at + 5) && name(all) && is_env(chain(all)) && is(body, "delete") && name(gone) && chain(gone) == "process.env.[" + t_[at - 1].text + "]") add(region, What::set);
+            }
             if (one_of(t.text, {"for", "while", "switch", "catch", "with", "return", "await", "new", "typeof", "void", "else", "do", "try", "finally", "const", "let", "var", "class", "extends", "static", "public", "private", "protected", "readonly", "default"}) && !is(i + 1, "=>")) {
                 ++i;
                 continue;
@@ -870,6 +1077,12 @@ private:
             if (t.text == "delete") {
                 size_t at = i + 1;
                 if (name(at) && is_tz(chain(at))) add(region, What::set);  // The country is gone then.
+                else if (const size_t end = expression_end(i + 1, to); is(at, "(") && end > i + 3) {  // delete map.get('env').TZ
+                    const bool brackets = is(end - 1, "]") && t_[end - 1].match + 2 == end - 1;
+                    const size_t last = brackets ? end - 3 : end - 2;
+                    if ((t_[end - 1 - brackets].text == "TZ" || (brackets && known_.keys.count(t_[end - 2].text))) && (brackets || is(last, ".")))
+                        if (const Kinds of = kinds(i + 1, last); std::count(of.begin(), of.end(), "e")) add(region, What::set);
+                }
                 i = at;
                 continue;
             }
@@ -903,8 +1116,10 @@ private:
             if (is(i - 1, "(") && one_of(last_part(*callee), {"forEach", "map", "filter", "every", "some", "flatMap"})) {
                 // [process.env].forEach((e) => ...)
                 const size_t dot = i > 3 ? i - 3 : 0;
-                Kinds list = callee->find('.') == std::string::npos ? Kinds() : held(callee->substr(0, callee->rfind('.')));
-                if (is(dot, ".") && dot > 0 && is(dot - 1, "]")) list = kinds(t_[dot - 1].match, dot);
+                Kinds list = callee->find('.') == std::string::npos ? Kinds() : whole(callee->substr(0, callee->rfind('.')));
+                if (is(dot, ".") && dot > 0 && (is(dot - 1, "]") || is(dot - 1, ")"))) list = kinds(start_of(dot), dot);
+                for (const auto& kind : values_of(list, "")) handed += (handed.empty() ? "0" : " 0") + kind;
+                if (std::any_of(list.begin(), list.end(), [](const std::string& kind) { return kind == "t" || kind.compare(1, 5, ".@TZ") == 0; })) handed += handed.empty() ? "1k" : " 1k";
                 for (const auto& kind : elements(list)) handed += (handed.empty() ? "0" : " 0") + kind;
             }
             return run(f, given, handed);
@@ -1025,6 +1240,8 @@ private:
                 add(region, What::call, what + "()", given(before));
                 continue;
             }
+            if (is(i, "!") && is(i + 1, ".")) ++i;
+            if (is(i, "[") && t_[i].match == i + 2 && (t_[i + 1].text == "TZ" || known_.keys.count(t_[i + 1].text)) && std::count(receiver.begin(), receiver.end(), "e")) return zone(from, i + 3, to, region);
             // it.skipIf(a).each([b])('name', () => {})
             while (i + 1 < to && (is(i, ".") || is(i, "?.")) && name(i + 1)) {
                 if (t_[i + 1].text == "TZ" && std::count(receiver.begin(), receiver.end(), "e")) return zone(from, i + 2, to, region);  // get().TZ = 'UTC'
@@ -1067,11 +1284,13 @@ private:
     }
 
     // Whether this value is a new time zone, the one from before, or (call) the country
-    What value(size_t from, size_t end) const {
+    What value(size_t from, size_t end) {
         while (is(from, "(")) ++from;
         if (from < end && name(from)) {
             size_t i = from;
             if (is_old(chain(i))) return What::restore;
+            if (is(i, "(") && !quiet_)
+                if (const Kinds of = kinds(from, end); std::count(of.begin(), of.end(), "o")) return What::restore;  // saved.get('TZ')
         }
         for (size_t i = from; i < end; ++i)
             if (name(i)) {
@@ -1103,6 +1322,8 @@ private:
                 add(region, What::restore);
             } else if (name(i) && known_.tables.count(t_[i].text)) {
                 add(region, What::set);
+            } else if (const Kinds from = name(i) ? kinds(i, argument_end(i, end)) : Kinds(); std::count(from.begin(), from.end(), "t") || std::count(from.begin(), from.end(), "o.TZ")) {
+                add(region, std::count(from.begin(), from.end(), "t") ? What::set : What::restore);
             } else {
                 for (; i < end; ++i)
                     if (t_[i].text == "TZ" && is(i + 1, ":")) {
@@ -1269,6 +1490,7 @@ void JsFiles::look_at(const std::vector<fs::path>& files) {
             continue;
         }
         const std::string code = text_of(file);
+        if (code.find("delete process.env[") != std::string::npos) sets.push_back(file.string());  // all of them
         for (size_t at = 0; (at = code.find("TZ", at)) != std::string::npos; at += 2)
             if ((at == 0 || !in_name(code[at - 1])) && (at + 2 >= code.size() || !in_name(code[at + 2]))) {
                 sets.push_back(file.string());
