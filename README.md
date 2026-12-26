@@ -122,7 +122,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.5.9
+- uses: Revengesuzuki/rsElsewhere@v2.5.10
   with:
     command: npm test
 ```
@@ -137,16 +137,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.5.9-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.5.10-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.5.9-linux-x86_64.tar.gz
-sudo install rselsewhere-2.5.9-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.5.10-linux-x86_64.tar.gz
+sudo install rselsewhere-2.5.10-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.5.9-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.5.10-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -336,11 +336,11 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - Turborepo, Nx and Wireit do the same. rsElsewhere stops when a test task came from their cache. Put `TURBO_FORCE=true` or `NX_SKIP_NX_CACHE=true` in front of `rselsewhere`. With Wireit, name the test tool itself.
 - Bazel gives the tests variables of its own. Add `--test_env=TZ --test_env=LC_ALL`, or rsElsewhere refuses the command.
 - If one command starts several test tools, all of those [it was tried with](#what-it-can-check) are compared. Of any other, only the exit code of the whole command tells, so a new failure there goes unnoticed when that code is the same at home.
-- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env.TZ` changed in only one test, in a function that gets `process.env` handed to it, in a function that another function made, in a package that the test uses, in a file that is imported under a name only Vite knows, or in a test that AVA runs; `projects` of Jest and Vitest outside of the folder of their configuration, if only code knows the path; targets of Nx that a plugin of your own makes; a folder that a script or a function in the shell gets as `$1`; tasks of Rake that come from a gem; an `include` in `CMakePresets.json` with a `$penv{}` that a Makefile or a script sets; a `.env` file that wins through a library other than dotenv for Node.js and Ruby, python-dotenv, environs, django-environ, godotenv and dotenvy, or through one that is loaded outside of the folder where the tests start; a time zone that a single test, a base class or a file further down the line sets.
+- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env.TZ` changed in only one test, in a package that the test uses, in a file that is imported under a name only Vite knows, or in a function that gets `process.env` from another function, from a list or from a field of an object; `projects` of Jest and Vitest outside of the folder of their configuration, if only code knows the path; targets of Nx that a plugin of your own makes; in the shell, a folder that stands in `declare -A` or `local -n`, or in a variable that you set before you start rsElsewhere; tasks of Rake that come from a gem; an `include` in `CMakePresets.json` with a `$penv{}` that a Makefile or a script sets; a `.env` file that wins through a library other than dotenv for Node.js and Ruby, python-dotenv, environs, django-environ, godotenv and dotenvy, or through one that is loaded outside of the folder where the tests start; a time zone that a single test, a base class or a file further down the line sets.
 - If code puts together the `projects` of Jest or Vitest, as in `names.map(...)`, every configuration below that folder counts, also one that is not in the list. For `^target` in Nx every other project counts if `nx.json` has a plugin that is not one of Nx's own for JavaScript. So the report can say `NOT APPLIED` although your tests saw the setting. Then start the test tool itself in the package you want to check.
 - If `$(shell ...)` in a Makefile gives names that only running it could tell, every target counts that such a name would fit. If a `.env` file sets `TZ`, it counts as soon as any file below the folder where the tests start lets it win, also one that no test uses. There too, the report can say `NOT APPLIED` although your tests saw the setting. Name the target you want to check, or take `TZ` out of the `.env` file for the run.
-- If a file with JavaScript tests sets `process.env.TZ` for all tests in it, itself or through what it imports, those tests never see the time zone of a country. With Mocha, tape, uvu and Jasmine all files share one process, so that can go for every file, and the time zone counts as not checked. With `node --test`, Vitest, tap and borp it goes for that file only. The report then names it and still says `passed` for the others. In Jest it changes nothing. If Mocha runs such tests last, the ones before them did see the setting, and the report is too careful.
-- If only running a program could tell which folder `make -C` or `cd` goes to, as in `$(MAKE) -C $(shell ./next.sh)`, every folder of the project counts that would fit. There, the report can say `NOT APPLIED` although your tests saw the setting. Then start `make` in the folder you want to check.
+- If a file with JavaScript tests sets `process.env.TZ` for all tests in it, itself or through what it imports, those tests never see the time zone of a country. With Mocha, tape, uvu and Jasmine all files share one process, so that can go for every file, and the time zone counts as not checked. With `node --test`, Vitest, tap, borp and AVA it goes for that file only. The report then names it and still says `passed` for the others. In Jest it changes nothing, and neither does it in AVA, unless it runs with `--no-worker-threads` or is older than version 4. If Mocha runs such tests last, the ones before them did see the setting, and the report is too careful.
+- If only running a program could tell which folder `make -C` or `cd` goes to, as in `$(MAKE) -C $(shell ./next.sh)`, or if a script reads the name from somewhere, as in `ls | while read d`, every folder of the project counts that would fit. There, the report can say `NOT APPLIED` although your tests saw the setting. Then start `make` in the folder you want to check.
 - If only some of the packages of a workspace, or of a Go module, set `TZ`, the time zone counts as not checked for all of them. Run rsElsewhere in the other packages. The same goes for the tests of CTest and Meson. There you can name the tests to run, or leave out the ones that set it with `ctest -E name`.
 - NUnit reports a failure in `OneTimeTearDown` as a warning, and `swift test` on Linux says nothing about one in a `tearDown` of the whole class. Neither command counts it as a failure, so rsElsewhere shows `passed`.
 - `mix test --stale`, sbt's `testQuick`, `pytest --lf` and `--testmon`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` leave out tests on the second run, so they are refused.
