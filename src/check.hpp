@@ -77,6 +77,8 @@ struct Baseline {
     std::map<std::string, std::set<std::string>> numbers;
     std::map<std::string, long> ran_by, failed_by;  // see TestResults
     std::set<std::string> beside;        // with "#" for the numbers
+    std::vector<std::string> own_zone;  // files with tests that set a time zone for themselves
+    size_t test_files = 0;              // and how many files there are
     int exit_codes[2] = {0, 0};
 };
 

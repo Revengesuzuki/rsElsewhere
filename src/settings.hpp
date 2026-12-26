@@ -104,13 +104,16 @@ struct Pinned {
     std::string language, zone;
     bool bun = false;  // for pinned_by_files(): "bun test" runs the tests, and not Node.js
     std::vector<std::string> tox = {};  // for pinned_by_files(): the environments that tox runs
+    // for pinned_by_files(): the files with JavaScript tests that set a time zone for themselves alone, and how many files there are
+    std::vector<std::string> own_zone = {};
+    size_t test_files = 0;
 };
 Pinned pinned_by_build(const std::filesystem::path& dir);
 // The same for "TZ=UTC npm test" and, if the tests run in Java, for -Duser.timezone in the command.
 Pinned pinned_by_command(const std::vector<std::string>& command, bool jvm);
 
 // The same for the files the command leads to: scripts of package.json, also in the packages of a workspace,
-// Makefiles, tox.ini and what configures Jest and Vitest. Names the file. What it cannot read for sure it leaves out.
+// Makefiles, tox.ini, what configures Jest and Vitest, and tests that set process.env.TZ. Names the file. What it cannot read for sure it leaves out.
 Pinned pinned_by_files(const std::vector<std::string>& command, const std::filesystem::path& dir);
 
 // The version of tox if it is one of those that keep our settings from the tests, whatever we ask. Else empty.
