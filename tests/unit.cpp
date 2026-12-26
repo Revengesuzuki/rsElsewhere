@@ -1952,7 +1952,9 @@ static void options_behind_a_script() {
             std::ofstream(dir / file) << text;
         }
         const Pinned p = pinned_by_files({"sh", "-c", command}, dir);
-        return found == (!p.zone.empty() ? "all" : p.own_zone.empty() ? "none" : "one");
+        const std::string is = !p.zone.empty() ? "all" : p.own_zone.empty() ? "none" : "one";
+        if (is != found) std::cerr << command << ": " << is << " and not " << found << ", zone '" << p.zone << "', " << p.own_zone.size() << " of " << p.test_files << " files\n";
+        return is == found;
     };
     for (const std::string to : {"npm test -- ", "npm run --silent test -- ", "npm run test ", "yarn test ", "yarn test -- ", "yarn run test ", "pnpm test ", "pnpm run test ", "bun run test ", "bun run test -- ", "node --run test -- "}) CHECK(is("none", "node --test", to + "test/b.test.js") && is("all", "node --test", to + "test/a.test.js") && is("one", "node --test", to));
     for (const std::string to : {"npm test -- ", "yarn test ", "pnpm test ", "bun run test "}) {
