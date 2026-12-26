@@ -1900,6 +1900,90 @@ static void arguments_of_the_shell() {
     for (const std::string script : {"run() {", "case $1 in", "if", "while [", "function", "function a {", "A=(", "for d", "sh -c '$1", "${1", "${1:", "$(", "esac", "getopts", "while getopts", "a() (", "shift 9", "set --", "I=if\n$I x; then y; fi", "C=case\n$C a in a) b;; esac", "I=while\n$I [ $1 ]; do shift; done", "F=function\n$F a { b; }"}) CHECK(!found(script, "sh t.sh r", ""));
 }
 
+// process.env in a field, in a list or from a function
+static void zone_in_objects() {
+    const TempDir tmp;
+    int at = 0;
+    auto sets = [&](const std::string& code, const std::string& helper = "", const std::string& end = "js") {
+        const auto dir = tmp.path() / ("o" + std::to_string(++at));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / ("a.test." + end)) << code << "\n";
+        if (!helper.empty()) std::ofstream(dir / "h.js") << helper << "\n";
+        const Pinned p = pinned_by_files({"node", "--test"}, dir);
+        CHECK(p.own_zone.empty());
+        return !p.zone.empty();
+    };
+    const std::string z = "class Z {\n  constructor(e) { this.env = e }\n  set() { this.env.TZ = 'UTC' }\n  get() { return this.env.TZ }\n}\n";
+    for (const std::string code : {"new Z(process.env).set()", "const z = new Z(process.env)\nz.set()", "const z = new Z(process.env)\nbefore(() => z.set())", "let z\nbefore(() => { z = new Z(process.env); z.set() })", "const y = new Z({})\nconst z = new Z(process.env)\ny.get()\nz.set()", "class Y extends Z {}\nnew Y(process.env).set()", "class Y extends Z { constructor(e) { super(e) } }\nnew Y(process.env).set()"}) CHECK(sets(z + code));
+    for (const std::string code : {"new Z({}).set()", "new Z({ ...process.env }).set()", "const z = new Z(process.env)\nz.get()", "const y = new Z({})\nconst z = new Z(process.env)\ny.set()\nz.get()"}) CHECK(!sets(z + code));
+    CHECK(sets("const { Z } = require('./h')\nnew Z(process.env).set()", z + "module.exports = { Z }") && sets("const { Z } = require('./h')\nconst z = new Z(process.env)\nbefore(() => z.set())", z + "module.exports = { Z }") && !sets("const { Z } = require('./h')\nnew Z({}).set()", z + "module.exports = { Z }"));
+    const std::string uses = "  set() { this.env.TZ = 'UTC' }\n}\n";
+    CHECK(sets("class Z {\n  env = process.env\n" + uses + "new Z().set()") && !sets("class Z {\n  env = { ...process.env }\n" + uses + "new Z().set()") && sets("class Z {\n  #env\n  constructor(e) { this.#env = e }\n  set() { this.#env.TZ = 'UTC' }\n}\nnew Z(process.env).set()") && sets("class Z { static env = process.env }\nZ.env.TZ = 'UTC'") && sets("class Z {\n  get env() { return process.env }\n" + uses + "new Z().set()"));
+    CHECK(sets("class Z {\n  use(e) { this.env = e; return this }\n" + uses + "new Z().use(process.env).set()") && sets("class Z {\n" + uses + "const z = new Z()\nz.env = process.env\nz.set()") && sets("class Z {\n  constructor(o) { this.env = o.env }\n" + uses + "new Z({ env: process.env }).set()") && sets("class Z {\n  constructor(e) { this.env = e; this.set() }\n" + uses + "new Z(process.env)"));
+    CHECK(sets("class Z {\n  constructor(private readonly env: Env) {}\n  set(z: string): void { this.env.TZ = z }\n}\nnew Z(process.env).set('UTC')", "", "ts") && sets("class Z {\n  private readonly env: any = process.env\n  set(z: string): void { this.env!.TZ = z }\n}\nnew Z().set('UTC')", "", "ts") && sets("const o: { env: any } = { env: process.env }\no.env.TZ = 'UTC'", "", "ts") && sets("const get = (): NodeJS.ProcessEnv => process.env\nget().TZ = 'UTC'", "", "ts"));
+    // Objects, lists and choices
+    for (const std::string code : {"const o = { env: process.env }\no.env.TZ = 'UTC'", "const o = { a: { env: process.env } }\no.a.env.TZ = 'UTC'", "const o = {}\no.env = process.env\no.env.TZ = 'UTC'", "const o = { env: process.env, set() { this.env.TZ = 'UTC' } }\no.set()", "const o = { env: process.env }\nconst { env: e } = o\ne.TZ = 'UTC'", "const o = { env: process.env }\nfunction set(x) { x.env.TZ = 'UTC' }\nset(o)", "const p = process\np.env.TZ = 'UTC'", "const p = require('node:process')\np.env.TZ = 'UTC'",
+                                   "for (const e of [process.env]) e.TZ = 'UTC'", ";[process.env].forEach((e) => { e.TZ = 'UTC' })", "const l = [{}, process.env]\nl.forEach((e) => { e.TZ = 'UTC' })", "const l = [process.env]\nl[0].TZ = 'UTC'", "const [a, b] = [{}, process.env]\nb.TZ = 'UTC'", "const l = []\nl.push(process.env)\nl[0].TZ = 'UTC'", "const e = o.env || process.env\ne.TZ = 'UTC'", "const e = o.env ?? process.env\ne.TZ = 'UTC'", "const e = a ? process.env : {}\ne.TZ = 'UTC'", ";(o.env || process.env).TZ = 'UTC'",
+                                   "function set(e, z) { e.TZ = z }\nset.apply(null, [process.env, 'UTC'])", "function set(e, z) { e.TZ = z }\nReflect.apply(set, null, [process.env, 'UTC'])", "function set(e, z) { e.TZ = z }\nset(...[process.env, 'UTC'])"})
+        CHECK(sets(code));
+    for (const std::string code : {"const o = { env: {} }\no.env.TZ = 'UTC' // process", "const l = [{}, process.env]\nl[0].TZ = 'UTC'", "for (const e of [{}]) e.TZ = 'UTC' // process", "const l = [process.env]\nfor (const e of l) f(e.TZ)", "const e = process.env && {}\ne.TZ = 'UTC'"}) CHECK(!sets(code));
+    // What a function or a file gives
+    for (const std::string code : {"get().TZ = 'UTC'", "const e = get()\ne.TZ = 'UTC'", "function set(e) { e.TZ = 'UTC' }\nset(get())", "Object.assign(get(), { TZ: 'UTC' })"}) CHECK(sets("const get = () => process.env\n" + code) && !sets("const get = () => ({ ...process.env })\n" + code) && sets("const { get } = require('./h')\n" + code, "exports.get = () => { const e = process.env; return e }"));
+    CHECK(sets("const same = (e) => e\nsame(process.env).TZ = 'UTC'") && sets("const make = () => ({ env: process.env })\nmake().env.TZ = 'UTC'") && !sets("const get = () => process.env\nif (get().TZ === 'UTC') f()"));
+    CHECK(sets("const { env } = require('./h')\nenv.TZ = 'UTC'", "exports.env = process.env") && sets("import { env as e } from './h.js'\ne.TZ = 'UTC'", "const { env } = process\nexport { env }") && sets("import e from './h.js'\ne.TZ = 'UTC'", "export default process.env") && sets("import * as h from './h.js'\nh.e.TZ = 'UTC'", "export { env as e } from 'node:process'") && sets("const h = require('./h')\nh.env.TZ = 'UTC'", "module.exports = { env: process.env }") && sets("const e = require('./h')\ne.TZ = 'UTC'", "module.exports = process.env") && !sets("const { env } = require('./h')\nenv.TZ = 'UTC'", "exports.env = { ...process.env }"));
+    // Files that a program made, with the same short names everywhere
+    std::string made = "process.env.A;";
+    for (int i = 0; i < 4000; ++i) made += "function a(b,c){return a(b.c||c,{c:b,d:[c,a(b)]})}a.b=a(process.env,a).c;";
+    CHECK(!sets("// TZ\n" + made) && sets("process.env.TZ = 'UTC'\n" + made));
+}
+
+// npm test -- a, and what other tools hand to a script
+static void options_behind_a_script() {
+    const TempDir tmp;
+    int at = 0;
+    using Files = std::map<std::string, std::string>;
+    // Which of a.test.js, which sets TZ, and b.test.js sees the country: "none" of them has lost it, "one" or "all"
+    auto is = [&](const std::string& found, const std::string& script, const std::string& command, const Files& more = {}) {
+        const auto dir = tmp.path() / ("p" + std::to_string(++at));
+        Files files = {{"package.json", "{\"scripts\": {\"test\": \"" + script + "\"}}"}, {"test/a.test.js", "process.env.TZ = 'UTC'\n"}, {"test/b.test.js", ""}, {"set.js", "process.env.TZ = 'UTC'\n"}, {"o.config.js", "module.exports = { globalSetup: './set.js' }\n"}};
+        for (const auto& [file, text] : more) files[file] = text;
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((dir / file).parent_path());
+            std::ofstream(dir / file) << text;
+        }
+        const Pinned p = pinned_by_files({"sh", "-c", command}, dir);
+        return found == (!p.zone.empty() ? "all" : p.own_zone.empty() ? "none" : "one");
+    };
+    for (const std::string to : {"npm test -- ", "npm run --silent test -- ", "npm run test ", "yarn test ", "yarn test -- ", "yarn run test ", "pnpm test ", "pnpm run test ", "bun run test ", "bun run test -- ", "node --run test -- "}) CHECK(is("none", "node --test", to + "test/b.test.js") && is("all", "node --test", to + "test/a.test.js") && is("one", "node --test", to));
+    for (const std::string to : {"npm test -- ", "yarn test ", "pnpm test ", "bun run test "}) {
+        CHECK(is("none", "vitest run", to + "--pool=threads") && is("one", "vitest run", to + "--reporter dot") && is("all", "jest", to + "--config o.config.js") && is("all", "jest", to + "--globalSetup ./set.js") && is("all", "mocha test/b.test.js", to + "--require ./set.js") && is("one", "ava", to + "--no-worker-threads") && is("none", "ava --no-worker-threads", to + "test/b.test.js"));
+        const Files two = {{"t.sh", "cd \"$1\"\nmake\n"}, {"s/Makefile", "all:\n\tTZ=UTC jest\n"}, {"r/Makefile", "all:\n\tjest\n"}};
+        CHECK(is("all", "sh t.sh", to + "s", two) && is("none", "sh t.sh", to + "r", two) && is("all", "echo a && sh ./t.sh", to + "s", two));
+    }
+    // npm keeps options for itself up to "--".
+    CHECK(is("one", "ava", "npm test -- --no-worker-threads") && is("none", "ava", "npm test --no-worker-threads") && is("all", "mocha test/b.test.js", "npm test --file ./set.js") && is("one", "node --test", "npm test --loglevel error") && is("none", "vitest run", "npm t -- --pool threads"));
+    // Yarn hands on the "--" since version 2 and pnpm since 10, or behind "run". Vitest and AVA do not look behind it.
+    const Files berry = {{".yarnrc.yml", ""}};
+    auto version = [](const char* v) { return Files{{"node_modules/.modules.yaml", std::string("packageManager: pnpm@") + v + "\n"}}; };
+    CHECK(is("none", "ava", "yarn test -- --no-worker-threads", berry) && is("one", "ava", "yarn test --no-worker-threads", berry) && is("one", "ava", "yarn test -- --no-worker-threads") && is("none", "ava", "yarn test -- --no-worker-threads", {{"package.json", R"({"packageManager": "yarn@4.1.0", "scripts": {"test": "ava"}})"}}));
+    CHECK(is("one", "ava", "pnpm test -- --no-worker-threads", version("9.1.0")) && is("none", "ava", "pnpm test -- --no-worker-threads", version("10.2.0")) && is("one", "ava", "pnpm test -- --no-worker-threads") && is("none", "ava", "pnpm run test -- --no-worker-threads"));
+    CHECK(is("all", "mocha test/b.test.js", "pnpm test -r ./set.js"));
+    // Only the script itself gets them, and not "pretest".
+    CHECK(is("one", "", "npm test -- --no-worker-threads", {{"package.json", R"({"scripts": {"pretest": "mocha", "test": "ava"}})"}, {"test/a.test.js", "describe('a', () => {\n  before(() => { process.env.TZ = 'UTC' })\n  after(() => { process.env.TZ = old })\n})\nconst old = process.env.TZ\n"}}));
+    // One package of a workspace, Lerna, Turborepo, Nx and npm-run-all
+    const Files web = {{"web/package.json", R"({"name": "web", "scripts": {"test": "ava", "build": "ava"}})"}, {"web/a.test.js", "process.env.TZ = 'UTC'\n"}, {"web/b.test.js", ""}, {"test/a.test.js", ""}, {"pnpm-workspace.yaml", "packages:\n  - web\n"}, {"lerna.json", R"({"packages": ["web"]})"}};
+    auto with = [&](Files more) { return more.insert(web.begin(), web.end()), more; };
+    const std::string root = R"({"workspaces": ["web"], "scripts": {"test": "ava"}})";
+    for (const std::string command : {"npm test -w web -- ", "npm -w web test -- ", "yarn workspace web test ", "yarn workspace web run test ", "pnpm --filter web test ", "pnpm -r test ", "npm test -ws -- ", "npx lerna run test -- "}) CHECK(is("one", "", command + "--no-worker-threads", with({{"package.json", root}})) && is("none", "", command, with({{"package.json", root}})));
+    const std::string turbo = R"({"tasks": {"test": {"dependsOn": ["build"]}, "build": {}}})";
+    CHECK(is("one", "", "turbo run test -- --no-worker-threads", with({{"package.json", root}, {"turbo.json", turbo}})) && is("none", "", "turbo run test -- --no-worker-threads", with({{"package.json", root}, {"turbo.json", turbo}, {"web/package.json", R"({"name": "web", "scripts": {"test": "x", "build": "ava"}})"}})));
+    const Files nx = with({{"package.json", root}, {"nx.json", "{}"}, {"web/project.json", R"({"name": "web", "targets": {"unit": {"command": "ava web", "dependsOn": ["pre"]}, "pre": {"command": "ava"}, "alone": {"executor": "nx:run-commands", "options": {"command": "ava web", "forwardAllArgs": false}}}})"}});
+    CHECK(is("one", "", "nx unit web --no-worker-threads", nx) && is("one", "", "nx run web:unit -- --no-worker-threads", nx) && is("one", "", "nx run-many -t unit -p web --skip-nx-cache --no-worker-threads", nx) && is("none", "", "nx unit web --verbose", nx) && is("none", "", "nx alone web --no-worker-threads", nx) && is("one", "", "nx test web --no-worker-threads", nx));
+    const Files executor = with({{"package.json", root}, {"nx.json", "{}"}, {"web/vite.config.mjs", "export default {}\n"}, {"web/project.json", R"({"name": "web", "targets": {"unit": {"executor": "@nx/vitest:test", "options": {"configFile": "web/vite.config.mjs"}}, "old": {"executor": "@nx/vite:test"}}})"}});
+    CHECK(is("one", "", "nx unit web", executor) && is("one", "", "nx old web", executor) && is("none", "", "nx unit web --pool=threads", executor) && is("none", "", "nx unit web --testFiles=b.test", executor));
+    CHECK(is("one", "", "run-s 'unit -- --no-worker-threads' lint", {{"package.json", R"({"scripts": {"unit": "ava", "lint": "x"}})"}}) && is("none", "", "run-s unit lint", {{"package.json", R"({"scripts": {"unit": "ava", "lint": "x"}})"}}));
+}
+
 int main() {
     countries();
     junit();
@@ -1940,6 +2024,8 @@ int main() {
     zone_in_functions();
     zone_in_ava();
     arguments_of_the_shell();
+    zone_in_objects();
+    options_behind_a_script();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
