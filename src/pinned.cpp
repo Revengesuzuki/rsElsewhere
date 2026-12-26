@@ -1072,11 +1072,22 @@ private:
         return name;
     }
 
+    // Behind "--" Vitest and AVA look at nothing, and the others only at names of files.
+    static Words without_end_of_options(const std::string& tool, Words words) {
+        const auto sign = std::find(words.begin(), words.end(), "--");
+        if (sign == words.end() || !one_of_these(tool, {"vitest", "ava", "mocha", "_mocha", "jest", "tap", "tape", "jasmine", "uvu", "borp"})) return words;
+        Words names;
+        if (tool != "vitest" && tool != "ava") std::copy_if(sign, words.end(), std::back_inserter(names), [](const std::string& w) { return w[0] != '-'; });
+        words.erase(sign, words.end());
+        words.insert(words.end(), names.begin(), names.end());
+        return words;
+    }
+
     // Goes on with what this word starts. False if it is none of the tools below.
     bool start(const Words& words, size_t i, const fs::path& dir) {
         const std::string tool = tool_name(words[i]);
-        const Words rest(words.begin() + static_cast<long>(i) + 1, words.end());
-        if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1], false), true;
+        const Words rest = without_end_of_options(tool, Words(words.begin() + static_cast<long>(i) + 1, words.end()));
+        if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1], false, rest.size() > 3 && rest[2] == "--" ? Words(rest.begin() + 3, rest.end()) : Words()), true;
         if (tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") return package_manager(tool, rest, dir), true;
         if (tool == "xargs") {
             // "ls | xargs -n1 make -C" adds what it reads, or puts it where {} stands.
@@ -1108,8 +1119,17 @@ private:
             return true;
         }
         if (tool == "npm-run-all" || tool == "run-s" || tool == "run-p") {
-            for (const auto& w : rest)
-                if (w[0] != '-') script(dir, w);
+            // Also "test -- --watch" in quotes
+            for (size_t i = 0; i < rest.size(); ++i) {
+                if (rest[i][0] == '-') continue;
+                const std::string& name = rest[i];
+                Words more;
+                if (i + 1 < rest.size() && rest[i + 1] == "--") {
+                    const auto scripts = package_scripts(read_text(dir / "package.json"));
+                    for (++i; i + 1 < rest.size() && std::none_of(scripts.begin(), scripts.end(), [&](const auto& s) { return s.first == rest[i + 1]; });) more.push_back(rest[++i]);
+                }
+                script(dir, name, true, more);
+            }
             return true;
         }
         if (tool == "dotenv" || tool == "dotenv-cli" || tool == "env-cmd" || tool == "dotenvx" || tool == "godotenv") return with_file(tool == "dotenv-cli" ? "dotenv" : tool, rest, dir);
@@ -1157,8 +1177,8 @@ private:
 
     // ---- package.json
 
-    // False when there is no such script. npm-run-all takes "test:*".
-    bool script(const fs::path& dir, const std::string& name, bool around = true) {
+    // False when there is no such script. npm-run-all takes "test:*". `more` is what "npm test -- a" puts behind it.
+    bool script(const fs::path& dir, const std::string& name, bool around = true, const Words& more = {}) {
         const size_t star = name.find('*');
         const auto scripts = package_scripts(read_text(dir / "package.json"));
         around = around && star == std::string::npos && std::any_of(scripts.begin(), scripts.end(), [&](const auto& s) { return s.first == name; });
@@ -1168,7 +1188,8 @@ private:
             // "npm test" also runs pretest and posttest.
             if (!own && !(around && (key == "pre" + name || key == "post" + name))) continue;
             any |= own;
-            if (once((dir / "package.json").string() + " " + key)) command(body, dir, shown(dir / "package.json"));
+            const std::string behind = own && !more.empty() ? " " + joined(more) : "";
+            if (once((dir / "package.json").string() + " " + key + behind)) command(body + behind, dir, shown(dir / "package.json"));
         }
         return any;
     }
@@ -1217,8 +1238,57 @@ private:
         return named.empty() ? all : named;
     }
 
-    void everywhere(const fs::path& dir, const std::string& which, const std::string& name) {
-        for (const auto& p : packages(dir, which)) script(p, name);
+    void everywhere(const fs::path& dir, const std::string& which, const std::string& name, const Words& more) {
+        for (const auto& p : packages(dir, which)) script(p, name, true, more);
+    }
+
+    // The words behind "--"
+    static Words behind_sign(const Words& words) {
+        const auto sign = std::find(words.begin(), words.end(), "--");
+        return sign == words.end() ? Words() : Words(sign + 1, words.end());
+    }
+
+    // The first number in "packageManager": "pnpm@9.1.0" of this project, or 0. Yarn 1 has no .yarnrc.yml.
+    static int manager_version(const std::string& tool, const fs::path& dir) {
+        std::error_code ec;
+        for (fs::path at = dir.lexically_normal();; at = at.parent_path()) {
+            const std::string text = read_text(at / "package.json");
+            if (const size_t is = text.find("\"" + tool + "@"); is != std::string::npos && text.find("packageManager") < is) return std::atoi(text.c_str() + is + tool.size() + 2);
+            if (tool == "yarn" && is_file(at / ".yarnrc.yml")) return 4;
+            const std::string installed = tool == "pnpm" ? read_text(at / "node_modules/.modules.yaml") : "";
+            if (const size_t is = installed.find("pnpm@"); is != std::string::npos) return std::atoi(installed.c_str() + is + 5);
+            if (at == at.parent_path() || fs::exists(at / ".git", ec)) return 0;
+        }
+    }
+
+    // What the script gets of the words behind its name. npm keeps options for itself up to "--". The others hand on
+    // everything, Yarn since version 2 and pnpm also the "--". There can be two ways if the version is not known.
+    static std::vector<Words> handed_on(const std::string& tool, const Words& words, size_t from, bool run, const fs::path& dir) {
+        const Words behind(words.begin() + static_cast<long>(std::min(from, words.size())), words.end());
+        if (tool == "npm") {
+            // It does not know the options of the script. "npm test --file a.js" hands on only a.js.
+            static const std::set<std::string> with_value = {"-w", "--workspace", "-C", "--prefix", "--loglevel", "--script-shell", "--registry", "--userconfig", "--globalconfig", "--cache", "--node-options", "--omit", "--include", "-c", "--call"};
+            Words out;
+            for (size_t i = 0; i < behind.size(); ++i) {
+                const std::string& w = behind[i];
+                if (w == "--") {
+                    out.insert(out.end(), behind.begin() + static_cast<long>(i) + 1, behind.end());
+                    break;
+                }
+                if (w[0] != '-') out.push_back(w);
+                else if (with_value.count(w)) ++i;
+            }
+            return {out};
+        }
+        const size_t sign = static_cast<size_t>(std::find(behind.begin(), behind.end(), "--") - behind.begin());
+        if (sign == behind.size() || (sign > 0 && (tool != "pnpm" || run))) return {behind};
+        Words without = behind;
+        without.erase(without.begin() + static_cast<long>(sign));
+        if (tool == "bun") return {without};
+        const int version = manager_version(tool, dir);
+        if (tool == "yarn") return {version > 1 ? behind : without};
+        if (run || version > 9) return {behind};
+        return version > 0 ? std::vector<Words>{without} : std::vector<Words>{without, behind};
     }
 
     void package_manager(const std::string& tool, const Words& words, fs::path dir) {
@@ -1226,7 +1296,15 @@ private:
         bool several = false, run = false, only_one = false;
         std::vector<std::string> which, plain;
         size_t rest = words.size();
-        for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
+        bool before = false;  // whether "several" stood in front of the name
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (plain.empty()) before = several;
+            if (words[i] == "--") {
+                if (run && plain.empty()) continue;  // "npm run -- test"
+                break;
+            }
+            // From here on the words belong to the script. "pnpm test" took options behind its name up to version 9.
+            if (!plain.empty() && !npm && plain[0] != "exec" && (run || tool != "pnpm")) break;
             const std::string& w = words[i];
             const size_t equals = w.find('=');
             const std::string option = w.substr(0, equals);
@@ -1234,7 +1312,7 @@ private:
             if (option == "--prefix" || option == "-C" || option == "--cwd" || option == "--dir") dir = (dir / value()).lexically_normal();
             else if (option == "-w" && !npm) continue;  // the root, for pnpm
             else if (option == "-w" || option == "--workspace" || option == "--filter" || option == "-F" || option == "--filter-prod") several = true, which.push_back(value());
-            else if (w == "-ws" || w == "--workspaces" || w == "-r" || w == "--recursive") several = true;
+            else if (w == "-ws" || w == "--workspaces" || (!npm && (w == "-r" || w == "--recursive"))) several = true;
             else if (w[0] == '-') continue;
             else if (plain.empty() && !run && (w == "run" || w == "run-script")) run = true;
             else if (plain.empty() && !run && tool == "yarn" && w == "workspaces") several = true;
@@ -1250,15 +1328,23 @@ private:
         std::string name = plain[0];
         if (!run && (name == "t" || name == "tst") && (npm || tool == "pnpm")) name = "test";
         if (!run && (npm ? name != "test" && name != "exec" : tool == "bun" && name == "test" && !several)) return;  // "bun test" runs no script
+        const std::vector<Words> ways = handed_on(tool, words, rest + 1, run, dir);
         if (several) {
             if (which.empty()) which.emplace_back();
-            if (tool == "pnpm" && !which[0].empty()) {
-                const std::vector<Package> all = graph_of(packages(dir, ""));
-                for (const size_t i : filtered(all, which, dir)) script(all[i].folder, name);
-                return;
+            for (const Words& more : ways) {
+                if (tool == "pnpm" && !which[0].empty()) {
+                    const std::vector<Package> all = graph_of(packages(dir, ""));
+                    for (const size_t i : filtered(all, which, dir)) script(all[i].folder, name, true, more);
+                    continue;
+                }
+                for (const auto& one : which) everywhere(dir, one.find_first_of("*!.[{^") == std::string::npos || one.rfind("./", 0) == 0 ? one : "", name, more);
             }
-            for (const auto& one : which) everywhere(dir, one.find_first_of("*!.[{^") == std::string::npos || one.rfind("./", 0) == 0 ? one : "", name);
-        } else if (!script(dir, name) && !run) {
+            // Since version 10, "pnpm test -r a.js" means the -r of the test tool.
+            if (tool != "pnpm" || before) return;
+        }
+        bool there = false;
+        for (const Words& more : ways) there |= script(dir, name, true, more);
+        if (!there && !run) {
             // "yarn jest" and "npm exec jest" start the program of that name.
             const size_t from = name == "exec" ? rest + 1 : rest;
             for (size_t i = from; i < words.size(); ++i) {
@@ -1367,7 +1453,7 @@ private:
         const std::vector<Package> all = graph_of(packages(dir, ""));
         std::string chosen;
         for (const size_t i : filtered(all, filters, dir)) {
-            for (const auto& n : names) script(all[i].folder, n);
+            for (const auto& n : names) script(all[i].folder, n, true, behind_sign(words));
             chosen += "," + all[i].name;
         }
         if (is_file(dir / "nx.json") && !names.empty()) {
@@ -1442,9 +1528,10 @@ private:
                 for (const size_t i : chosen)
                     if (i != top || !files[top]["tasks"]["//#" + n].null) add(i, n);
         }
+        const size_t named = todo.size();  // The tasks that these need get no "-- a".
         for (size_t t = 0; t < todo.size() && t < 20000; ++t) {
             const auto [in, task] = todo[t];
-            script(all[in].folder, task);
+            script(all[in].folder, task, true, t < named ? behind_sign(words) : Words());
             std::vector<const Json*> settings;
             settings_of(in, task, settings, 0);
             for (const char* kind : {"dependsOn", "with"})
@@ -1477,6 +1564,7 @@ private:
     };
     struct NxRun {
         bool alone = false;  // nx --excludeTaskDependencies
+        Words more;          // what the next target gets from the command line
         std::map<std::string, const NxProject*> up;  // the project that asked for "^target" first, where nothing says what uses what
         std::map<const NxProject*, std::vector<const NxProject*>> uses;
         std::map<std::string, const NxProject*> imported;  // "@x/web", as the code names a project
@@ -1515,7 +1603,7 @@ private:
 
     // nx test app, nx run app:test:ci, nx run-many -t test lint -p app, nx affected -t test
     void nx(const Words& words, const fs::path& dir) {
-        Words targets, wanted, without;
+        Words targets, wanted, without, more;
         std::string verb, configuration;
         for (size_t i = 0; i < words.size() && words[i] != "--"; ++i) {
             const std::string& w = words[i];
@@ -1533,14 +1621,22 @@ private:
                 Words one;
                 values(one);
                 if (!one.empty()) configuration = one[0];
-            } else if (w[0] == '-') continue;
-            else if (verb.empty()) verb = w;
-            else if (verb == "run") {
+            } else if (w[0] == '-') {
+                // Everything that Nx does not know goes to the target.
+                static const std::set<std::string> own = {"--parallel", "--maxParallel", "--skip-nx-cache", "--skipNxCache", "--disableNxCache", "--disableRemoteCache", "--skipRemoteCache", "--verbose", "--output-style", "--outputStyle", "--runner", "--batch", "--nx-bail", "--nxBail", "--nxIgnoreCycles", "--base", "--head", "--files", "--uncommitted",
+                                                          "--untracked", "--all", "--graph", "--dte", "--tui", "--no-tui", "--tuiAutoExit", "--excludeTaskDependencies", "--exclude-task-dependencies", "--skipSync"};
+                if (!own.count(option)) more.push_back(w);
+                else if (one_of_these(w, {"--parallel", "--base", "--head", "--files", "--output-style", "--outputStyle", "--runner"}) && i + 1 < words.size() && words[i + 1][0] != '-') ++i;
+            } else if (verb.empty()) verb = w;
+            else if (verb == "run" && targets.empty()) {
                 const size_t colon = w.find(':');
                 wanted.push_back(w.substr(0, colon));
                 if (colon != std::string::npos) targets.push_back(w.substr(colon + 1));
             } else if (verb != "run-many" && verb != "affected" && wanted.empty()) wanted.push_back(w);
+            else more.push_back(w);
         }
+        const Words last = behind_sign(words);
+        more.insert(more.end(), last.begin(), last.end());
         NxRun before;  // a target can start nx again
         std::swap(before, nx_);
         nx_.alone = std::any_of(words.begin(), words.end(), [](const std::string& w) { return w == "--excludeTaskDependencies" || w == "--exclude-task-dependencies"; });
@@ -1557,18 +1653,22 @@ private:
         for (const auto& p : all) {
             const bool in = wanted.empty() ? many || here == all.end() || &*here == &p : nx_chosen(p, wanted, root);
             if (!in || (!without.empty() && nx_chosen(p, without, root))) continue;
+            auto start_it = [&, &p = p](const std::string& name, const std::string& with) {
+                nx_.more = more;
+                nx_target(settings, root, all, p, name, with);
+            };
             for (const auto& t : targets) {
                 if (t.find('*') != std::string::npos) {
                     for (const auto& [own, value] : p.targets.inside)
-                        if (fits_glob(own, t)) nx_target(settings, root, all, p, own, configuration);
+                        if (fits_glob(own, t)) start_it(own, configuration);
                     for (const auto& [own, text] : package_scripts(read_text(p.folder / "package.json")))
-                        if (fits_glob(own, t)) nx_target(settings, root, all, p, own, configuration);
+                        if (fits_glob(own, t)) start_it(own, configuration);
                     continue;
                 }
                 // "app:test:ci" is the target "test:ci", or else "test" with the configuration "ci".
                 const size_t colon = verb == "run" ? t.find_last_of(':') : std::string::npos;
-                if (colon == std::string::npos || nx_has(p, t)) nx_target(settings, root, all, p, t, configuration);
-                else nx_target(settings, root, all, p, t.substr(0, colon), t.substr(colon + 1));
+                if (colon == std::string::npos || nx_has(p, t)) start_it(t, configuration);
+                else start_it(t.substr(0, colon), t.substr(colon + 1));
             }
         }
         std::swap(before, nx_);
@@ -1634,7 +1734,9 @@ private:
     }
 
     void nx_target(const Json& settings, const fs::path& root, const std::vector<NxProject>& all, const NxProject& p, const std::string& name, const std::string& asked) {
-        if (!once("nx " + p.folder.string() + ":" + name + ":" + asked)) return;
+        const Words more = std::exchange(nx_.more, {});  // not for the targets that this one needs
+        const std::string behind = more.empty() ? "" : " " + joined(more);
+        if (!once("nx " + p.folder.string() + ":" + name + ":" + asked + behind)) return;
         const Json& target = p.targets[name];
         const Json defaults = nx_defaults(settings["targetDefaults"], root, p, name, target);
         const std::string executor = !target["executor"].null ? target["executor"].text : defaults["executor"].text;
@@ -1665,7 +1767,7 @@ private:
         bool starts = false;
         auto run = [&](const Json& c, const fs::path& where) {
             const std::string text = !c.text.empty() ? c.text : c["command"].text;
-            if (!text.empty()) starts = true, command(filled(text), cwd.lexically_normal(), shown(where));
+            if (!text.empty()) starts = true, command(filled(text) + (option("forwardAllArgs").first->text == "false" ? "" : behind), cwd.lexically_normal(), shown(where));
         };
         run(target["command"], file);
         if (target["command"].null) run(defaults["command"], root / "nx.json");
@@ -1675,25 +1777,28 @@ private:
             for (const auto& [index, one] : value->inside)
                 if (index.empty()) run(one, where);
         }
-        if (executor == "nx:run-script") return void(script(p.folder, option("script").first->text.empty() ? name : option("script").first->text));
+        if (executor == "nx:run-script") return void(script(p.folder, option("script").first->text.empty() ? name : option("script").first->text, true, more));
         if (starts) return;
 
         const std::string config = option("jestConfig").first->text + option("configFile").first->text;
         const std::string runner = ends_with(executor, ":jest") ? "jest" : ends_with(executor, ":vitest") || executor == "@nx/vite:test" || executor == "@nx/vitest:test" ? "vitest" : "";
         if (!runner.empty()) {
-            if (!config.empty()) return config_file(root / filled(config), (root / filled(config)).parent_path(), runner, 0);
-            return config_in(p.folder, runner);
+            if (config.empty()) return test_config(runner, more, p.folder);
+            vitest_.clear();
+            config_file(root / filled(config), (root / filled(config)).parent_path(), runner, 0);
+            if (runner == "vitest") vitest_tests(more, p.folder);
+            return;
         }
         if (!executor.empty() && executor != "nx:noop") return;
         if (executor == "nx:noop") return;
-        if (script(p.folder, name)) return;
+        if (script(p.folder, name, true, more)) return;
         // The plugins make a target from the configuration of the test tool.
         for (const auto& [index, plugin] : settings["plugins"].inside) {
             const std::string which = plugin.text.empty() ? plugin["plugin"].text : plugin.text;
             const bool jest = which == "@nx/jest/plugin" || which == "@nx/jest";
             if (!jest && which != "@nx/vite/plugin" && which != "@nx/vitest" && which != "@nx/vitest/plugin") continue;
             const std::string called = plugin["options"][jest ? "targetName" : "testTargetName"].text;
-            if ((called.empty() ? "test" : called) == name) config_in(p.folder, jest ? "jest" : "vitest");
+            if ((called.empty() ? "test" : called) == name) test_config(jest ? "jest" : "vitest", more, p.folder);
         }
     }
 
@@ -1878,6 +1983,7 @@ private:
             const std::string value = equals != std::string::npos ? words[i].substr(equals + 1) : more ? words[i + 1] : "";
             if ((option == "--config" || option == "-c") && !value.empty()) files.push_back(start / value);
             if ((option == (tool == "jest" ? "--rootDir" : "--root") || (option == "-r" && tool == "vitest")) && !value.empty()) dir = (start / value).lexically_normal();
+            if (option == "--globalSetup" && tool == "jest" && !value.empty()) config_file(start / value, start, tool, 1);
             if (option == "--workspace" && tool == "vitest") lists.push_back(start / value);
             if (option == "--project" && tool == "vitest") only_projects_.push_back(value);
             if (option == "--projects" && tool == "jest") {
@@ -2654,6 +2760,7 @@ private:
         Words names = arguments_of(words, {"--config", "-c", "--root", "-r", "--project", "--pool", "--reporter", "--outputFile", "--dir", "--environment", "-t", "--testNamePattern", "--maxWorkers", "--minWorkers", "--shard", "--testTimeout", "--hookTimeout",
                                            "--bail", "--retry", "--exclude", "--mode", "--workspace", "--logHeapUsage", "--changed"});
         if (!names.empty() && (names[0] == "run" || names[0] == "watch" || names[0] == "dev" || names[0] == "related")) names.erase(names.begin());
+        if (const std::string file = option(words, {"--testFiles"}); !file.empty()) names.push_back(file);  // of @nx/vitest:test
         const auto all = vitest_;
         for (const auto& unit : all) {
             // One that only lists the others has no tests of its own.

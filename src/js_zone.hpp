@@ -30,6 +30,7 @@ struct JsZone {
     std::map<std::string, std::pair<std::string, std::string>> names;
     // back = useZone(env) is back -> ("useZone()", what it is given), and { back } = useZone(env) is back -> "useZone().back".
     std::map<std::string, std::pair<std::string, std::string>> results;
+    std::map<std::string, std::string> instances;  // z = new Zone() is z -> Zone
     std::vector<std::string> handed_on;  // export * from 'm', export { a } from 'm'
 };
 
@@ -72,6 +73,7 @@ private:
         std::string name, given;
         Scope scope;
     };
+    JsReader& reader_of(const std::filesystem::path& file);
     const JsZone& read(const std::filesystem::path& file, const Scope& scope);
     JsEffect of_function(const Function& f);
     Function find(const Function& called, int depth);
@@ -83,6 +85,9 @@ private:
     std::set<std::string> seen_;     // files that were read
     std::set<std::string> touched_;  // those where TZ is set, there or in a file they import
     std::map<std::string, std::shared_ptr<JsReader>> readers_;
+    std::map<std::string, bool> mentions_;  // whether "process" stands in a file
+    std::map<std::string, size_t> ways_;    // how often a function of a file was read again
+    int asking_ = 0;
     std::map<std::string, JsZone> zones_;
     std::map<std::string, JsEffect> effects_;
     std::map<std::string, std::filesystem::path> found_, scopes_;
