@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.12
+
+- Fixed: folders in the variables of a shell script. `declare -A`, `local -n` and `~+/a` were not read, but neither were `local -r dir=a`, `[ -n "$1" ] && dir=$1`, a list with quotes in it, a function that ends in an `if`, or a loop with `break`. A variable that a function calls `local` changed the one outside. In all of these the report could say `passed` although a script had set the time zone. rsElsewhere now goes through every way that a script can take, and keeps apart what `&&`, `||` and `|` do. Of 253 scripts I wrote for this, 2.5.11 got 146 wrong as `passed`, and now it is none.
+- Fixed: `process.env` in a `Map`, `Set` or `WeakRef`, and names of variables in a list, as in `for (const name of ['TZ', 'LANG']) delete process.env[name]`. Of 98 ways to write it, 2.5.11 missed 70, and now it is one, a `WeakMap` with an object as its key.
+- Fixed: what stands behind `--` for tox and nox, and what they have for it by default, as in `{posargs:tests}` or `session.posargs or ["tests"]`. rsElsewhere also reads `commands_pre`, `{env:NAME}`, labels and `-x` of tox, and the variables, conditions, loops and functions of a `noxfile.py`.
+- New: rsElsewhere reads the scripts and variables of Hatch, for `hatch run` and `hatch test`. I compared 353 commands with what tox 3 and 4, nox and Hatch do. 2.5.11 got 160 of them wrong as `passed`, and now it is none.
+- I also went through about 8200 commands of npm packages and Go projects and 2200 of 360 Python packages. Five of them get a new warning, all for tests of Django, which sets a time zone by itself.
+
 ## 2.5.11
 
 - Fixed: options behind a script were not read, as in `npm test -- --config other.config.js`, `yarn test --no-worker-threads` or `pnpm test test/a.test.js`. If they brought a time zone of their own, the report said `passed`, and if they left out the only test that sets one, it was too careful. rsElsewhere now hands them on the way npm, Yarn, pnpm, Bun, `node --run`, Lerna, Turborepo, Nx and npm-run-all do. I compared 859 commands with what npm 10, Yarn 1 and 4, pnpm 8 and 12 and Bun do. 2.5.10 got 302 of them wrong as `passed`, and now it is none.
