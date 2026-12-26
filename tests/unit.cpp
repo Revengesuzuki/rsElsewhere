@@ -11,6 +11,7 @@
 
 #include "check.hpp"
 #include "json.hpp"
+#include "paths.hpp"
 #include "summary.hpp"
 
 using namespace rse;
@@ -1983,10 +1984,22 @@ static void options_behind_a_script() {
     CHECK(is("one", "", "nx unit web --no-worker-threads", nx) && is("one", "", "nx run web:unit -- --no-worker-threads", nx) && is("one", "", "nx run-many -t unit -p web --skip-nx-cache --no-worker-threads", nx) && is("none", "", "nx unit web --verbose", nx) && is("none", "", "nx alone web --no-worker-threads", nx) && is("one", "", "nx test web --no-worker-threads", nx));
     const Files executor = with({{"package.json", root}, {"nx.json", "{}"}, {"web/vite.config.mjs", "export default {}\n"}, {"web/project.json", R"({"name": "web", "targets": {"unit": {"executor": "@nx/vitest:test", "options": {"configFile": "web/vite.config.mjs"}}, "old": {"executor": "@nx/vite:test"}}})"}});
     CHECK(is("one", "", "nx unit web", executor) && is("one", "", "nx old web", executor) && is("none", "", "nx unit web --pool=threads", executor) && is("none", "", "nx unit web --testFiles=b.test", executor));
+    CHECK(is("all", "", "nx test web", with({{"package.json", root}, {"nx.json", "{}"}, {"web/set.js", "process.env.TZ = 'UTC'\n"}, {"web/jest.config.js", "module.exports = { globalSetup: './set' }\n"}, {"web/project.json", R"({"name": "web", "targets": {"test": {"executor": "@nx/jest:jest", "options": {"jestConfig": "web/jest.config.js"}}}})"}})));
     CHECK(is("one", "", "run-s 'unit -- --no-worker-threads' lint", {{"package.json", R"({"scripts": {"unit": "ava", "lint": "x"}})"}}) && is("none", "", "run-s unit lint", {{"package.json", R"({"scripts": {"unit": "ava", "lint": "x"}})"}}));
 }
 
+// The release is built with an old library where path.parent_path() can give the path itself.
+static void folders_of_paths() {
+    const std::string name = "b.js";
+    for (const std::filesystem::path root : {"/r", "/r/", "r", ""}) {
+        const auto file = root / ("a/" + name);
+        CHECK(folder_of(file) == root / "a" && folder_of(folder_of(file / name)) == root / "a" && folder_of(file.lexically_normal()) == root / "a");
+    }
+    CHECK(folder_of("/") == "/" && folder_of("a") == "" && folder_of("") == "" && folder_of("/a/b/") == "/a/b");
+}
+
 int main() {
+    folders_of_paths();
     countries();
     junit();
     consoles();
