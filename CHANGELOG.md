@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.13
+
+- New: rsElsewhere reads the scripts of pdm and the tasks of poe and pixi, with their variables, arguments, `.env` files and what they depend on, and also `poetry poe`. Until now it skipped them, so the report could say `passed` although a task had set the time zone.
+- Fixed: the parameters of a recipe of just were not read, as in `just test app` with `make -C {{dir}}`. Neither were arguments of a dependency, `if`, functions, `[working-directory]`, `[no-cd]` or `set positional-arguments`. rsElsewhere now works out the whole `justfile`.
+- I compared 1102 commands with what pdm, poetry, poe, pixi and just do. 2.5.12 got 458 of them wrong as `passed`, and now it is 3. In those three, the task runs a program in Python that starts `make`.
+- Long shell scripts take less time to read. The longest one I have, with all that it loads, took 6.4 seconds and now takes 1.3.
+- I went through about 8400 commands of npm packages, Go projects, Python packages and crates, 812 of them for pdm, poe, pixi and just. None of them gets a new warning.
+
 ## 2.5.12
 
 - Fixed: folders in the variables of a shell script. `declare -A`, `local -n` and `~+/a` were not read, but neither were `local -r dir=a`, `[ -n "$1" ] && dir=$1`, a list with quotes in it, a function that ends in an `if`, or a loop with `break`. A variable that a function calls `local` changed the one outside. In all of these the report could say `passed` although a script had set the time zone. rsElsewhere now goes through every way that a script can take, and keeps apart what `&&`, `||` and `|` do. Of 253 scripts I wrote for this, 2.5.11 got 146 wrong as `passed`, and now it is none.

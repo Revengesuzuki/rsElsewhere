@@ -2304,6 +2304,62 @@ static void options_behind_python_tools() {
     CHECK(zone("hatch run pytest", "[envs.default.overrides]\nmatrix.z.env-vars = \"TZ=UTC\"\n") == "hatch.toml" && zone("hatch run pytest", "[envs.default.env-vars]\nTZ = \"{env:TZ:UTC}\"\n").empty());
 }
 
+// Tasks of pdm, poetry, poe, pixi and just. Compared with the real tools before 2.5.13. s/Makefile sets TZ, r/Makefile does not.
+static void tasks_of_tools() {
+    TempDir tmp;
+    int at = 0;
+    // Each of them once with "s" where @ stands and once with "r"
+    auto is = [&](const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) {
+        std::string found;
+        for (const std::string dir : {"s", "r"}) {
+            const auto root = tmp.path() / ("t" + std::to_string(++at));
+            auto put = [&](const std::string& name, std::string t) {
+                for (size_t i = 0; (i = t.find('@', i)) != std::string::npos;) t.replace(i, 1, dir);
+                std::filesystem::create_directories((root / name).parent_path());
+                std::ofstream(root / name) << t;
+            };
+            put("s/Makefile", "all:\n\tTZ=UTC pytest\n"), put("r/Makefile", "all:\n\tpytest\n"), put("x/Makefile", "all:\n\tpytest\n"), put(file, text);
+            for (const auto& [name, t] : more) put(name, t);
+            std::string now = command;
+            for (size_t i = 0; (i = now.find('@', i)) != std::string::npos;) now.replace(i, 1, dir);
+            found += dir + "=" + pinned_by_files({"sh", "-c", now}, root).zone + " ";
+        }
+        return found;
+    };
+    const std::string right = "s=s/Makefile r= ";
+    const std::string file = "pyproject.toml", scripts = "[tool.pdm.scripts]\n", poe = "[tool.poe.tasks]\n", pixi = "pixi.toml", tasks = "[tasks]\n";
+
+    CHECK(is(file, "pdm run t", scripts + "t = \"make -C @\"\n") == right && is(file, "pdm t @", scripts + "t = \"make -C\"\n") == right && is(file, "pdm run t", scripts + "t = {shell = \"cd @ && make\"}\n") == right);
+    CHECK(is(file, "pdm run t @", scripts + "t = \"make -C {args:x} all\"\n") == right && is(file, "pdm run t", scripts + "t = {cmd = [\"make\", \"-C\", \"{args:@}\"]}\n") == right);
+    CHECK(is(file, "pdm run t @", scripts + "t = {composite = [\"u {args}\", \"u x\"]}\nu = \"make -C\"\n") == right && is(file, "pdm run t", scripts + "pre_t = \"make -C @\"\nt = \"make -C x\"\n") == right);
+    CHECK(is(file, "pdm run -k pre_t t", scripts + "pre_t = \"make -C s\"\nt = \"make -C @\"\n") == right && is(file, "cd x && pdm run -p .. t", scripts + "t = {cmd = \"make\", working_dir = \"@\"}\n") == right);
+    CHECK(is(file, "pdm run t", scripts + "_.env = {D = \"x\"}\nt = {cmd = \"make -C ${D}\", env = {D = \"@\"}}\n") == right && is(file, "pdm run t", scripts + "t = {shell = \"make -C $D\", env_file = \".env\"}\n", {{".env", "D='@' # x\n"}}) == right);
+    CHECK(is(file, "pdm run t", scripts + "t = {composite = [\"u\", \"v\"]}\nu = {cmd = \"make -C x\", env = {D = \"s\"}}\nv = {shell = \"make -C ${D:-@}\"}\n") == right);
+    CHECK(is(file, "pdm run t", scripts + "t = {cmd = \"make -C r\", env = {TZ = \"UTC\"}}\n") == "s=pyproject.toml r=pyproject.toml " && is(file, "pdm run t", scripts + "t = {cmd = \"make -C @\", env = {TZ = \"${TZ:-UTC}\"}}\n") == right);
+
+    CHECK(is(file, "poetry -C . run make -C @", "") == right && is(file, "poetry poe t @", poe + "t = \"make -C\"\n") == right && is(file, "poetry run poe t", poe + "t = \"make -C @\"\n") == right);
+    CHECK(is(file, "poe t @", poe + "t = \"\"\"\n# make -C s\nmake\n -C $POE_EXTRA_ARGS\n\"\"\"\n") == right && is(file, "poe t", poe + "t = [\"u @\", {cmd = \"make -C x\"}]\nu = \"make -C\"\n") == right);
+    CHECK(is(file, "poe t", poe + "t = {cmd = \"make -C x\", deps = [\"u\"]}\nu.shell = \"cd @; make\"\n") == right && is(file, "poe t -d @", poe + "t = {cmd = \"make -C ${dir}\", args = [{name = \"dir\", options = [\"-d\"], default = \"x\"}]}\n") == right);
+    CHECK(is(file, "poe t", "[tool.poe]\nenvfile = \".env\"\ninclude = \"y/more.toml\"\n", {{".env", "D=@\n"}, {"y/more.toml", poe + "t = \"make -C $D\"\n"}}) == right);
+    CHECK(is(file, "poe t --d a", poe + "[tool.poe.tasks.t]\ncontrol.expr = \"${d}\"\nargs = [\"d\"]\n[[tool.poe.tasks.t.switch]]\ncase = \"a\"\ncmd = \"make -C @\"\n[[tool.poe.tasks.t.switch]]\ncmd = \"make -C s\"\n") == right);
+    CHECK(is(file, "poe t", poe + "t = {cmd = \"make -C $D\", uses = {D = \"u\"}}\nu = {shell = \"echo @\"}\n") == right && is(file, "poe t", poe + "t = {cmd = \"make -C @\", env = {TZ.default = \"UTC\"}}\n") == right);
+    CHECK(is("poe_tasks.yaml", "poe t", "env:\n  D: \"@\"  # x\ntasks:\n  t:\n    - cmd: make -C x\n    - shell: |\n        if true; then\n          make -C $D\n        fi\n") == right);
+
+    CHECK(is(pixi, "pixi run t @", tasks + "t = {cmd = \"make -C {{ d }}\", args = [{arg = \"d\", default = \"x\"}]}\n") == right && is(pixi, "pixi run t a", tasks + "t = {cmd = \"make -C {% if d == 'a' %}@{% else %}s{% endif %}\", args = [\"d\"]}\n") == right);
+    CHECK(is(pixi, "pixi run t", tasks + "t = {depends-on = [{task = \"u\", args = [\"@\"]}]}\nu = {cmd = \"make -C {{ d }}\", args = [\"d\"]}\n") == right && is(pixi, "pixi run --skip-deps t", tasks + "t = {cmd = \"make -C @\", depends-on = [\"u\"]}\nu = \"make -C s\"\n") == right);
+    CHECK(is(pixi, "pixi run -e g t", tasks + "t = \"make -C s\"\n[feature.f.tasks]\nt = \"make -C $D\"\n[feature.f.activation.env]\nD = \"@\"\n[environments]\ng = [\"f\"]\n") == right && is(pixi, "cd x && pixi run t", "[target.unix.tasks]\nt = {cmd = \"make\", cwd = \"@\"}\n") == right);
+    CHECK(is(pixi, "pixi run t", "[activation.env]\nTZ = \"UTC\"\n" + tasks + "t = \"make -C r\"\n") == "s=pixi.toml r=pixi.toml " && is(pixi, "pixi run t", "[activation]\nscripts = [\"a.sh\"]\n" + tasks + "t = \"make -C r\"\n", {{"a.sh", "export TZ=UTC\n"}}) == "s=a.sh r=a.sh ");
+    CHECK(is(pixi, "pixi run t", "[target.win-64.activation.env]\nTZ = \"UTC\"\n" + tasks + "t = \"make -C @\"\n") == right && is(pixi, "pixi run \"cd @ && make\"", tasks) == right);
+
+    const std::string j = "justfile";
+    CHECK(is(j, "just t @", "t d:\n  make -C {{d}}\n") == right && is(j, "just t -C @", "t *a:\n  make {{a}}\n") == right && is(j, "just", "a := \"@\"\nt d=(\"./\" + a):\n  make -C {{d}}\n") == right && is(j, "just d=@", "d := \"x\"\nt:\n  make -C {{d}}\n") == right);
+    CHECK(is(j, "just t x u @", "t d:\n  make -C {{d}}\nu d:\n  make -C {{d}}\n") == right && is(j, "just t @", "t e: (u e)\nu d:\n  make -C {{d}}\n") == right && is(j, "just", "t: && u\nu:\n  make -C @\n") == right);
+    CHECK(is(j, "just", "d := if \"abc\" =~ \"^a\" { \"@\" } else { \"s\" }\nt:\n  make -C {{d}}\n") == right && is(j, "just t b", "t e:\n  make -C {{ if e == \"a\" { \"s\" } else { \"@\" } }}\n") == right && is(j, "just", "d := `date` / \"x\"\ne := if d == \"a\" { \"x\" } else { \"@\" }\nt:\n  make -C {{e}}\n") == right);
+    CHECK(is(j, "just t @", "set positional-arguments\nt d:\n  make -C $1\n") == right && is(j, "just t @", "t $D:\n  #!/bin/sh\n  make -C $D\n") == right && is(j, "just", "[working-directory: \"@\"]\nt:\n  make\n") == right && is(j, "cd @ && just", "[no-cd]\nt:\n  make\n") == right);
+    CHECK(is(j, "just t --dir @", "[arg(\"d\", long=\"dir\")]\nt d:\n  make -C {{d}}\n") == right && is(j, "just", "[windows]\nt:\n  make -C s\n[unix]\nt:\n  make -C @\n") == right && is(j, "just m::t @", "mod m\n", {{"m.just", "t d:\n  make -C {{d}}\n"}}) == right);
+    CHECK(is(j, "just", "t:\n  cd s\n  make -C @\n") == right && is(j, "just", "f(a) := \"./\" + a\nt:\n  make -C {{ f(\"@\") }}\n") == right && is(j, "just --no-deps t", "t: u\n  make -C @\nu:\n  make -C s\n") == right && is(j, "just -n t", "t:\n  make -C s\n") == "s= r= ");
+}
+
 int main() {
     folders_of_paths();
     countries();
@@ -2350,6 +2406,7 @@ int main() {
     variables_of_the_shell();
     zone_in_maps();
     options_behind_python_tools();
+    tasks_of_tools();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

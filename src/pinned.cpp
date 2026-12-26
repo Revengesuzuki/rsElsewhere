@@ -18,6 +18,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 
 #include "find_command.hpp"
 #include "js_zone.hpp"
@@ -25,6 +26,7 @@
 #include "nox_sessions.hpp"
 #include "paths.hpp"
 #include "settings.hpp"
+#include "tasks.hpp"
 
 namespace fs = std::filesystem;
 
@@ -290,6 +292,64 @@ std::vector<std::pair<std::string, Words>> cmake_calls(const std::string& text) 
     return out;
 }
 
+// Variables by their name. A copy costs nothing until one of the two changes.
+class Names {
+public:
+    using Map = std::map<std::string, std::string>;
+    using const_iterator = Map::const_iterator;
+
+    Names() = default;
+    Names(Map all) : all_(std::make_shared<Shared>(Shared{std::move(all), 0})) {}
+
+    const Map& map() const {
+        static const Map none;
+        return all_ ? all_->map : none;
+    }
+    operator const Map&() const { return map(); }
+    const_iterator begin() const { return map().begin(); }
+    const_iterator end() const { return map().end(); }
+    const_iterator find(const std::string& name) const { return map().find(name); }
+    const_iterator lower_bound(const std::string& name) const { return map().lower_bound(name); }
+    size_t count(const std::string& name) const { return map().count(name); }
+    size_t size() const { return map().size(); }
+    bool operator==(const Names& o) const { return all_ == o.all_ || (hash() == o.hash() && map() == o.map()); }
+    bool operator!=(const Names& o) const { return !(*this == o); }
+    size_t hash() const {
+        if (!all_) return 1;
+        if (!all_->hash) {
+            size_t h = 1;
+            for (const auto& [name, value] : all_->map) h = (h * 31 + std::hash<std::string>()(name)) * 31 + std::hash<std::string>()(value);
+            all_->hash = h ? h : 2;
+        }
+        return all_->hash;
+    }
+
+    // The map of this copy alone
+    Map& own() {
+        if (!all_) all_ = std::make_shared<Shared>();
+        else if (all_.use_count() > 1) all_ = std::make_shared<Shared>(Shared{all_->map, 0});
+        all_->hash = 0;
+        return all_->map;
+    }
+    std::string operator[](const std::string& name) const {
+        const auto is = find(name);
+        return is == end() ? "" : is->second;
+    }
+    void put(const std::string& name, const std::string& value) {
+        if (const auto is = find(name); is == end() || is->second != value) own()[name] = value;
+    }
+    void erase(const std::string& name) {
+        if (count(name)) own().erase(name);
+    }
+
+private:
+    struct Shared {
+        Map map;
+        size_t hash = 0;  // 0 if nobody asked yet
+    };
+    std::shared_ptr<Shared> all_;
+};
+
 class Follower {
 public:
     explicit Follower(fs::path dir) : base_(std::move(dir)) {}
@@ -297,7 +357,7 @@ public:
     // `file` is where the text stands, or empty for the command itself.
     void command(const std::string& text, fs::path dir, const std::string& file) {
         // A noxfile.py can start nox again, and a script itself.
-        if (depth_ > 40 || text.size() > 200000 || !once(dir.string() + "\n" + file + "\n" + (handed_ ? joined(*handed_) : "") + "\n" + text)) return;
+        if (depth_ > 40 || text.size() > 200000 || !once(dir.string() + "\n" + file + "\n" + (handed_ ? joined(*handed_) : "") + "\n" + way_ + text)) return;
         ++depth_;
         follow(text, dir, file);
         --depth_;
@@ -331,9 +391,9 @@ private:
         Shell shell;
         shell.exported = outside;
         shell.arguments = std::exchange(handed_, std::nullopt);
-        const auto commands = shell_commands(text, printed_);
-        run(commands, 0, commands.size(), dir, shell);
-        run_the_rest(commands, dir, shell);
+        const Commands commands = commands_of(text);
+        run(*commands, 0, commands->size(), dir, shell);
+        run_the_rest(*commands, dir, shell);
         variables_ = outside, functions_ = functions;
     }
 
@@ -344,7 +404,7 @@ private:
     // How things stand at one place of a script
     struct ShellState {
         fs::path dir;
-        std::map<std::string, std::string> own, exported;
+        Names own, exported;
         std::optional<Words> arguments;
         fs::path before;               // cd -
         std::vector<fs::path> pushed;  // pushd
@@ -353,7 +413,7 @@ private:
     };
     using States = std::vector<ShellState>;
     struct Shell {
-        std::map<std::string, std::string> exported, own;  // variables. A list is "a b", and one with names has "list[name]" too.
+        Names exported, own;  // variables. A list is "a b", and one with names has "list[name]" too.
         std::optional<Words> arguments;                    // $1 and so on, if they can be told
         fs::path before;
         std::vector<fs::path> pushed;
@@ -364,8 +424,9 @@ private:
         States *ends = nullptr, *breaks = nullptr, *returns = nullptr;  // where the part that runs now, its loop and its function put how they end
         std::vector<std::map<std::string, std::map<std::string, std::string>>> locals;  // what the variables of each function hide
     };
+    using Commands = std::shared_ptr<const std::vector<Words>>;
     struct ShellFunction {
-        std::vector<Words> body;
+        Commands body;
         fs::path dir;  // where the shell was when it read this
         bool named = false;  // by any other command
     };
@@ -440,6 +501,19 @@ private:
             from = start + static_cast<size_t>(it->length());
         }
         return out + text.substr(from);
+    }
+
+    // A script can read the same file or function many times over.
+    Commands commands_of(const std::string& text) {
+        if (const auto is = read_.find(text); is != read_.end()) return is->second;
+        auto all = std::make_shared<const std::vector<Words>>(shell_commands(text, printed_));
+        if ((read_size_ += text.size()) < kept_) read_.emplace(text, all);
+        return all;
+    }
+    Commands commands_in_file(const fs::path& file) {
+        const auto [is, isNew] = read_files_.try_emplace(file.lexically_normal().string());
+        if (isNew) is->second = commands_of(shell_code(own_folder_in(file)));
+        return is->second;
     }
 
     // Like commands_in(), but ( ) && || and | are commands too, and $( ) and ` ` are part of a word.
@@ -534,10 +608,10 @@ private:
         return name;
     }
 
-    static auto elements(std::map<std::string, std::string>& own, const std::string& list) { return std::pair(own.lower_bound(list + "["), own.lower_bound(list + "\\")); }
+    static auto elements(const Names& own, const std::string& list) { return std::pair(own.lower_bound(list + "["), own.lower_bound(list + "\\")); }
 
     // Writes a list anew after one of its elements changed.
-    static void gather(std::map<std::string, std::string>& own, const std::string& list) {
+    static void gather(Names& own, const std::string& list) {
         std::string all;
         const auto [from, to] = elements(own, list);
         for (auto it = from; it != to && all.size() < 5000; ++it) {
@@ -545,7 +619,7 @@ private:
             std::replace(value.begin(), value.end(), ' ', space_);
             all += (all.empty() ? "" : " ") + value;
         }
-        own[list] = list_ + all;
+        own.put(list, list_ + all);
     }
 
     // Whether the value of a variable is a list, and what it is without the sign for that
@@ -553,11 +627,12 @@ private:
     static std::string bare(const std::string& value) { return is_list(value) ? value.substr(1) : value; }
 
     // Gives each element of a list its number.
-    static void spread(std::map<std::string, std::string>& own, const std::string& list) {
+    static void spread(Names& own, const std::string& list) {
         const auto [from, to] = elements(own, list);
         if (from != to || !own.count(list)) return;
-        const Words all = is_list(own[list]) ? split(own[list].substr(1), " \t\r\n") : own[list].empty() ? Words() : Words{own[list]};
-        for (size_t i = 0; i < all.size() && i < 500; ++i) own[list + "[" + std::to_string(i) + "]"] = spaced(all[i]);
+        const std::string is = own[list];
+        const Words all = is_list(is) ? split(is.substr(1), " \t\r\n") : is.empty() ? Words() : Words{is};
+        for (size_t i = 0; i < all.size() && i < 500; ++i) own.put(list + "[" + std::to_string(i) + "]", spaced(all[i]));
     }
 
     static std::string spaced(std::string text) {
@@ -565,21 +640,23 @@ private:
         return text;
     }
 
-    static void forget(std::map<std::string, std::string>& own, const std::string& name) {
+    static void forget(Names& own, const std::string& name) {
         if (const size_t open = name.find('['); open != std::string::npos) {
             spread(own, name.substr(0, open));
             own.erase(name);
             return gather(own, name.substr(0, open));
         }
-        const auto [from, to] = elements(own, name);
-        own.erase(from, to);
+        if (const auto [from, to] = elements(own, name); from != to) {
+            auto& all = own.own();
+            all.erase(all.lower_bound(name + "["), all.lower_bound(name + "\\"));
+        }
         own.erase(name);
     }
 
     static void set(Shell& shell, std::string name, std::string value) {
         const bool more = !name.empty() && name.back() == '+';
         if (more) name.pop_back();
-        if (const auto is = shell.own.find(name); is != shell.own.end() && is->second == std::string(1, refers_)) return void(is->second += value);  // local -n a; a=b
+        if (const auto is = shell.own.find(name); is != shell.own.end() && is->second == std::string(1, refers_)) return shell.own.put(name, refers_ + value);  // local -n a; a=b
         name = meant(shell, name);
         std::replace(name.begin(), name.end(), ' ', space_);
         auto& own = shell.own;
@@ -587,7 +664,7 @@ private:
             const std::string list = name.substr(0, open);
             spread(own, list);
             if (const auto [from, to] = elements(own, list); std::distance(from, to) > 500) return;
-            own[name] = (more ? own[name] : "") + spaced(value);
+            own.put(name, (more ? own[name] : "") + spaced(value));
             return gather(own, list);
         }
         const bool list = is_list(value);
@@ -599,7 +676,7 @@ private:
         if (list && more && !names) {
             if (const auto [from, to] = elements(own, name); from != to) {
                 size_t next = static_cast<size_t>(std::distance(from, to));
-                for (const auto& p : parts) own[name + "[" + std::to_string(next++) + "]"] = spaced(p);
+                for (const auto& p : parts) own.put(name + "[" + std::to_string(next++) + "]", spaced(p));
                 return gather(own, name);
             }
         }
@@ -611,19 +688,19 @@ private:
                 std::smatch m;
                 const std::string front = p.substr(0, 300);
                 if (next > 500) break;
-                if (std::regex_search(front, m, named)) own[name + m[1].str()] = spaced(p.substr(static_cast<size_t>(m.length())));
-                else own[name + "[" + std::to_string(next) + "]"] = spaced(p);
+                if (std::regex_search(front, m, named)) own.put(name + m[1].str(), spaced(p.substr(static_cast<size_t>(m.length()))));
+                else own.put(name + "[" + std::to_string(next) + "]", spaced(p));
                 ++next;
             }
             return gather(own, name);
         }
-        const std::string old = more && own.count(name) ? own[name] : "";
+        const std::string old = more ? own[name] : "";
         if (more && !list && is_list(old)) return set(shell, name + "[0]+", value);
-        forget(own, name);
+        if (const auto [from, to] = elements(own, name); from != to) forget(own, name);
         value = bare(old) + (list && !old.empty() ? " " : "") + value;
         if (value.size() >= 500) value = joined(different(split(value, " \t\r\n")));  // a list that a loop adds to
-        if (const auto is = shell.exported.find(name); is != shell.exported.end()) is->second = spaced(value);
-        own[name] = (list ? std::string(1, list_) : "") + value;
+        if (shell.exported.count(name)) shell.exported.put(name, spaced(value));
+        own.put(name, (list ? std::string(1, list_) : "") + value);
     }
 
     // ${list[key]}, or nothing if there is no such element
@@ -720,7 +797,7 @@ private:
                     const std::string name = w.substr(i + 1 + braces, end - i - 1 - braces);
                     if (shell.arguments && !name.empty() && name != "0" && name.find_first_not_of("0123456789") == std::string::npos) {
                         const auto number = static_cast<size_t>(std::atoi(name.c_str()));
-                        shell.own[name] = number <= shell.arguments->size() ? (*shell.arguments)[number - 1] : "";
+                        shell.own.put(name, number <= shell.arguments->size() ? (*shell.arguments)[number - 1] : "");
                     }
                     const size_t close = braces ? end_of_bracket(w, i + 1) : std::string::npos;
                     auto put = [&](const std::string& what, size_t last) {
@@ -950,9 +1027,9 @@ private:
         });
         if (!can) return;
         for (const auto& [name, f] : std::map(functions_)) {
-            if (functions_[name].named || f.dir.empty() || !once("rest " + name + " " + dir.string() + " " + std::to_string(f.body.size()))) continue;
+            if (functions_[name].named || f.dir.empty() || !once("rest " + name + " " + dir.string() + " " + std::to_string(f.body->size()))) continue;
             shell.arguments = Words(9, std::string(1, unknown_));
-            finish(f.body, 0, f.body.size(), dir, shell);
+            finish(*f.body, 0, f.body->size(), dir, shell);
         }
     }
 
@@ -978,8 +1055,8 @@ private:
                 continue;
             }
             for (auto [mine, its] : {std::pair(&same->own, &e.own), std::pair(&same->exported, &e.exported)}) {
-                for (const auto& [name, value] : *its)
-                    if (const auto [at, isNew] = mine->try_emplace(name, value); !isNew && at->second != value) at->second = std::string(1, unknown_);
+                if (*mine == *its) continue;
+                for (const auto& [name, value] : *its) mine->put(name, mine->count(name) && (*mine)[name] != value ? std::string(1, unknown_) : value);
             }
             if (same->arguments != e.arguments) same->arguments = Words(9, std::string(1, unknown_));
             same->worked = Answer::perhaps;
@@ -1001,7 +1078,7 @@ private:
     States call(const std::string& name, Words arguments, const fs::path& dir, Shell& shell) {
         functions_[name].named = true;
         if (shell.depth > 20 || (steps_ > most_ && !once("function " + name))) return {state_of(shell, dir)};
-        const auto body = functions_[name].body;
+        const Commands body = functions_[name].body;
         const auto outside = shell.arguments;
         arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const std::string& w) { return w.empty() || w.find_first_of("<>") != std::string::npos; }), arguments.end());
         const std::string own = name + " " + joined(arguments) + "\n" + dir.string();
@@ -1012,7 +1089,7 @@ private:
         States returns;
         const auto over = std::exchange(shell.returns, &returns), loop = std::exchange(shell.breaks, nullptr);
         shell.worked = Answer::perhaps;
-        States ends = finish(body, 0, body.size(), dir, shell);
+        States ends = finish(*body, 0, body->size(), dir, shell);
         add(ends, returns);
         shell.returns = over, shell.breaks = loop;
         const auto hidden = std::move(shell.locals.back());
@@ -1023,9 +1100,12 @@ private:
         for (auto& e : ends) {
             for (const auto& [variable, was] : hidden) {
                 forget(e.own, variable);
-                e.own.insert(was.begin(), was.end());
+                if (!was.empty()) e.own.own().insert(was.begin(), was.end());
             }
-            for (auto it = e.own.begin(); it != e.own.end();) it = !it->first.empty() && it->first.find_first_not_of("0123456789") == std::string::npos ? e.own.erase(it) : std::next(it);
+            Words numbers;  // $1 of the function
+            for (auto it = e.own.lower_bound("0"); it != e.own.end() && it->first[0] <= '9'; ++it)
+                if (it->first.find_first_not_of("0123456789") == std::string::npos) numbers.push_back(it->first);
+            for (const auto& number : numbers) e.own.erase(number);
             e.arguments = outside;
             add(out, {e});
         }
@@ -1188,9 +1268,9 @@ private:
                 if (steps_ > most_) ends.erase(ends.begin(), ends.end() - 1);
                 for (size_t i = 0; i < ends.size(); ++i) {
                     dir = go_to(ends[i], shell);
-                    std::string state = std::to_string(shell.parts) + " " + std::to_string(reinterpret_cast<std::uintptr_t>(&all[0])) + " " + std::to_string(next) + " " + std::to_string(static_cast<int>(shell.worked)) + dir.string() + "\n" + (shell.arguments ? joined(*shell.arguments) : "");
-                    for (const auto& [name, value] : shell.own) state += "\n" + name + "=" + value;
                     if (i + 1 == ends.size()) break;
+                    std::string state = std::to_string(shell.parts) + " " + std::to_string(reinterpret_cast<std::uintptr_t>(&all[0])) + " " + std::to_string(next) + " " + std::to_string(static_cast<int>(shell.worked)) + dir.string() + "\n" + (shell.arguments ? joined(*shell.arguments) : "");
+                    state += "\n" + std::to_string(shell.own.hash());
                     if (!shell.seen.insert(std::hash<std::string>()(state)).second) continue;
                     const size_t parts = shell.parts;
                     run(all, next, to, dir, shell);
@@ -1265,9 +1345,15 @@ private:
             if (std::string name; true) {
                 size_t body = 0, end = 0;
                 if (defines(all, c, name, body, end) && end <= to) {
-                    ShellFunction f{{all.begin() + static_cast<long>(body), all.begin() + static_cast<long>(end)}, dir};
-                    if (body == c) f.body[0].erase(f.body[0].begin(), f.body[0].begin() + 1), f.body[0][0] = "{";  // function a {
-                    functions_[name] = std::move(f);
+                    // What read_ keeps stays in its place.
+                    Commands known = read_size_ < kept_ ? bodies_[&all[c]] : nullptr;
+                    if (!known) {
+                        std::vector<Words> own(all.begin() + static_cast<long>(body), all.begin() + static_cast<long>(end));
+                        if (body == c) own[0].erase(own[0].begin(), own[0].begin() + 1), own[0][0] = "{";  // function a {
+                        known = std::make_shared<const std::vector<Words>>(std::move(own));
+                        if (read_size_ < kept_) bodies_[&all[c]] = known;
+                    }
+                    functions_[name] = {known, dir};
                     c = end - 1;
                     continue;
                 }
@@ -1300,10 +1386,10 @@ private:
                 const std::string text = joined(parts);
                 const bool several = std::any_of(shell_word + 1, words.end(), [](const std::string& w) { return w.find_first_of(" ;&|") != std::string::npos; });
                 if ((eval || several) && shell.depth < 20) {
-                    const auto inside = shell_commands(text, printed_);
+                    const Commands inside = commands_of(text);
                     const ShellState now = state_of(shell, dir);
                     ++shell.depth;
-                    States ends = inside.size() == 1 && inside[0].empty() ? States{now} : finish(inside, 0, inside.size(), dir, shell);
+                    States ends = inside->size() == 1 && (*inside)[0].empty() ? States{now} : finish(*inside, 0, inside->size(), dir, shell);
                     --shell.depth;
                     if (!eval) ends = {now};
                     if (!go_on(std::move(ends), c + 1)) return;
@@ -1336,10 +1422,10 @@ private:
                             forget(shell.own, list);
                         }
                         if (has('l') || has('u')) std::transform(value.begin(), value.end(), value.begin(), [&](unsigned char c) { return static_cast<char>(has('l') ? std::tolower(c) : std::toupper(c)); });
-                        if (has('n')) shell.own[name] = refers_ + value;
+                        if (has('n')) shell.own.put(name, refers_ + value);
                         else if (equals != std::string::npos) set(shell, name, value);
                         if (words[front] == "export" || has('x'))
-                            if (const auto is = shell.own.find(list); is != shell.own.end()) shell.exported[list] = spaced(bare(is->second));
+                            if (const auto is = shell.own.find(list); is != shell.own.end()) shell.exported.put(list, spaced(bare(is->second)));
                         if (list == "DJANGO_SETTINGS_MODULE") django_settings_ = value;
                     }
                 shell.worked = Answer::yes;
@@ -1446,7 +1532,7 @@ private:
                 }
                 values = different(values);
                 States ends = each(std::min<size_t>(values.size(), 500), c + 1, end, [&](size_t i) {
-                    if (const auto is = shell.own.find(name); is != shell.own.end() && !is->second.empty() && is->second[0] == refers_) is->second = refers_ + values[i];
+                    if (const auto is = shell.own.find(name); is != shell.own.end() && !is->second.empty() && is->second[0] == refers_) shell.own.put(name, refers_ + values[i]);
                     else set(shell, name, values[i]);
                     return true;
                 });
@@ -1503,7 +1589,7 @@ private:
                 if (words[i].rfind("DJANGO_SETTINGS_MODULE=", 0) == 0) django_settings_ = words[i].substr(23);
                 if (const size_t equals = words[i].find('='); equals != std::string::npos && words[i][0] != '-') {
                     const std::string name = words[i].substr(0, equals), value = words[i].substr(equals + 1);
-                    variables_[name] = value;
+                    variables_.put(name, value);
                     if (only_sets) set(shell, name, value);
                 }
                 if (words[i] == "popd" && !shell.pushed.empty()) dir = shell.pushed.back(), shell.pushed.pop_back();
@@ -1530,11 +1616,12 @@ private:
                     // The variables and functions of that file count here.
                     const std::string file = "." + (dir / words[i + 1]).lexically_normal().string();
                     if (shell.inside.size() < 20 && shell.inside.insert(file).second) {
-                        const auto inside = shell_commands(shell_code(own_folder_in(dir / words[i + 1])), printed_);
-                        const auto known = functions_;
+                        const Commands inside = commands_in_file(dir / words[i + 1]);
+                        std::set<std::string> known;
+                        for (const auto& [name, f] : functions_) known.insert(name);
                         States returns;
                         const auto over = std::exchange(shell.returns, &returns), breaks = std::exchange(shell.breaks, nullptr);
-                        States ends = finish(inside, 0, inside.size(), dir, shell);
+                        States ends = finish(*inside, 0, inside->size(), dir, shell);
                         add(ends, returns);
                         shell.returns = over, shell.breaks = breaks;
                         shell.inside.erase(file);
@@ -1600,7 +1687,7 @@ private:
         const std::string w = base_name(word);
         if (w.rfind("python", 0) == 0) return true;
         for (const char* n : {"env", "cross-env", "npx", "bunx", "pnpx", "exec", "dlx", "sh", "bash", "sudo", "time", "nice", "command", "node", "nyc", "c8",
-                              "coverage", "poetry", "uv", "uvx", "pipx", "pdm", "pipenv", "run", "corepack", "xvfb-run", "php", "bundle", "if", "elif", "then", "else", "do", "!", "export", "eval"})
+                              "coverage", "poetry", "uv", "uvx", "pipx", "pdm", "pipenv", "pixi", "run", "corepack", "xvfb-run", "php", "bundle", "if", "elif", "then", "else", "do", "!", "export", "eval"})
             if (w == n) return true;
         return false;
     }
@@ -1732,7 +1819,11 @@ private:
         if (tool == "cmake" || tool == "ninja") return build_tool(tool, rest, dir), true;
         if (tool == "cargo") return cargo(dir), true;
         if (tool == "nox") return nox(rest, dir), true;
-        if (tool == "just") return just(rest, dir), true;
+        if (tool == "just") return tasks(just_tasks, rest, dir), true;
+        if (tool == "pdm") return tasks(pdm_tasks, rest, dir);
+        if (tool == "poetry") return tasks(poetry_tasks, rest, dir);
+        if (tool == "poe" || tool == "poethepoet") return tasks(poe_tasks, rest, dir);
+        if (tool == "pixi") return tasks(pixi_tasks, rest, dir);
         if (tool == "Rscript" || tool == "R") return testthat(rest, dir), true;
         if ((words[i] == "." || words[i] == "source") && !rest.empty()) return sourced(dir / rest[0], dir), true;
         if (tool == "pipenv" && pipenv(rest, dir)) return true;
@@ -3734,198 +3825,52 @@ private:
             if (start(words, i, dir) || !in_front(words[i])) return;
     }
 
-    // ---- just
-
-    struct Recipe {
-        std::vector<std::string> needs, lines;
-        std::set<std::string> sets;  // [env("TZ", "UTC")] and "test $TZ='UTC':"
-    };
-    struct Justfile {
-        std::map<std::string, std::string> variables;
-        std::map<std::string, Recipe> recipes;
-        std::map<std::string, std::string> aliases, settings;
-        std::map<std::string, std::vector<fs::path>> modules;  // where the source of each can be
-        std::set<std::string> exported, unexported;
-        std::string first;
-    };
-
-    // env("TZ", "UTC") and the older env_var_or_default(). Not "America/Denver".
-    static bool asks_env(const std::string& s) { return s.find("env(") != std::string::npos || s.find("env_var") != std::string::npos; }
-
-    // The colon after the parameters of a recipe, as in "test x=':': foo::build"
-    static size_t colon_of(const std::string& line) {
-        char quote = 0;
-        for (size_t i = 0; i < line.size(); ++i) {
-            if (quote) {
-                if (line[i] == quote) quote = 0;
-            } else if (line[i] == '"' || line[i] == '\'') quote = line[i];
-            else if (line[i] == ':') return i;
-        }
-        return std::string::npos;
-    }
+    // ---- the tasks of pdm, poetry, poe, pixi and just
 
     static std::string unquoted(const std::string& s) {
         return s.size() > 1 && (s[0] == '"' || s[0] == '\'') && s.back() == s[0] ? s.substr(1, s.size() - 2) : s;
     }
 
-    void read_justfile(const fs::path& file, Justfile& into, int depth) {
-        static const std::regex assigned(R"re(^(export\s+|alias\s+|set\s+)?([\w-]+)\s*:=\s*(.*)$)re"), flag(R"re(^(set|unexport)\s+([\w-]+)$)re");
-        static const std::regex attribute(R"re(\benv\(\s*['"](TZ|LC_ALL)['"])re"), parameter(R"re(\$(TZ|LC_ALL)\s*=\s*([^:]*))re");
-        static const std::regex module(R"re(^mod\??\s+([\w-]+)(\s+x?["'][^"']+["'])?\s*(?:#.*)?$)re");
-        std::istringstream in(read_text(file));
-        Recipe* current = nullptr;
-        std::set<std::string> attributes;
-        for (std::string line; std::getline(in, line);) {
-            const std::string t = trimmed(line);
-            if (t.empty() || t.size() > 4000) continue;
-            if (line[0] == ' ' || line[0] == '\t') {
-                if (current) current->lines.push_back(t);
-                continue;
-            }
-            current = nullptr;
-            std::smatch m;
-            if (t[0] == '#') continue;
-            if (t[0] == '[') {
-                if (std::regex_search(t, m, attribute)) attributes.insert(m[1].str());
-            } else if (std::regex_match(t, m, flag)) {
-                if (m[1] == "set") into.settings[m[2].str()] = "true";
-                else into.unexported.insert(m[2].str());
-            } else if (std::regex_match(t, m, assigned)) {
-                const std::string kind = trimmed(m[1].str()), name = m[2].str(), value = m[3].str();
-                (kind == "alias" ? into.aliases : kind == "set" ? into.settings : into.variables)[name] = unquoted(value);
-                if (kind == "export") into.exported.insert(name);
-            } else if (std::regex_match(t, m, module)) {
-                const fs::path at = folder_of(file);
-                const std::string name = m[1].str(), path = unquoted(trimmed(m[2].str()));
-                if (path.empty()) into.modules[name] = {at / (name + ".just"), at / name};
-                else into.modules[name].push_back(at / path);
-            } else if (t.rfind("import", 0) == 0) {
-                if (const Words name = quoted_words(t); !name.empty() && depth < 3) read_justfile(folder_of(file) / name[0], into, depth + 1);
-            } else if (const size_t colon = colon_of(t); colon != std::string::npos) {
-                const std::string head = t.substr(0, colon);
-                const Words words = split(head, " \t");
-                if (words.empty()) continue;
-                const std::string name = words[0][0] == '@' ? words[0].substr(1) : words[0];
-                current = &into.recipes[name];
-                *current = {split(t.substr(colon + 1), " \t()&"), {}, attributes};
-                if (std::regex_search(head, m, parameter) && !asks_env(m[2].str())) current->sets.insert(m[1].str());
-                attributes.clear();
-                if (into.first.empty() && depth == 0) into.first = name;
-            }
-        }
-    }
-
-    void just(const Words& words, fs::path dir) {
-        fs::path file;
-        Words chosen;
-        for (size_t i = 0; i < words.size(); ++i) {
-            const std::string& w = words[i];
-            if ((w == "-f" || w == "--justfile") && i + 1 < words.size()) file = dir / words[++i];
-            else if ((w == "-d" || w == "--working-directory") && i + 1 < words.size()) dir = (dir / words[++i]).lexically_normal();
-            else if (w[0] != '-' && w.find('=') == std::string::npos) chosen.push_back(w);
-        }
-        // "just app/test" takes the file from there.
-        if (!chosen.empty() && file.empty())
-            if (const size_t slash = chosen[0].rfind('/'); slash != std::string::npos) {
-                dir = (dir / chosen[0].substr(0, slash)).lexically_normal();
-                chosen[0].erase(0, slash + 1);
-                if (chosen[0].empty()) chosen.erase(chosen.begin());
-            }
-        // It looks in the folders above too, and starts the recipes where the file is.
-        for (fs::path at = dir.lexically_normal(); file.empty(); at = folder_of(at)) {
-            file = justfile_in(at);
-            if (!file.empty()) dir = at;
-            if (at == folder_of(at)) break;
-        }
-        // foo::test and "foo test" are the same.
-        Words path;
-        for (const auto& w : chosen)
-            for (const auto& part : split(w, ":")) path.push_back(part);
-        recipes(file, dir, path, {}, 0);
-    }
-
-    static fs::path justfile_in(const fs::path& folder) {
-        std::error_code ec;
-        for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
-            std::string name = it->path().filename().string();
-            std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
-            if ((name == "justfile" || name == ".justfile") && is_file(it->path())) return it->path();
-        }
-        return {};
-    }
-
-    // `handed` is what the file above exports. A module gets that, unless it has a variable of that name itself.
-    void recipes(const fs::path& file, const fs::path& dir, const Words& chosen, std::map<std::string, fs::path> handed, int depth) {
-        if (!is_file(file) || depth > 5) return;
-        Justfile parsed;
-        read_justfile(file, parsed, 0);
-        const bool all = parsed.settings["export"] == "true";
-        for (const char* name : {"TZ", "LC_ALL"}) {
-            const auto v = parsed.variables.find(name);
-            if (v == parsed.variables.end() || !(all || parsed.exported.count(name))) continue;
-            handed.erase(name);
-            if (!asks_env(v->second)) handed[name] = file;
-        }
-
-        auto expand = [&](std::string s) {
-            for (size_t at = 0, end; (at = s.find("{{", at)) != std::string::npos && (end = s.find("}}", at)) != std::string::npos;) {
-                const std::string name = trimmed(s.substr(at + 2, end - at - 2));
-                const auto v = parsed.variables.find(name);
-                std::string value = v != parsed.variables.end() ? v->second : name;
-                if (asks_env(value) && value.find("TZ") != std::string::npos) value = "$TZ";
-                if (asks_env(value) && value.find("LC_ALL") != std::string::npos) value = "$LC_ALL";
-                s.replace(at, end + 2 - at, value);
-                at += value.size();
-            }
-            return s;
+    // False if the command does something else.
+    bool tasks(Tasks (*of)(const Words&, const std::string&, const Outside&), const Words& words, const fs::path& dir) {
+        Outside outside;
+        outside.variable = [&](const std::string& name) -> std::optional<std::string> {
+            if (const auto is = variables_.find(name); is != variables_.end()) return is->second;
+            if (name == "TZ" || name == "LC_ALL") return "$" + name;  // what we set
+            const char* is = std::getenv(name.c_str());
+            return is ? std::optional<std::string>(is) : std::nullopt;
         };
-        auto override_file = [&] {
-            if (parsed.settings["dotenv-override"] != "true") return;
-            const std::string path = parsed.settings["dotenv-path"], name = parsed.settings["dotenv-filename"];
-            if (!path.empty()) return dotenv(dir / path);
-            for (fs::path at = dir.lexically_normal();; at = folder_of(at)) {
-                if (const fs::path env = at / (name.empty() ? ".env" : name); is_file(env)) return dotenv(env);
-                if (at == folder_of(at)) return;
-            }
+        outside.output = [&](const std::string& command, const std::string& folder) {
+            Makefile in;
+            in.dir = folder;
+            return shell_output(command, in, false);
         };
-        // Goes to a recipe, or to one of a module: {"foo", "test"}
-        std::function<bool(const Words&)> visit = [&](const Words& path) {
-            if (path.empty()) return false;
-            if (const auto m = parsed.modules.find(path[0]); m != parsed.modules.end()) {
-                for (const auto& at : m->second) {
-                    fs::path source = at;
-                    std::error_code ec;
-                    if (fs::is_directory(at, ec)) source = is_file(at / "mod.just") ? at / "mod.just" : justfile_in(at);
-                    if (!is_file(source)) continue;
-                    override_file();
-                    recipes(source, folder_of(source), Words(path.begin() + 1, path.end()), handed, depth + 1);
-                    break;
-                }
-                return true;
+        const Tasks all = of(words, dir.lexically_normal().string(), outside);
+        if (!all) return false;
+        const auto before = variables_;
+        const std::string way = way_;
+        for (const Task& task : *all) {
+            if (++tasks_ > 3000) break;
+            for (const std::string name : {"TZ", "LC_ALL"}) {
+                const auto is = task.variables.find(name);
+                if (is != task.variables.end() && is->second.find("$" + name) == std::string::npos) pin(name, task.from.at(name));
+                if (task.without.count(name)) pin(name, task.file);
             }
-            const auto alias = parsed.aliases.find(path[0]);
-            const auto recipe = parsed.recipes.find(alias != parsed.aliases.end() ? alias->second : path[0]);
-            if (recipe == parsed.recipes.end() || !once(file.string() + ": " + recipe->first)) return false;
-            override_file();
-            for (const auto& [name, from] : handed) pin(name, from);
-            for (const auto& name : parsed.unexported)
-                if (name == "TZ" || name == "LC_ALL") pin(name, file);
-            for (const auto& n : recipe->second.sets) pin(n, file);
-            for (const auto& n : recipe->second.needs) visit(split(n, ":"));
-            std::string text;
-            for (const auto& line : recipe->second.lines) text += expand(line) + "\n";
-            if (text.rfind("#!", 0) == 0) return shell_text(text, dir, shown(file)), false;
-            for (size_t at; (at = text.find("\\\n")) != std::string::npos;) text.replace(at, 2, " ");
-            each_line(text, [&](const std::string& line, size_t) {
-                const std::string plain = line.substr(std::min(line.find_first_not_of("@- "), line.size()));
-                // Each line has a shell of its own, so "export TZ=UTC" alone does nothing.
-                if (plain.rfind("export ", 0) != 0 || plain.find_first_of(";&") != std::string::npos) shell_text(plain, dir, shown(file));
-            });
-            return false;
-        };
-        if (chosen.empty()) visit({parsed.first});
-        for (size_t i = 0; i < chosen.size(); ++i)
-            if (visit(Words(chosen.begin() + static_cast<long>(i), chosen.end()))) break;  // the rest belongs to the module
+            for (const auto& [name, value] : task.variables)
+                if (value != "$" + name) variables_.put(name, value);
+            for (const auto& name : task.without) variables_.put(name, "");
+            // The same command with other variables is another one.
+            way_.clear();
+            for (const auto& [name, value] : variables_) way_ += name + "=" + value + "\n";
+            if (!task.arguments.empty()) handed_ = task.arguments;
+            if (!task.python.empty()) python_file(task.python);
+            else if (has_unknown(task.folder)) for (const auto& folder : folders_like(task.folder, dir, false)) shell_text(task.text, folder, shown(task.file));
+            else shell_text(task.text, task.folder, task.file.empty() ? "" : shown(task.file));
+            handed_.reset();
+            variables_ = before;
+        }
+        way_ = way;
+        return true;
     }
 
     // ---- pipenv
@@ -4602,7 +4547,7 @@ private:
         for (size_t n = from.size(); n-- > 0;) {
             for (const auto& [name, value] : (*from[n])["env-vars"].inside) {
                 if ((name == "TZ" || name == "LC_ALL") && value.text.find("{env:" + name) == std::string::npos) pin(name, file);
-                variables_[name] = fill(value.text, "");
+                variables_.put(name, fill(value.text, ""));
             }
             // [envs.test.overrides] matrix.zone.env-vars = "TZ=UTC"
             std::function<void(const Json&, bool)> look = [&](const Json& value, bool in) {
@@ -6147,7 +6092,7 @@ private:
                 for (const auto& [name, value] : here)
                     if (parsed.exported.count(name) || parsed.exported.count("*") || handed.count(name)) {
                         const std::string is = expand(value, parsed);
-                        variables_[name] = !is.empty() && is[0] <= unknown_files_ && std::all_of(is.begin(), is.end(), is_unknown) ? std::string(1, unknown_) : settled(is);
+                        variables_.put(name, !is.empty() && is[0] <= unknown_files_ && std::all_of(is.begin(), is.end(), is_unknown) ? std::string(1, unknown_) : settled(is));
                     }
             for (const auto& r : todo) {
                 automatic(parsed, target, r.stem, r.needs);
@@ -6405,7 +6350,7 @@ private:
                 return joined(ini_lines(sections, name.substr(1, close - 1), name.substr(close + 1), env));
             };
             const auto before = variables_;
-            for (const auto& [name, value] : set) variables_[name] = value;
+            for (const auto& [name, value] : set) variables_.put(name, value);
             for (const char* key : {"commands_pre", "commands", "commands_post"})
                 for (const auto& line : whole_lines(lines(key))) command(tox_command(line, env, folder, file, set, other), folder, shown(file));
             variables_ = before;
@@ -6480,7 +6425,7 @@ private:
             std::map<std::string, std::string> set;
             for (const auto& [own, value] : tox_value(all, *env, "set_env").inside) set[own] = value.text;
             const auto before = variables_;
-            for (const auto& [own, value] : set) variables_[own] = value;
+            for (const auto& [own, value] : set) variables_.put(own, value);
             for (const char* key : {"commands_pre", "commands", "commands_post"})
                 for (const auto& [none, line] : tox_value(all, *env, key).inside) command(tox_command(line.text.empty() ? tox_words(all, line, set, 0) : line.text, name, folder, file, set, [](const std::string&, const std::string&) { return std::nullopt; }), folder, shown(file));
             variables_ = before;
@@ -6505,7 +6450,7 @@ private:
     }
 
     fs::path base_;
-    std::map<std::string, std::string> variables_;  // A=1 in front of the command, and what was exported before
+    Names variables_;  // A=1 in front of the command, and what was exported before
     std::map<std::string, std::string> given_;      // A=1 behind make, which goes to every make below too
     std::string django_settings_;  // DJANGO_SETTINGS_MODULE=... in front of the command
     static constexpr size_t many_ = 10000, most_ = 60000;  // from there on the ways through a script are put together sooner, and then each function runs once
@@ -6514,8 +6459,15 @@ private:
     std::map<size_t, bool> started_;  // the commands so far, and whether they start something
     std::map<std::string, ShellFunction> functions_;  // of the shell that is read right now
     Words printed_;                                   // the commands in $( )
+    static constexpr size_t kept_ = 20000000;
+    size_t read_size_ = 0;
+    std::unordered_map<std::string, Commands> read_;      // texts for the shell, up to kept_ characters
+    std::map<std::string, Commands> read_files_;
+    std::unordered_map<const Words*, Commands> bodies_;  // of functions, by where they start in read_
     std::optional<Words> handed_;                      // the arguments of a script that is about to be read
     std::map<std::string, size_t> script_runs_;
+    std::string way_;  // the variables that a task got
+    int tasks_ = 0;
     std::set<std::string> done_;
     int depth_ = 0;  // how many commands led to this one
     Words only_projects_;  // vitest --project
