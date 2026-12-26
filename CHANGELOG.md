@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.5.9
+
+- Fixed: tests that set `process.env.TZ` never saw the time zone of a country, and the report said `passed`. rsElsewhere now reads the tests that Mocha, `node --test`, Vitest, tape, tap, uvu, Jasmine and borp run, and the files they import. I compared 174 ways to write it with what Node.js 22, Mocha 11 and Vitest 1 to 5 do, and all but two are found. The [README](README.md#good-to-know) lists what is not read.
+  - Where all files with tests share one process, as in Mocha, the time zone counts as not checked.
+  - Where each file has its own, as in Vitest, the report names the files, and `passed` holds for the others. In the JSON report they are in `own_time_zone`. Of 98 projects I went through, 9 have such tests, most of them in a few files out of hundreds.
+- Fixed: the same goes for a time zone in another Makefile, if `make` got there
+  - through a loop such as `for d in $(DIRS); do $(MAKE) -C $$d; done`, `while read`, `xargs`, `pushd`, or a variable of the shell,
+  - through `cd` or `make -C` with a folder that only a program behind `$(shell ...)` or `$(...)` knows. Every folder counts then that would fit,
+  - after `( cd a; ... )`, with `make > log 2>&1`, and from a script that starts with `cd "$(dirname "$0")/.."` or calls `${MAKE:-make}`.
+- Fixed: a variable of a Makefile that only has a value under a condition nobody can tell counted as set for `ifdef`.
+- Fixed: a tool behind `node node_modules/...`, such as `node node_modules/jest/bin/jest.js`, is recognised.
+
 ## 2.5.8
 
 - Fixed: a time zone or language from two more places won over the country, and the report said `passed`. That half now counts as not checked, and the report names the file. I compared 279 variants with what the real tools do. New are

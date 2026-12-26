@@ -86,6 +86,8 @@ std::string markdown_report(Language language, const Baseline& base,
         out += std::to_string(base.failures.size()) + " tests already fail at home and are left out.\n\n";
     if (!base.flaky.empty()) out += std::to_string(base.flaky.size()) + " flaky tests are left out.\n\n";
     if (!base.named) out += "No test names were found in the output, so only exit codes are compared.\n\n";
+    if (!base.own_zone.empty())
+        out += std::to_string(base.own_zone.size()) + " of " + std::to_string(base.test_files) + " test files " + (base.own_zone.size() == 1 ? "sets" : "set") + " a time zone, so tests in there did not see that of the country, such as " + markdown_text(base.own_zone[0]) + ".\n\n";
     if (countries.empty()) return out + "**NOT APPLIED** anywhere.\n";
     out += "| | Result |\n|---|---|\n";
     for (const auto& r : countries) out += "| " + markdown_text(r.country.name) + " | " + result(r, language, base.named) + " |\n";

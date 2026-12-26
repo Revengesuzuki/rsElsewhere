@@ -173,11 +173,13 @@ Checker::Checker(const Options& options)
       locales_(scratch_.path()) {
     if (options_.logs) fs::create_directories(*options_.logs);
     if (runs_on_jvm(language_)) pinned_ = pinned_by_build(dir_);
-    if (language_ == Language::javascript && pinned_by_files(options_.command, dir_).bun) runtime_ = {"bun"};
-    tox_ = pinned_by_files(options_.command, dir_).tox;
+    const Pinned files = pinned_by_files(options_.command, dir_);
+    if (language_ == Language::javascript && files.bun) runtime_ = {"bun"};
+    tox_ = files.tox;
+    pinned_.own_zone = files.own_zone, pinned_.test_files = files.test_files;
     if (!tox_.empty())
         if (const std::string version = tox_without_override(); !version.empty()) pinned_.language = pinned_.zone = "tox " + version + ", which is older than 4.11.1,";
-    for (const Pinned& by : {pinned_by_files(options_.command, dir_), pinned_by_command(options_.command, runs_on_jvm(language_))}) {
+    for (const Pinned& by : {files, pinned_by_command(options_.command, runs_on_jvm(language_))}) {
         if (!by.language.empty()) pinned_.language = by.language;
         if (!by.zone.empty()) pinned_.zone = by.zone;
     }

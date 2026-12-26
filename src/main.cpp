@@ -482,7 +482,8 @@ int check(const Options& options) {
     for (const Day& day : options.days) column = std::max(column, day.label().size() + 2);
     std::cout << pad("Your settings", column) << std::flush;
     if (style.on) std::cout << style.dim("running the tests twice") << std::flush;
-    const Baseline base = checker.baseline();
+    Baseline base = checker.baseline();
+    if (options.parts.zone && checker.pinned().zone.empty()) base.own_zone = checker.pinned().own_zone, base.test_files = checker.pinned().test_files;
     if (style.on) std::cout << "\r\033[K" << pad("Your settings", column) << std::flush;
     auto show_output = [&] {
         if (!base.output.empty()) std::cout << "\nThe end of its output:\n\n" << style.dim(base.output) << "\n";
@@ -535,6 +536,13 @@ int check(const Options& options) {
                                              std::tuple(checker.pinned().zone, "time zone", options.parts.zone)})
         if (wanted && !file.empty())
             std::cout << style.dim("  " + file + " fixes the " + part + ", so it does not count as checked.") << "\n";
+    if (!base.own_zone.empty()) {
+        std::cout << style.dim("  " + std::to_string(base.own_zone.size()) + " of " + std::to_string(base.test_files) + " test files " + (base.own_zone.size() == 1 ? "sets" : "set") +
+                               " a time zone, so tests in there did not see ours:") << "\n";
+        const size_t most = base.own_zone.size() > 6 ? 5 : base.own_zone.size();
+        for (size_t i = 0; i < most; ++i) std::cout << style.dim("    " + base.own_zone[i]) << "\n";
+        if (most < base.own_zone.size()) std::cout << style.dim("    and " + std::to_string(base.own_zone.size() - most) + " more") << "\n";
+    }
     if (checker.language() == Language::other)
         std::cout << style.dim("  Unknown language, so nothing confirms that the tests see the settings. Try --lang.") << "\n";
 

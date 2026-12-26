@@ -355,6 +355,7 @@ std::string json_report(const Options& options, Language language, Parts checked
     out += "    \"tests_run\": " + number(base.ran) + ",\n";
     out += "    \"already_failing\": " + array(failing, name) + ",\n";
     out += "    \"flaky\": " + array(base.flaky, name) + ",\n";
+    out += "    \"own_time_zone\": " + array(base.own_zone, name) + ",\n";
     out += "    \"milliseconds\": " + std::to_string(base.elapsed.count()) + "\n  },\n";
     out += "  \"countries\": [";
     for (size_t i = 0; i < countries.size(); ++i) {

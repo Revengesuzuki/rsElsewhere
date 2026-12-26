@@ -1618,6 +1618,9 @@ static void functions_of_make() {
     CHECK(make("E := $(shell sed -n 1p env.sh)\nall:\n\t$(E) pytest\n"));
     write(dir + "/env.sh", "A=UTC\n");
     CHECK(!make("E := $(shell sed -n 1p env.sh)\nall:\n\t$(E) pytest\n"));
+    // After a condition that nobody knows, B has a value or not.
+    for (const std::string& set : {"ifndef B\nall:\n" + utc + "else\nall:\n" + ours + "endif\n", "ifdef B\nall:\n" + utc + "else\nall:\n" + ours + "endif\n"}) CHECK(make("X := $(shell x y)\nifeq ($(X),0)\nB := b\nendif\n" + set));
+    CHECK(!make("X := $(shell x y)\nifeq ($(X),0)\nB := b\nendif\nB := c\nifndef B\nall:\n" + utc + "else\nall:\n" + ours + "endif\n"));
     // Variables for a make below this one
     write(dir + "/s/Makefile", "T ?= t-a\nall: $(T)\nt-a:\n" + ours + "t-b:\n" + utc);
     CHECK(make("export T = t-b\nall:\n\t$(MAKE) -C s\n"));
@@ -1672,6 +1675,110 @@ static void loaded_env_files() {
     CHECK(zone({{"a_test.go", "package a\nfunc TestMain(m *testing.M) { godotenv.Overload() }\n"}, {".env", utc}}, "go test ./...") == ".env" && zone({{"a_test.go", "package a\nfunc TestMain(m *testing.M) { godotenv.Load() }\n"}, {".env", utc}}, "go test ./...").empty() && zone({{"src/lib.rs", "fn a() { dotenvy::dotenv_override().ok(); }\n"}, {".env", utc}}, "cargo test") == ".env");
 }
 
+// process.env.TZ in the tests themselves and in what they import. What each tool does with it was tried with Node.js 22, Mocha 11 and Vitest 1 to 5.
+static void zone_in_tests() {
+    const TempDir tmp;
+    int at = 0;
+    using Files = std::map<std::string, std::string>;
+    auto by = [&](const Files& files, const std::string& command) {
+        const std::string dir = "z" + std::to_string(++at);
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((tmp.path() / dir / file).parent_path());
+            std::ofstream(tmp.path() / dir / file) << text;
+        }
+        return pinned_by_files({"sh", "-c", command}, tmp.path() / dir);
+    };
+    const std::string set = "process.env.TZ = 'UTC'\n", old = "const old = process.env.TZ\n", back = "process.env.TZ = old\n", test = "it('a', () => {})\n", hook = "before(() => { process.env.TZ = 'UTC' })\n";
+    // The only file with tests: every test in it sees UTC, or none does.
+    auto all = [&](const std::string& code, const Files& more = {}) {
+        Files files = more;
+        files["a.test.js"] = code;
+        const Pinned p = by(files, "node --test");
+        CHECK(p.own_zone.empty());
+        return !p.zone.empty();
+    };
+    CHECK(all(set + test) && all(test + set) && all("process.env['TZ'] = \"UTC\"\n") && all("const K = 'TZ'\nprocess.env[K] = z\n") && all("delete process.env.TZ\n") && all("process.env.TZ &&= 'UTC'\n") && all("process.env.A = process.env.TZ = 'UTC'\n"));
+    CHECK(all("const { env } = process\nenv.TZ = 'UTC'\n") && all("import { env as e } from 'node:process'\ne.TZ = 'UTC'\n") && all("globalThis.process.env.TZ = 'UTC'\n") && all("Object.assign(process.env, { TZ: 'UTC' })\n") && all("const m = { TZ: 'UTC' }\nObject.assign(process.env, m)\n"));
+    CHECK(all("const m = { TZ: 'UTC' }\nfor (const [k, v] of Object.entries(m)) process.env[k] = v\n") && all("Reflect.set(process.env, 'TZ', 'UTC')\n") && all("(() => { process.env.TZ = 'UTC' })()\n") && all("for (const z of ['UTC']) {\n  process.env.TZ = z\n}\n") && all(old + set));
+    CHECK(all("process.env.TZ = process.env.TEST_TZ || 'UTC'\n") && all("if (process.env.TZ !== 'UTC') process.env.TZ = 'UTC'\n") && all("if (process.platform !== 'win32') {\n  process.env.TZ = 'UTC'\n}\n") && all("const r = /[/'\"]/\nconst s = `${a ? `'` : '}'}`\n" + set));
+    for (const std::string code : {"process.env.TZ ?\?= 'UTC'\n", "process.env.TZ ||= 'UTC'\n", "process.env.TZ = process.env.TZ || 'UTC'\n", "process.env.TZ || (process.env.TZ = 'UTC')\n", "if (!process.env.TZ) process.env.TZ = 'UTC'\n", "if (process.env.TZ === undefined) {\n  process.env.TZ = 'UTC'\n}\n",
+                                   "if (!('TZ' in process.env)) process.env.TZ = 'UTC'\n", "if (process.env.TZ) {\n  a()\n} else {\n  process.env.TZ = 'UTC'\n}\n", "if (process.platform === 'win32') process.env.TZ = 'UTC'\n", "// process.env.TZ = 'UTC'\n/* process.env.TZ = 'UTC' */\n", "const s = \"process.env.TZ = 'UTC'\"\n",
+                                   "process.env = { ...process.env, TZ: 'UTC' }\n", "if (process.env.TZ == 'UTC') a()\n", "const o = { TZ: 'UTC' }\n", "const { TZ } = process.env\n"})
+        CHECK(!all(code + test));
+    CHECK(!all(old + set + "const d = new Date()\n" + back) && !all("it('a', () => {\n  " + old + set + back + "})\n") && !all("function utc() { process.env.TZ = 'UTC' }\n" + test) && !all("function in(z, f) {\n  const old = process.env.TZ\n  process.env.TZ = z\n  try { return f() } finally { process.env.TZ = old }\n}\nin('UTC', () => 1)\n"));
+    CHECK(!all("it.skipIf(a()).each<T>([1, 2] as const)('a', (n) => {\n  " + set + "})\n") && !all("it.each`\n  a\n  ${1}\n`('a', () => { process.env.TZ = 'UTC' })\n") && !all("test.only('a', async () => { process.env.TZ = 'UTC' })\n") && all("describe.skipIf(a()).each([1])('a', () => {\n  " + hook + test + "})\n"));
+    // Hooks and functions, here and in other files
+    CHECK(all(hook + test) && all("beforeEach(function () {\n  process.env.TZ = 'UTC'\n})\n" + test) && all("beforeAll(async () => (process.env.TZ = 'UTC'))\n" + test) && all("const utc = () => { process.env.TZ = 'UTC' }\nbefore(utc)\n" + test) && all(old + hook + "after(() => { " + back + "})\n" + test));
+    CHECK(all("describe('a', () => {\n  " + hook + test + "})\n") && all("function useUtc() {\n  " + hook + "}\nuseUtc()\n" + test) && !all("after(() => { delete process.env.TZ })\n" + test));
+    const std::string fn = "function utc() { process.env.TZ = 'UTC' }\n";
+    CHECK(all("import './h/z.js'\n", {{"h/z.js", set}}) && all("import './h/i'\n", {{"h/i/index.js", "require('../z')\n"}, {"h/z.ts", set}}) && all("await import('./h/z.js')\n", {{"h/z.js", set}}) && all("import { x } from './z.js'\n", {{"z.ts", set + "export const x = 1\n"}}));
+    CHECK(all("import { u } from './i'\nu()\n", {{"i.js", "export { utc as u } from './z'\n"}, {"z.js", "export " + fn}}) && all("import { utc } from './i'\nbefore(utc)\n", {{"i.js", "export * from './z'\n"}, {"z.js", "export " + fn}}) && all("import a from './z'\na()\n", {{"z.js", "export default " + fn}}) && all("import * as h from './z'\nh.utc()\n", {{"z.js", "export " + fn}}));
+    CHECK(all("const { utc: u } = require('./z')\nu()\n", {{"z.js", fn + "module.exports = { utc }\n"}}) && all("const h = require('./z')\nbefore(() => h.utc())\n", {{"z.js", "module.exports = { utc() { process.env.TZ = 'UTC' } }\n"}}) && all("require('./z').utc()\n", {{"z.js", "exports.utc = () => { process.env.TZ = 'UTC' }\n"}}) && all("import { Z } from './z'\nnew Z().utc()\n", {{"z.js", "export class Z { utc() { process.env.TZ = 'UTC' } }\n"}}) && all("class A extends B {\n  constructor() { process.env.TZ = 'UTC' }\n}\nnew A()\n") && !all("class A {\n  constructor() { process.env.TZ = 'UTC' }\n}\n" + test) && all("require('./z')()\n", {{"z.js", "module.exports = function () { process.env.TZ = 'UTC' }\n"}}));
+    CHECK(!all("import { utc } from './z'\n" + test, {{"z.js", "export " + fn}}) && !all("import type { Z } from './z'\n" + test, {{"z.ts", set}}) && !all("import './a.js'\nimport './b.js'\n" + test, {{"a.js", "import './b.js'\n"}, {"b.js", "import './a.js'\nfunction f() { g() }\nfunction g() { f() }\nf()\n// TZ env\n"}}));
+    CHECK(all("import '@/z'\n", {{"package.json", "{}"}, {"src/z.ts", set}}) && all("import 'help/z'\n", {{"package.json", "{}"}, {"tsconfig.json", "{\n  // paths\n  \"compilerOptions\": { \"paths\": { \"help/*\": [\"./h/*\"] } }\n}\n"}, {"h/z.ts", set}}) && all("import '#z'\n", {{"package.json", R"({"imports": {"#z": {"default": "./h/z.js"}}})"}, {"h/z.js", set}}));
+
+    // Next to a file that leaves TZ alone. Node.js and Vitest give each file a process of its own, in Mocha they share one.
+    auto two = [&](const std::string& code, const std::string& command, const Files& more = {}) {
+        Files files = more;
+        files["test/a.test.js"] = code, files["test/b.test.js"] = test;
+        const Pinned p = by(files, command);
+        return !p.zone.empty() ? "all" : p.own_zone == std::vector<std::string>{"test/a.test.js"} && p.test_files == 2 ? "one" : p.own_zone.empty() ? "none" : "?";
+    };
+    const std::string kept = old + "describe('a', () => {\n  " + hook + "  after(() => { " + back + "})\n  " + test + "})\n", some = kept + "describe('b', () => { " + test + "})\n";
+    auto is = [&](const std::string& found, const std::string& code, const std::string& command, const Files& more = {}) { return two(code, command, more) == found; };
+    for (const char* c : {"node --test", "node --test 'test/**/*.test.js'", "tsx --test test/*.js", "vitest run", "npx vitest run test", "borp"}) CHECK(is("one", set, c) && is("one", hook + test, c) && is("one", kept, c) && is("one", some, c) && is("none", test, c));
+    for (const char* c : {"mocha", "mocha test/*.test.js", "npx mocha --timeout 9 test", "nyc mocha --spec test", "node node_modules/mocha/bin/mocha.js", "node --test --test-isolation=none"}) CHECK(is("all", set, c) && is("all", hook + test, c) && is("one", kept, c) && is("one", some, c) && is("none", test, c));
+    for (const char* c : {"tape test/*.js", "tape 'test/**/*.js'", "uvu test", "uvu -r esm test test.js$", "jasmine 'test/*.js'"}) CHECK(is("all", set, c) && is("none", test, c));
+    CHECK(is("one", set, "tap run test/*.js") && is("one", set, "tap") && is("all", set, "jasmine", {{"spec/support/jasmine.json", R"({"spec_dir": "test", "spec_files": ["**/*.[tT]est.?(m)js"]})"}}));
+    CHECK(is("one", some, "node --test test/a.test.js test/b.test.js") && is("all", kept, "node --test test/a.test.js") && is("none", set, "node --test test/b.test.js") && is("none", set, "mocha test/b.test.js") && is("none", set, "vitest run b.test") && is("none", set, "mocha --ignore 'test/a*' test"));
+    CHECK(is("all", set, "mocha --parallel") && is("all", "after(() => { delete process.env.TZ })\n" + test, "mocha --parallel") && is("none", "after(() => { delete process.env.TZ })\n" + test, "mocha") && is("one", old + hook + "after(() => { " + back + "})\n" + test, "mocha", {{".mocharc.yml", "parallel: true\n"}}));
+    // In a thread process.env is a copy, and without isolation the next file has it too.
+    const std::string pool = "export default { test: { pool: ";
+    CHECK(is("none", set, "vitest run --pool=threads") && is("none", set, "vitest run", {{"vitest.config.js", pool + "'threads' } }\n"}}) && is("none", set, "vitest run", {{"node_modules/vitest/package.json", R"({"version": "1.6.0"})"}}) && is("one", set, "vitest run", {{"node_modules/vitest/package.json", R"({"version": "2.1.9"})"}}));
+    CHECK(is("all", set, "vitest run --no-isolate") && is("one", kept, "vitest run --no-isolate") && is("all", set, "vitest run", {{"vitest.config.js", "export default { test: { poolOptions: { forks: { singleFork: true } } } }\n"}}) && is("all", "after(() => { delete process.env.TZ })\n" + test, "vitest run --no-isolate"));
+    CHECK(is("none", set, "vitest run", {{"vitest.config.js", "export default { test: { include: ['test/b*'], coverage: { include: ['test/a.test.js'] } } }\n"}}) && is("all", set, "vitest run", {{"vitest.config.js", "export default { test: { include: ['**/*.test.?(c|m)[jt]s?(x)'], exclude: ['**/b.*'] } }\n"}}) && is("one", set, "vitest run", {{"vitest.config.js", "export default { test: { dir: x(), include: ['app/**/*.test.js'] } }\n"}}));
+    CHECK(is("all", set, "mocha", {{".mocharc.yml", "spec:\n  - 'test/*.js'\n"}}) && is("none", set, "mocha", {{".mocharc.json", R"({"spec": ["test/b.test.js"]})"}}) && is("none", set, "jest") && is("one", set, "borp", {{".borp.yaml", "files:\n  - 'test/**/*.test.js'\n"}}));
+    // Files that the command builds first
+    CHECK(by({{"test/a.ts", set}, {"test/b.ts", test}}, "tsc && mocha build/test/*.js").zone == "test/a.ts" && by({{"src/a.test.ts", set}, {"src/b.test.ts", test}}, "tsc && node --test 'dist/**/*.test.js'").own_zone.size() == 1 && by({{"src/a.ts", set}, {"test/b.ts", test}}, "mocha dist/x/*.js").zone.empty());
+    CHECK(by({{"test/set.ts", set}, {"test/a.test.ts", test}, {".mocharc.json", R"({"file": ["./build/test/set.js"], "spec": ["./build/test/**/*.test.js"]})"}}, "mocha").zone == "test/set.ts");
+    // A function that hands back what undoes it
+    CHECK(is("one", "function zone(z) {\n  " + old + "  process.env.TZ = z\n  return () => { " + back + "}\n}\nlet undo\ndescribe('a', () => {\n  before(() => { undo = zone('UTC') })\n  after(() => undo())\n  " + test + "})\n", "mocha"));
+    CHECK(by({{"test/all.js", "import './z.js'\n"}, {"test/z.js", set}}, "node test/all.js").zone == "test/z.js" && by({{"run.js", old}}, "node run.js").zone.empty() && by({{"a.test.js", "import './h.js'\n" + test}, {"h.js", set}, {"b.test.js", test}}, "mocha *.test.js").zone == "h.js");
+    // None of these may end the program.
+    for (const std::string code : {"process.env.TZ =", "process.env[", "if (", "if (process.env.TZ", "describe('a', () => {", "import {", "export default", "import", "`${", "/", "const { TZ", "function", "(", "a => ", "process.env.TZ = `${"}) CHECK(by({{"a.test.js", code}}, "node --test").own_zone.empty());
+}
+
+// Folders that make and the shell go to, if only running something could tell which
+static void folders_of_a_command() {
+    const TempDir tmp;
+    int at = 0;
+    const std::string utc = "test:\n\tTZ=UTC pytest\n", ours = "test:\n\tpytest\n";
+    auto by = [&](const std::string& recipe, const std::map<std::string, std::string>& more = {}, const std::string& front = "") {
+        const auto dir = tmp.path() / ("f" + std::to_string(++at));
+        std::map<std::string, std::string> files = {{"s/Makefile", utc}, {"r/Makefile", ours}, {"Makefile", front + "all:\n\t" + recipe + "\n"}};
+        for (const auto& [file, text] : more) files[file] = text;
+        for (const auto& [file, text] : files) {
+            std::filesystem::create_directories((dir / file).parent_path());
+            std::ofstream(dir / file) << text;
+        }
+        return pinned_by_files({"make"}, dir).zone;
+    };
+    const std::string found = "s/Makefile";
+    for (const std::string recipe : {"$(MAKE) -C $(shell ./x)", "$(MAKE) --directory=$(shell ./x) test", "$(MAKE) -C$(shell ./x)", "$(MAKE) -C ./$(shell ./x)/", "$(MAKE) -C $$(./x) test A=1", "$(MAKE) -C `./x`", "cd $(shell ./x) && $(MAKE)", "cd $$(./x); $(MAKE)", "D=$$(./x); $(MAKE) -C $$D", "./x | xargs -n1 $(MAKE) -C",
+                                    "./x | xargs -I{} $(MAKE) -C {} test", "for d in $(shell ./x); do $(MAKE) -C $$d; done", "for d in $$(./x); do $(MAKE) -C $$d || exit 1; done", "$(foreach d,$(shell ./x),$(MAKE) -C $(d);)"})
+        CHECK(by(recipe) == found && by(recipe, {{"s/Makefile", ours}}).empty());
+    CHECK(by("$(MAKE) -C $(D)", {}, "D := $(shell ./x)\n") == found && by("$(MAKE) -C $$D", {}, "export D = $(shell ./x)\n") == found && by("$(MAKE) -C r$(shell ./x)").empty() && by("$(MAKE) -C $(shell ./x)/s") == found && by("$(MAKE) -C $(shell echo r)").empty());
+    // A loop goes to each folder in its list.
+    for (const std::string recipe : {"for d in r s; do $(MAKE) -C $$d; done", "for d in $(DIRS); do $(MAKE) -C $${d} test || exit 1; done", "@set -e; for d in r s; do \\\n\t  (cd $$d && $(MAKE)); \\\n\tdone", "for d in */; do $(MAKE) -C $$d; done", "D=s; $(MAKE) -C $$D", "D=s && cd $$D && $(MAKE)", "(cd r && $(MAKE)); (cd s && $(MAKE))", "for a in r; do for d in s; do $(MAKE) -C $$d; done; done", "f=s/Makefile; $(MAKE) -C $${f%/*}", "for d in */; do $(MAKE) -C $${d%/}; done", "d=x/s; $(MAKE) -C $${d##*/}",
+                                    "sh -c 'for d in r s; do $(MAKE) -C $$d; done'", "pushd s && $(MAKE) && popd", "pushd r; popd; $(MAKE) -C s", "cd r && cd - && $(MAKE) -C s", "for f in $$(find . -mindepth 2 -name Makefile); do $(MAKE) -C $$(dirname $$f); done", "ls | while read d; do $(MAKE) -C $$d; done", "for d in r s; do if [ -d $$d ]; then $(MAKE) -C $$d; fi; done"})
+        CHECK(by(recipe, {}, "DIRS = r s\n") == found && by(recipe, {{"s/Makefile", ours}}, "DIRS = r s\n").empty());
+    CHECK(by("for d in r; do $(MAKE) -C $$d; done").empty() && by("for d in r; do cd $$d; done; $(MAKE) -C s") == found && by("(cd r); $(MAKE) -C s") == found && by("for d in; do x; done; for").empty());
+    // The same in a script, which often starts with its own folder.
+    auto script = [&](const std::string& text) { return by("ci/t.sh", {{"ci/t.sh", "#!/bin/sh\n" + text}, {"ci/lib.sh", "TOP=\"$(cd \"$HERE/..\" && pwd)\"\n"}}); };
+    CHECK(script("cd \"$(dirname \"$0\")/..\"\nmake -C s\n") == found && script("HERE=\"$(cd -- \"$(dirname -- \"${BASH_SOURCE[0]}\")\" && pwd)\"\ncd \"$HERE/../s\"\nmake test\n") == found && script("cd \"${0%/*}/../r\"\nmake\n").empty());
+    CHECK(script("HERE=$(cd $(dirname $0) && pwd)\n. \"$HERE/lib.sh\"\ncd \"$TOP\"\nMAKE_BIN=\"${MAKE:-make}\"\nexec \"$MAKE_BIN\" -C s\n") == found && script("cd \"$NOBODY_KNOWS\"\nmake -C s\n") == found && script("make -C s 2>&1 | tee log\nmake -C r > test\n") == found && script("out=$(make -C s 2>&1)\necho \"$out\"\n") == found);
+}
+
 int main() {
     countries();
     junit();
@@ -1707,6 +1814,8 @@ int main() {
     package_graphs();
     functions_of_make();
     loaded_env_files();
+    zone_in_tests();
+    folders_of_a_command();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
