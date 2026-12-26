@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.14
+
+- New: rsElsewhere reads the tasks of Task (`Taskfile.yml`) and mise, with their variables, templates, arguments, included files, loops and what they depend on, and also `mise exec`. Until now it skipped them, so the report could say `passed` although a task had set the time zone. I compared 584 commands with what Task 3.55 and mise 2026.12 do. 2.5.13 got 284 of them wrong as `passed`, and now it is none.
+- New: rsElsewhere looks for the commands that a program in Python starts, as in `python run_tests.py` with `subprocess.run(["make", "test"])`. It goes through the program without running it, and follows its functions, classes, loops, `argparse`, changes to `os.environ` and `env=`, and the modules it imports from your project. That also goes for `python -c`, `python -m`, functions that a script of pdm or a task of poe calls, and recipes and tasks written in Python. I compared 660 commands with what Python does. 2.5.13 got 324 of them wrong as `passed`, and now it is none. The [README](README.md#good-to-know) lists what is not read.
+- I went through about 10100 commands of npm packages, Go projects, Python packages and crates, 1765 of them for Task, and 563 programs in Python that start others. None of them gets a new warning.
+
 ## 2.5.13
 
 - New: rsElsewhere reads the scripts of pdm and the tasks of poe and pixi, with their variables, arguments, `.env` files and what they depend on, and also `poetry poe`. Until now it skipped them, so the report could say `passed` although a task had set the time zone.
