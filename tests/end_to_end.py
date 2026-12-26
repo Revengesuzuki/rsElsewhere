@@ -274,6 +274,16 @@ elif which == "javascript":
         out = run(tmp, "--only", "NP:zone", "--", "npm", "test", code=3)
         assert "package.json fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
         assert "epoch hour" in block(run(tmp, "--only", "NP:zone", "--", "npm", "run", "free", code=1), "Nepal")
+    # A test that sets the time zone itself does not see ours. The one next to it does.
+    with tempfile.TemporaryDirectory() as tmp:
+        shutil.copy(fixtures / "javascript/report.test.js", tmp)
+        (pathlib.Path(tmp) / "own.test.js").write_text("require('./zone.js')\nrequire('node:test')('own', () => require('assert').equal(new Date(0).getMinutes(), 0))\n")
+        (pathlib.Path(tmp) / "zone.js").write_text("process.env.TZ = 'UTC'\n")
+        out = run(tmp, "--only", "NP:zone", "--json", tmp + "/out.json", "--", "node", "--test", code=1)
+        assert "1 of 2 test files sets a time zone" in out and "own.test.js" in out and "epoch hour" in block(out, "Nepal")
+        assert json.loads((pathlib.Path(tmp) / "out.json").read_text())["home"]["own_time_zone"] == ["own.test.js"]
+        out = run(tmp, "--only", "NP:zone", "--", "node", "--test", "own.test.js", code=3)
+        assert "zone.js fixes the time zone" in out and "NOT APPLIED" in block(out, "Nepal")
     # Turborepo prints what the test said the last time.
     with tempfile.TemporaryDirectory() as tmp:
         (pathlib.Path(tmp) / "fake.sh").write_text(
