@@ -27,6 +27,7 @@
 | `tests_run` | number or null | Null when the output did not say, as with testthat, which counts expectations |
 | `already_failing` | list of strings | Tests that failed in both runs, left out everywhere |
 | `flaky` | list of strings | Tests that failed in one of the two, left out everywhere |
+| `own_time_zone` | list of strings | Files with JavaScript tests that set a time zone themselves, so that some or all tests in there did not see the one of a country. Only filled if other tests did |
 | `milliseconds` | number | Time of the first run |
 
 Each entry of `countries`:
