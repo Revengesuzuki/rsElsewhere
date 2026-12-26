@@ -6,342 +6,17 @@
 
 #include <algorithm>
 #include <cctype>
-#include <filesystem>
-#include <fstream>
 #include <regex>
 #include <sstream>
 
 #include "json.hpp"
 #include "paths.hpp"
-
-namespace fs = std::filesystem;
+#include "task_tools.hpp"
+#include "templates.hpp"
 
 namespace rse {
 namespace {
 
-using Words = std::vector<std::string>;
-using Variables = std::map<std::string, std::string>;
-using Variable = std::function<std::optional<std::string>(const std::string&)>;
-const std::string kUnknown(1, '\1');
-constexpr size_t kMostTasks = 2000;
-
-bool in_name(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
-bool is_space(char c) { return std::isspace(static_cast<unsigned char>(c)); }
-
-bool stands(const std::string& s, size_t at, const std::string& what) { return at < s.size() && s.compare(at, what.size(), what) == 0; }
-
-std::string trimmed(const std::string& s) {
-    const size_t from = s.find_first_not_of(" \t\r\n");
-    return from == std::string::npos ? "" : s.substr(from, s.find_last_not_of(" \t\r\n") + 1 - from);
-}
-
-bool is_file(const fs::path& p) {
-    std::error_code ec;
-    return fs::is_regular_file(p, ec);
-}
-
-bool one_of(const std::string& word, std::initializer_list<const char*> list) {
-    return std::any_of(list.begin(), list.end(), [&](const char* one) { return word == one; });
-}
-
-// The texts of a list, or the one text
-Words texts(const Json& value) {
-    if (!value.text.empty()) return {value.text};
-    Words out;
-    for (const auto& [name, one] : value.inside) out.push_back(one.text);
-    return out;
-}
-
-bool is_list(const Json& value) { return !value.inside.empty() && value.inside[0].first.empty(); }
-
-// Where the bracket closes that opens at `i`
-size_t closing(const std::string& s, size_t i) {
-    int depth = 0;
-    for (; i < s.size(); ++i) {
-        if (s[i] == '\\') ++i;
-        else if (s[i] == '{') ++depth;
-        else if (s[i] == '}' && --depth == 0) return i;
-    }
-    return std::string::npos;
-}
-
-// ${NAME}, ${NAME:-a} and ${NAME:+a}, and $NAME if `bare`
-std::string filled(const std::string& text, const Variable& variable, bool bare, int depth = 0) {
-    std::string out;
-    if (text.size() > 100000) return text;
-    for (size_t i = 0; i < text.size() && out.size() < 100000; ++i) {
-        if (text[i] != '$' || i + 1 == text.size() || depth > 10) {
-            out += text[i];
-            continue;
-        }
-        if (text[i + 1] == '{') {
-            const size_t end = closing(text, i + 1);
-            if (end == std::string::npos) return out + text.substr(i);
-            const std::string inside = text.substr(i + 2, end - i - 2);
-            size_t n = 0;
-            while (n < inside.size() && in_name(inside[n])) ++n;
-            const auto is = variable(inside.substr(0, n));
-            const bool colon = n < inside.size() && inside[n] == ':';
-            const char sign = n + colon < inside.size() ? inside[n + colon] : 0;
-            const std::string other = sign ? inside.substr(n + colon + 1) : "";
-            const bool there = is && (!colon || !is->empty());
-            if (sign == '+') out += there ? filled(other, variable, bare, depth + 1) : "";
-            else out += there || sign != '-' ? is.value_or("") : filled(other, variable, bare, depth + 1);
-            i = end;
-        } else if (bare && in_name(text[i + 1]) && !std::isdigit(static_cast<unsigned char>(text[i + 1]))) {
-            size_t end = i + 1;
-            while (end < text.size() && in_name(text[end])) ++end;
-            out += variable(text.substr(i + 1, end - i - 1)).value_or("");
-            i = end - 1;
-        } else out += text[i];
-    }
-    return out;
-}
-
-// Words the way shlex of Python makes them. With `variable` also $NAME, and "#" starts a comment, as in a cmd of poe.
-Words split_words(const std::string& text, const Variable& variable = {}) {
-    Words out;
-    std::string word;
-    bool any = false;
-    char quote = 0;
-    auto end_word = [&] {
-        if (any) out.push_back(word);
-        word.clear(), any = false;
-    };
-    for (size_t i = 0; i < text.size(); ++i) {
-        const char c = text[i];
-        if (c == '\\' && quote != '\'' && i + 1 < text.size()) {
-            const char next = text[++i];
-            if (next == '\n') continue;
-            if (quote && next != '"' && next != '\\' && next != '$') word += c;
-            word += next, any = true;
-        } else if (c == '$' && variable && quote != '\'') {
-            size_t end = i + 1;
-            if (end < text.size() && text[end] == '{') end = std::min(closing(text, end), text.size() - 1) + 1;
-            else
-                while (end < text.size() && in_name(text[end])) ++end;
-            const std::string is = filled(text.substr(i, end - i), variable, true);
-            i = end - 1;
-            if (quote) {
-                word += is;
-                continue;
-            }
-            for (char v : is)
-                if (is_space(v)) end_word();
-                else word += v, any = true;
-        } else if (quote) {
-            if (c == quote) quote = 0;
-            else word += c;
-        } else if (c == '"' || c == '\'') quote = c, any = true;
-        else if (is_space(c)) end_word();
-        else if (c == '#' && variable && !any) {
-            i = std::min(text.find('\n', i), text.size());
-        } else word += c, any = true;
-    }
-    end_word();
-    return out;
-}
-
-Words joined(Words a, const Words& b) {
-    a.insert(a.end(), b.begin(), b.end());
-    return a;
-}
-
-Words from(const Words& words, size_t i) { return Words(words.begin() + static_cast<long>(std::min(i, words.size())), words.end()); }
-
-// "module.name:function(a)": the file of the module
-std::string file_of_module(const std::string& call, const fs::path& folder) {
-    std::string name = call.substr(0, call.find(':'));
-    std::replace(name.begin(), name.end(), '.', '/');
-    for (const char* below : {"", "src"})
-        for (const char* end : {".py", "/__init__.py"})
-            if (const fs::path file = folder / below / (name + end); !name.empty() && is_file(file)) return file.lexically_normal().string();
-    return {};
-}
-
-fs::path folder_with(const std::string& name, fs::path folder) {
-    for (folder = folder.lexically_normal();; folder = folder_of(folder)) {
-        if (is_file(folder / name)) return folder;
-        if (folder == folder_of(folder)) return {};
-    }
-}
-
-// The variables on the way from one task to the next
-struct Around {
-    Variables is, from;
-    std::set<std::string> without;
-
-    void set(const std::string& name, const std::string& value, const std::string& file) {
-        is[name] = value, from[name] = file;
-        without.erase(name);
-    }
-    Variable over(const Outside& outside) const {
-        return [this, &outside](const std::string& name) -> std::optional<std::string> {
-            if (const auto found = is.find(name); found != is.end()) return found->second;
-            return without.count(name) ? std::nullopt : outside.variable(name);
-        };
-    }
-    void put_into(Task& task) const { task.variables = is, task.from = from, task.without = without; }
-};
-
-// ---- YAML, as much of it as a file with tasks has
-
-class YamlReader {
-public:
-    explicit YamlReader(const std::string& text) {
-        std::istringstream in(text);
-        for (std::string line; std::getline(in, line);) {
-            if (!line.empty() && line.back() == '\r') line.pop_back();
-            lines_.push_back(line);
-        }
-    }
-    Json all() {
-        skip();
-        return at_ < lines_.size() ? block(indent(lines_[at_]), 0) : Json();
-    }
-
-private:
-    static size_t indent(const std::string& line) { return std::min(line.find_first_not_of(' '), line.size()); }
-    void skip() {
-        while (at_ < lines_.size()) {
-            const std::string t = trimmed(lines_[at_]);
-            if (!t.empty() && t[0] != '#' && t != "---") return;
-            ++at_;
-        }
-    }
-    // Where the key ends, as in "a: b" or "'a b':"
-    static size_t colon(const std::string& t) {
-        char quote = 0;
-        for (size_t i = 0; i < t.size(); ++i) {
-            if (quote) {
-                if (t[i] == quote) quote = 0;
-            } else if ((t[i] == '"' || t[i] == '\'') && i == 0) quote = t[i];
-            else if (t[i] == ':' && (i + 1 == t.size() || t[i + 1] == ' ')) return i;
-        }
-        return std::string::npos;
-    }
-    static std::string without_comment(const std::string& t) {
-        char quote = 0;
-        for (size_t i = 0; i < t.size(); ++i) {
-            if (quote) {
-                if (t[i] == quote) quote = 0;
-            } else if ((t[i] == '"' || t[i] == '\'') && (i == 0 || t[i - 1] == ' ' || t[i - 1] == '[' || t[i - 1] == '{')) quote = t[i];
-            else if (t[i] == '#' && (i == 0 || t[i - 1] == ' ')) return trimmed(t.substr(0, i));
-        }
-        return trimmed(t);
-    }
-    static Json text(std::string s) {
-        Json out;
-        out.null = false, out.text = std::move(s);
-        return out;
-    }
-    static Json flow(const std::string& t, size_t& i, int depth) {
-        Json out;
-        out.null = false;
-        while (i < t.size() && is_space(t[i])) ++i;
-        if (i >= t.size() || depth > 20) return Json();
-        if (t[i] == '"' || t[i] == '\'') {
-            const char quote = t[i++];
-            for (; i < t.size() && (t[i] != quote || (quote == '\'' && i + 1 < t.size() && t[i + 1] == quote)); ++i) {
-                if (quote == '\'' && t[i] == quote) ++i;
-                else if (quote == '"' && t[i] == '\\' && i + 1 < t.size()) {
-                    ++i;
-                    out.text += t[i] == 'n' ? '\n' : t[i] == 't' ? '\t' : t[i];
-                    continue;
-                }
-                out.text += t[i];
-            }
-            ++i;
-        } else if (t[i] == '[' || t[i] == '{') {
-            const char end = t[i++] == '[' ? ']' : '}';
-            while (i < t.size() && t[i] != end) {
-                if (is_space(t[i]) || t[i] == ',') {
-                    ++i;
-                    continue;
-                }
-                const size_t before = i;
-                std::string name;
-                if (end == '}') {
-                    name = flow(t, i, depth + 1).text;
-                    while (i < t.size() && (is_space(t[i]) || t[i] == ':')) ++i;
-                }
-                out.inside.push_back({name, flow(t, i, depth + 1)});
-                if (i == before) ++i;
-            }
-            ++i;
-        } else {
-            const size_t start = i;
-            while (i < t.size() && t[i] != ',' && t[i] != ']' && t[i] != '}' && !(t[i] == ':' && (i + 1 == t.size() || t[i + 1] == ' '))) ++i;
-            out.text = trimmed(t.substr(start, i - start));
-        }
-        return out;
-    }
-    // What stands behind "name:" or "- ". `outer` is how far the name is indented.
-    Json value(const std::string& raw, size_t outer, int depth) {
-        std::string t = without_comment(raw);
-        while (!t.empty() && (t[0] == '&' || t[0] == '!')) t = t.find(' ') == std::string::npos ? "" : trimmed(t.substr(t.find(' ')));
-        if (t.empty()) {
-            skip();
-            if (at_ >= lines_.size()) return Json();
-            const size_t in = indent(lines_[at_]);
-            const bool list = stands(lines_[at_], in, "- ");
-            return in > outer || (in == outer && list) ? block(in, depth + 1) : Json();
-        }
-        if (t[0] == '*') return text(kUnknown);
-        if (t[0] == '|' || t[0] == '>') {
-            std::string all;
-            size_t in = 0;
-            for (; at_ < lines_.size(); ++at_) {
-                const std::string& line = lines_[at_];
-                if (trimmed(line).empty()) {
-                    all += '\n';
-                    continue;
-                }
-                if (!in) in = indent(line);
-                if (indent(line) < in || in <= outer) break;
-                all += line.substr(in) + (t[0] == '|' ? "\n" : " ");
-            }
-            return text(all);
-        }
-        // It can go on in the next lines.
-        while (at_ < lines_.size() && !trimmed(lines_[at_]).empty() && indent(lines_[at_]) > outer) t += " " + without_comment(lines_[at_++]);
-        if (t[0] == '"' || t[0] == '\'' || t[0] == '[' || t[0] == '{') {
-            size_t i = 0;
-            return flow(t, i, 0);
-        }
-        return text(t);
-    }
-    Json block(size_t in, int depth) {
-        Json out;
-        out.null = false;
-        if (depth > 30) return out;
-        for (skip(); at_ < lines_.size() && indent(lines_[at_]) == in; skip()) {
-            const std::string line = lines_[at_].substr(in);
-            if (line.rfind("- ", 0) == 0 || line == "-") {
-                const std::string rest = trimmed(line.substr(1));
-                if (!rest.empty() && rest[0] != '{' && rest[0] != '[' && colon(rest) != std::string::npos) {  // "- a: b", with more of it below
-                    const size_t further = line.find_first_not_of(' ', 1);
-                    lines_[at_] = std::string(in + further, ' ') + rest;
-                    out.inside.push_back({"", block(in + further, depth + 1)});
-                    continue;
-                }
-                ++at_;
-                out.inside.push_back({"", value(rest, in, depth)});
-                continue;
-            }
-            const size_t end = colon(line);
-            ++at_;
-            if (end == std::string::npos) continue;
-            std::string name = trimmed(line.substr(0, end));
-            if (name.size() > 1 && (name[0] == '"' || name[0] == '\'')) name = name.substr(1, name.size() - 2);
-            out.inside.push_back({name, value(line.substr(end + 1), in, depth)});
-        }
-        return out;
-    }
-
-    Words lines_;
-    size_t at_ = 0;
-};
 
 // ---- pdm
 
@@ -435,7 +110,7 @@ private:
         }
         if (const std::string call = script["call"].text; !call.empty()) {
             process("", {}, true, all);
-            if (!tasks.empty()) tasks.back().python = file_of_module(call, root_);
+            if (!tasks.empty()) put_call(tasks.back(), call, root_), tasks.back().arguments = words;
             return;
         }
         const Json& cmd = script["cmd"].null ? script : script["cmd"];
@@ -524,7 +199,7 @@ private:
     static Json read(const fs::path& file) {
         if (!is_file(file)) return {};
         const std::string text = text_of_file(file.string()), end = file.extension().string();
-        const Json all = end == ".json" ? parse_json(text) : end == ".toml" ? parse_toml(text) : YamlReader(text).all();
+        const Json all = end == ".json" ? parse_json(text) : end == ".toml" ? parse_toml(text) : parse_yaml(text);
         if (const Json& own = all["tool"]["poe"]; !own.null) return own;
         return file.filename() == "pyproject.toml" ? Json() : all;
     }
@@ -734,9 +409,10 @@ private:
             Words by = texts(task["interpreter"]);
             if (by.empty()) by = texts(parts_[0].all["shell_interpreter"]);
             if (by.empty() || !one_of(by[0], {"python", "fish", "pwsh", "powershell"})) put(shell.text);
+            else if (by[0] == "python") put("#!python\n" + shell.text), tasks.back().arguments = more;
         } else if (const Json& script = task["script"]; !script.null) {
             put("");
-            tasks.back().python = file_of_module(script.text, root_);
+            put_call(tasks.back(), script.text, root_);
         } else if (const Json& ref = task["ref"]; !ref.null) {
             Words by = split_words(filled(ref.text, variable, true));
             if (ref.text.find("POE_EXTRA_ARGS") == std::string::npos) by = joined(by, more);
@@ -783,7 +459,7 @@ private:
 
 class Pixi {
 public:
-    Pixi(fs::path file, fs::path folder, const Outside& outside) : here_(std::move(folder)), file_(file.string()), root_(folder_of(file)), outside_(outside) {
+    Pixi(fs::path file, fs::path folder, const Outside& outside, Ways& ways) : here_(std::move(folder)), file_(file.string()), root_(folder_of(file)), outside_(outside), ways_(ways) {
         all_ = parse_toml(text_of_file(file_));
         if (file.filename() == "pyproject.toml") all_ = Json(all_["tool"]["pixi"]);
     }
@@ -848,80 +524,16 @@ private:
 
     using Values = std::map<std::string, std::string>;
 
-    // One value of a template: 'a', name, name | lower, 'a' if name == 'b' else 'c'
-    static std::string worth(std::string text, const Values& values, int depth = 0) {
-        text = trimmed(text);
-        if (depth > 8) return kUnknown;
-        if (const size_t iff = outside_quotes(text, " if "); iff != std::string::npos) {
-            const size_t other = outside_quotes(text, " else ", iff);
-            const auto holds = truth(text.substr(iff + 4, other == std::string::npos ? other : other - iff - 4), values, depth);
-            const std::string no = other == std::string::npos ? "" : worth(text.substr(other + 6), values, depth + 1), yes = worth(text.substr(0, iff), values, depth + 1);
-            return !holds ? (yes == no ? yes : kUnknown) : *holds ? yes : no;
-        }
-        if (const size_t pipe = outside_quotes(text, "|"); pipe != std::string::npos) {
-            std::string is = worth(text.substr(0, pipe), values, depth + 1), filter = trimmed(text.substr(pipe + 1));
-            if (const size_t next = outside_quotes(filter, "|"); next != std::string::npos) return kUnknown;
-            if (filter == "lower") std::transform(is.begin(), is.end(), is.begin(), [](unsigned char c) { return std::tolower(c); });
-            else if (filter == "upper") std::transform(is.begin(), is.end(), is.begin(), [](unsigned char c) { return std::toupper(c); });
-            else if (filter == "trim") is = trimmed(is);
-            else if (filter.rfind("default", 0) == 0 && !is.empty() && is != kUnknown) return is;
-            else return kUnknown;
-            return is;
-        }
-        if (text.size() > 1 && (text[0] == '"' || text[0] == '\'') && text.find(text[0], 1) == text.size() - 1) return text.substr(1, text.size() - 2);
-        if (text == "pixi.platform") return platforms()[0];
-        const auto is = values.find(text);
-        return is == values.end() ? kUnknown : is->second;
-    }
-    static size_t outside_quotes(const std::string& text, const std::string& what, size_t from = 0) {
-        char quote = 0;
-        for (size_t i = from; i < text.size(); ++i) {
-            if (!quote && stands(text, i, what)) return i;
-            if (quote) {
-                if (text[i] == quote) quote = 0;
-            } else if (text[i] == '"' || text[i] == '\'') quote = text[i];
-        }
-        return std::string::npos;
-    }
-    static std::optional<bool> truth(const std::string& text, const Values& values, int depth) {
-        for (const std::string sign : {"==", "!="})
-            if (const size_t at = outside_quotes(text, sign); at != std::string::npos) {
-                const std::string a = worth(text.substr(0, at), values, depth + 1), b = worth(text.substr(at + 2), values, depth + 1);
-                if (a.find('\1') != std::string::npos || b.find('\1') != std::string::npos) return std::nullopt;
-                return (a == b) == (sign == "==");
-            }
-        const std::string is = worth(text, values, depth + 1);
-        return is.find('\1') != std::string::npos ? std::nullopt : std::optional(!is.empty());
-    }
-    // {{ name }} and {% if name == 'a' %} ... {% else %} ... {% endif %}
-    static std::string rendered(const std::string& text, const Values& values) {
-        std::string out;
-        std::vector<int> open;  // 1 if this part counts, 0 if not, -1 if a part before did, 2 if nobody knows
-        auto counts = [&] { return std::all_of(open.begin(), open.end(), [](int o) { return o > 0; }); };
-        for (size_t i = 0; i < text.size();) {
-            const bool value = stands(text, i, "{{"), block = stands(text, i, "{%");
-            const size_t end = value || block ? text.find(value ? "}}" : "%}", i) : std::string::npos;
-            if (end == std::string::npos) {
-                if (counts()) out += text[i];
-                ++i;
-                continue;
-            }
-            std::string inside = trimmed(text.substr(i + 2, end - i - 2));
-            i = end + 2;
-            if (value) {
-                if (counts()) out += worth(inside, values);
-            } else if (inside.rfind("if ", 0) == 0) {
-                const auto holds = truth(inside.substr(3), values, 0);
-                open.push_back(!holds ? 2 : *holds);
-            } else if (inside.rfind("elif ", 0) == 0 && !open.empty()) {
-                const auto holds = truth(inside.substr(5), values, 0);
-                open.back() = open.back() == 1 ? -1 : open.back() == 0 ? (holds ? *holds : 2) : open.back();
-            } else if (inside == "else" && !open.empty()) {
-                if (open.back() == 2) out += " ; ";  // both of them count
-                else open.back() = open.back() == 0 ? 1 : -1;
-            } else if (inside == "endif" && !open.empty()) open.pop_back();
-        }
-        return out;
+    std::string rendered(const std::string& text, const Values& values) const {
+        TemplateNames names;
+        names.variable = [&](const std::string& name) -> std::optional<Json> {
+            if (name == "pixi.platform") return json_text(platforms()[0]);
+            const auto is = values.find(name);
+            return is == values.end() ? std::nullopt : std::optional(json_text(is->second));
+        };
+        names.function = [](const std::string&, const Arguments&) { return std::nullopt; };
+        names.pick = [&](const std::string& id) { return ways_.pick(id); };
+        return jinja(text, names);
     }
 
     void run(const Json& task, const Words& words, const std::string& environment, int depth) {
@@ -986,78 +598,11 @@ private:
     std::string file_;
     fs::path root_;
     const Outside& outside_;
+    Ways& ways_;
     Json all_;
 };
 
-// The value of an option, as in "-p a" or "--project=a". Moves `i` behind it.
-bool option(const Words& words, size_t& i, std::initializer_list<const char*> names, std::string& value) {
-    for (const std::string name : names) {
-        if (words[i] == name && i + 1 < words.size()) return value = words[++i], true;
-        if (name.size() > 2 && words[i].rfind(name + "=", 0) == 0) return value = words[i].substr(name.size() + 1), true;
-        if (name.size() == 2 && words[i].size() > 2 && words[i][1] != '-' && words[i].rfind(name, 0) == 0) return value = words[i].substr(2), true;
-    }
-    return false;
-}
-
 }  // namespace
-
-std::string text_of_file(const std::string& path) {
-    if (!is_file(path)) return {};
-    std::ifstream in(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return text.size() > 5000000 ? "" : text;
-}
-
-std::string in_quotes(const std::vector<std::string>& words) {
-    std::string out;
-    for (const auto& w : words) {
-        if (!out.empty()) out += ' ';
-        if (!w.empty() && std::all_of(w.begin(), w.end(), [](char c) { return in_name(c) || c == '\1' || std::string("-./=:@%+,").find(c) != std::string::npos; })) {
-            out += w;
-            continue;
-        }
-        out += '\'';
-        for (char c : w) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
-        out += '\'';
-    }
-    return out;
-}
-
-std::vector<std::pair<std::string, std::string>> env_file(const std::string& path, const std::function<std::optional<std::string>(const std::string&)>& variable) {
-    std::vector<std::pair<std::string, std::string>> out;
-    const std::string text = text_of_file(path);
-    const Variable both = [&](const std::string& name) {
-        for (size_t n = out.size(); n-- > 0;)
-            if (out[n].first == name) return std::optional(out[n].second);
-        return variable(name);
-    };
-    for (size_t at = 0; at < text.size();) {
-        size_t end = std::min(text.find('\n', at), text.size());
-        std::string line = trimmed(text.substr(at, end - at));
-        const size_t start = at;
-        at = end + 1;
-        if (line.rfind("export ", 0) == 0) line = trimmed(line.substr(7));
-        const size_t equals = line.find('=');
-        if (line.empty() || line[0] == '#' || equals == std::string::npos) continue;
-        const std::string name = trimmed(line.substr(0, equals));
-        if (name.empty() || !std::all_of(name.begin(), name.end(), [](char c) { return in_name(c) || c == '.' || c == '-'; })) continue;
-        std::string value = trimmed(line.substr(equals + 1));
-        if (!value.empty() && (value[0] == '"' || value[0] == '\'')) {
-            const size_t open = text.find(value[0], start);
-            size_t close = open + 1;
-            while (close < text.size() && text[close] != value[0]) close += text[close] == '\\' && value[0] == '"' ? 2 : 1;
-            const char quote = value[0];
-            value = text.substr(open + 1, std::min(close, text.size()) - open - 1);
-            at = std::max(at, std::min(text.find('\n', std::min(close, text.size())), text.size()) + 1);
-            if (quote == '"') value = filled(value, both, true);
-        } else {
-            if (const size_t comment = value.find(" #"); comment != std::string::npos) value = trimmed(value.substr(0, comment));
-            value = filled(value, both, true);
-        }
-        out.emplace_back(name, value);
-    }
-    return out;
-}
 
 Tasks pdm_tasks(const Words& words, const std::string& folder, const Outside& outside) {
     static const std::set<std::string> own = {"add", "build", "cache", "completion", "config", "export", "fix", "import", "info", "init", "install", "list", "lock", "new", "outdated", "plugin", "publish", "python", "py", "remove", "search", "self", "show", "sync", "uninstall", "update", "use", "venv"};
@@ -1128,7 +673,7 @@ Tasks poetry_tasks(const Words& words, const std::string& folder, const Outside&
         one.folder = here.string();
         const Json& script = all["project"]["scripts"][words[i]].null ? all["tool"]["poetry"]["scripts"][words[i]] : all["project"]["scripts"][words[i]];
         const std::string call = script.text.empty() ? script["reference"].text : script.text;
-        if (!call.empty()) one.python = file_of_module(call, project), one.file = file;
+        if (!call.empty()) put_call(one, call, project), one.file = file;
         else one.text = in_quotes(from(words, i));
         return std::vector<Task>{one};
     }
@@ -1183,12 +728,18 @@ Tasks pixi_tasks(const Words& words, const std::string& folder, const Outside& o
         }
     }
     if (file.empty()) return std::nullopt;
-    Pixi pixi(file, folder, outside);
-    pixi.skip_needs = skip, pixi.clean = clean;
-    pixi.start(from(words, i), environment);
+    std::vector<Task> out;
+    std::set<std::string> seen;
+    Ways ways;
+    do {
+        Pixi pixi(file, folder, outside, ways);
+        pixi.skip_needs = skip, pixi.clean = clean;
+        pixi.start(from(words, i), environment);
+        add_new(out, seen, pixi.tasks);
+    } while (ways.next());
     // pixi run "cd a && make" arrives here without its quotes, and the shell has to see the "cd".
-    if (words[i] == "cd" && pixi.tasks.size() == 1) return std::nullopt;
-    return pixi.tasks;
+    if (words[i] == "cd" && out.size() == 1) return std::nullopt;
+    return out;
 }
 
 }  // namespace rse

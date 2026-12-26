@@ -844,6 +844,7 @@ private:
         auto script = recipe.attributes.find("script");
         if (script != recipe.attributes.end() || trimmed(lines[first]).rfind("#!", 0) == 0) {
             std::string text;
+            if (script != recipe.attributes.end() && !script->second.empty() && script->second[0].find("python") != std::string::npos) text = "#!python\n";
             for (const auto& l : lines) text += inserted(l.substr(std::min(indent, l.size())), scope) + "\n";
             task.text = text;
             tasks.push_back(task);
