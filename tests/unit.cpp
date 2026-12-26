@@ -1885,7 +1885,7 @@ static void arguments_of_the_shell() {
     // Never called, or it calls itself
     CHECK(!found("run() { cd s; make; }\ncd r\nmake\n", "sh t.sh", "") && found("run() { [ -z \"$1\" ] && return; make -C \"$1\"; shift; run \"$@\"; }\nrun r s\n", "sh t.sh", "") && !found("a() { a; a; b; }\nb() { a; b x; }\na\n", "sh t.sh", ""));
     // Nobody can tell: every folder counts.
-    for (const std::string script : {"read -r d < list\nmake -C \"$d\"\n", "D=x\nmake -C \"${D^^}\"\n", "make -C \"$(./x $1)\"\n"}) CHECK(found(script, "sh t.sh r", ""));
+    for (const std::string script : {"read -r d < list\nmake -C \"$d\"\n", "D=x\nmake -C \"${D@Q}\"\n", "make -C \"$(./x $1)\"\n"}) CHECK(found(script, "sh t.sh r", ""));
     CHECK(found(there, "ls | xargs -n1 sh t.sh", "") && found("", "find . -name Makefile -execdir make \\;", "") && found(there, "find . -type d -exec sh t.sh {} \\;", ""));
     // Two ways through an "if"
     CHECK(found("if [ -n \"$X\" ]; then D=s; else D=r; fi\nmake -C $D\n", "sh t.sh", "") && found("if x; then cd s; else cd r; fi\nmake\n", "sh t.sh", "") && !found("if [ a = b ]; then cd s; else cd r; fi\nmake\n", "sh t.sh", ""));
@@ -1998,6 +1998,312 @@ static void folders_of_paths() {
     CHECK(folder_of("/") == "/" && folder_of("a") == "" && folder_of("") == "" && folder_of("/a/b/") == "/a/b");
 }
 
+// Lists, names and ways through a script. @@ is the folder that make runs in.
+static void variables_of_the_shell() {
+    const TempDir tmp;
+    int at = 0;
+    for (const std::string script : {
+             "declare -r D=@@\nmake -C \"$D\"\n",
+             "f() { local D=@@ E; make -C $D; }\nf\n",
+             "declare D\nD=@@\nmake -C $D\n",
+             "D=@@\nf() { local D=r; }\nf\nmake -C $D\n",
+             "D=@@\nf() { local D; D=r; }\nf\nmake -C $D\n",
+             "D=r\nf() { declare -g D=@@; }\nf\nmake -C $D\n",
+             "D=r\ng() { make -C $D; }\nf() { local D=@@; g; }\nf\n",
+             "f() { local D=@@; g; make -C $D; }\ng() { local D=r; }\nf\n",
+             "D=@@\n( D=r )\nmake -C $D\n",
+             "D=@@\necho a | { read x; D=r; }\nmake -C $D\n",
+             "D=@@\nf() ( D=r )\nf\nmake -C $D\n",
+             "f() { if [ -n \"$CI\" ]; then D=r; else D=@@; fi; }\nf\nmake -C $D\n",
+             "f() { if [ -z \"$CI\" ]; then D=@@; else D=r; fi; }\nf\nmake -C $D\n",
+             "f() { case \"$X\" in \"\") D=@@;; *) D=r;; esac; }\nf a\nmake -C $D\n",
+             "f() { D=@@; return; D=r; }\nf\nmake -C $D\n",
+             "f() { [ -z \"$CI\" ] && { D=@@; return; }; D=r; }\nf\nmake -C $D\n",
+             "f() { if [ -z \"$CI\" ]; then cd @@; else cd r; fi; }\nf\nmake\n",
+             "g() { if [ -z \"$CI\" ]; then D=@@; else D=r; fi; }\nf() { g; }\nf\nmake -C $D\n",
+             "for D in @@ r; do break; done\nmake -C $D\n",
+             "D=./\nD+=@@\nmake -C $D\n",
+             "A=()\nA+=(@@)\nmake -C \"${A[0]}\"\n",
+             "A=(x y)\nA[1]=@@\nmake -C \"${A[1]}\"\n",
+             "A=([0]=r [1]=@@)\nmake -C \"${A[1]}\"\n",
+             "A=(@@ r)\nmake -C \"$A\"\n",
+             "A=(r @@)\nmake -C \"${A[${#A[@]}-1]}\"\n",
+             "A=(r @@)\nfor i in \"${!A[@]}\"; do make -C \"${A[$i]}\"; done\n",
+             "A=(r @@)\nfor d in \"${A[@]:1}\"; do make -C $d; done\n",
+             "D=r\nunset D\nmake -C ${D:-@@}\n",
+             "declare -A M=([a]=@@)\nmake -C \"${M[a]}\"\n",
+             "declare -A M=([\"a\"]=\"@@\" [\"b\"]=\"r\")\nmake -C \"${M[\"a\"]}\"\n",
+             "declare -A M=(\n  [a]=@@\n  [b]=r\n)\nmake -C \"${M[a]}\"\n",
+             "declare -A M\nM[a]=@@\nM[b]=r\nmake -C \"${M[a]}\"\n",
+             "declare -A M\nM['a b']=@@\nmake -C \"${M['a b']}\"\n",
+             "declare -A M=([a]=@@ [b]=r)\nk=a\nmake -C \"${M[${k}]}\"\n",
+             "declare -A M=([a]=@@ [b]=r)\nfor k in \"${!M[@]}\"; do make -C \"${M[$k]}\"; done\n",
+             "declare -A M=([@@]=a)\nfor k in \"${!M[@]}\"; do make -C \"$k\"; done\n",
+             "declare -A M=([a]=@@ [b]=r)\nfor d in \"${M[@]}\"; do make -C \"$d\"; done\n",
+             "declare -A M=([a]=r [b]=@@)\nf() { make -C \"${M[$1]}\"; }\nf b\n",
+             "declare -A M\nfor k in a b; do M[$k]=@@; done\nmake -C \"${M[b]}\"\n",
+             "declare -A M=([b]=r)\nmake -C \"${M[a]:-@@}\"\n",
+             "declare -A M=([a]=\"make -C @@\")\n${M[a]}\n",
+             "declare -A M=([a]=@@ [b]=s)\nunset \"M[b]\"\nfor d in \"${M[@]}\"; do make -C \"$d\"; done\n",
+             "declare -A M=([a]=b) N=([b]=@@)\nmake -C \"${N[${M[a]}]}\"\n",
+             "declare -A M\nif [ -z \"$CI\" ]; then M[a]=@@; else M[a]=r; fi\nmake -C \"${M[a]}\"\n",
+             "f() { local -n r=$1; r=@@; }\nf D\nmake -C \"$D\"\n",
+             "D=@@\ndeclare -n x=D\nmake -C \"$x\"\n",
+             "f() { local -n x=\"$1\"; make -C \"$x\"; }\nE=r\nD=@@\nf D\n",
+             "f() { local -n l=$1; for d in \"${l[@]}\"; do make -C $d; done; }\nA=(r @@)\nf A\n",
+             "f() { local -n m=$1; make -C \"${m[a]}\"; }\ndeclare -A M=([a]=@@)\nf M\n",
+             "f() { local -n l=$1; l+=(@@); }\nA=(r)\nf A\nmake -C \"${A[1]}\"\n",
+             "f() { local -n m=$1; m[a]=@@; }\ndeclare -A M\nf M\nmake -C \"${M[a]}\"\n",
+             "f() { local -n a=$1 b=$2; a=r; b=@@; }\nf X D\nmake -C \"$D\"\n",
+             "g() { local -n q=$1; q=@@; }\nf() { local -n p=$1; g p; }\nf D\nmake -C \"$D\"\n",
+             "D=r\nf() { local -n x=D; }\nf\nx=@@\nmake -C $x\n",
+             "declare -A M\ndeclare -n x=M[a]\nx=@@\nmake -C \"${M[a]}\"\n",
+             "declare -n x\nx=D\nx=@@\nmake -C \"$D\"\n",
+             "D=r\nE=@@\ndeclare -n x\nfor x in D E; do make -C $x; done\n",
+             "f() { eval \"$1=@@\"; }\nf D\nmake -C \"$D\"\n",
+             "x=@@\nn=x\nmake -C \"${!n}\"\n",
+             "X_A=@@\nfor n in ${!X_@}; do make -C \"${!n}\"; done\n",
+             "make -C ~+/@@\n",
+             "cd ~+/@@\nmake\n",
+             "D=~+/@@\nmake -C $D\n",
+             "cd @@\ncd ../x\nmake -C ~-\n",
+             "cd x\nmake -C \"$OLDPWD/@@\"\n",
+             "pushd @@ >/dev/null\npushd ../x >/dev/null\nmake -C ~1\n",
+             "cd @@\nmake -C \"${PWD%/x}\"\n",
+             "D=@@\n[ -n \"$CI\" ] && D=r\nmake -C $D\n",
+             "D=@@\n[ -z \"$CI\" ] || D=r\nmake -C $D\n",
+             "[ -n \"$CI\" ] && D=r || D=@@\nmake -C $D\n",
+             "[ -z \"$CI\" ] && D=@@ || D=r\nmake -C $D\n",
+             "D=@@\ngrep -q nothing Makefile 2>/dev/null && D=r\nmake -C $D\n",
+             "D=@@\n[ -n \"$CI\" ] && { D=r; echo; }\nmake -C $D\n",
+             "D=@@\n[[ -n \"$CI\" && -z \"$X\" ]] && D=r\nmake -C $D\n",
+             "D=@@\n[ a = b ] && D=r\nmake -C $D\n",
+             "D=@@\n[ a = a ] || D=r\nmake -C $D\n",
+             "D=@@\n[ -n \"$CI\" ] && { D=r; exit 0; }\nmake -C $D\n",
+             "die() { echo no; exit 1; }\nD=@@\n[ -d \"$D\" ] || { D=r; die; }\nmake -C $D\n",
+             "D=@@\n[ $# -gt 0 ] && D=$1\nmake -C $D\n",
+             "cd nosuch 2>/dev/null || cd @@\nmake\n",
+             "cd @@ || exit 1\nmake\n",
+             "if [ -z \"$CI\" ] && [ -d @@ ]; then D=@@; else D=r; fi\nmake -C $D\n",
+             "D=@@\n! [ -z \"$CI\" ] && D=r\nmake -C $D\n",
+             "for d in nosuch @@ r; do if [ -d \"$d\" ]; then D=$d; break; fi; done\nmake -C $D\n",
+             "for d in nosuch @@ r; do [ -d \"$d\" ] && D=$d && break; done\nmake -C $D\n",
+             "D=@@\necho a | while read -r x; do D=r; done\nmake -C $D\n",
+             "( cd r; exit 1 )\ncd @@\nmake\n",
+             "T=(\"make -C @@\" \"make -C r\")\nfor t in \"${T[@]}\"; do $t; done\n",
+             "T=(\"cd @@ && make\" \"true\")\nfor t in \"${T[@]}\"; do bash -c \"$t\"; done\n",
+             "t=\"cd @@ && make\"\neval \"$t\"\n",
+             "A=()\nif [ -z \"$CI\" ]; then A+=(-C @@); fi\nmake \"${A[@]}\"\n",
+             "A=(-C @@)\nmake ${A[@]+\"${A[@]}\"}\n",
+             "A=(\"a:@@\" \"b:r\")\nmake -C \"${A[0]#*:}\"\n",
+             "A=(@@)\n[ ${#A[@]} -gt 0 ] && make -C ${A[0]}\n",
+             "make -C \"${X:-${Y:-@@}}\"\n",
+             ": \"${D:=@@}\"\nmake -C $D\n",
+             "export D=r\nD=@@\nbash -c \"make -C \\$D\"\n",
+             "D=x@@y\nmake -C \"${D:1:1}\"\n",
+             "D=@@\nD=${D^^}\nmake -C \"${D,,}\"\n",
+             "set -- a @@\nwhile [ $# -gt 0 ]; do if [ \"$1\" = a ]; then shift; continue; fi; D=$1; shift; done\nmake -C $D\n",
+             "f() { D=$1; [ -n \"$2\" ] && D=$2; make -C $D; }\nf @@\n",
+             "main() {\n  parse \"$@\"\n  make -C \"$D\"\n}\nparse() {\n  while [[ $# -gt 0 ]]; do\n    case \"$1\" in\n      --dir) D=\"$2\"; shift 2 ;;\n      *) echo bad; exit 1 ;;\n    esac\n  done\n}\nmain --dir @@\n",
+             "f() { local -r here=\"$(cd \"$(dirname \"$0\")\" && pwd)\"; make -C \"$here/@@\"; }\nf\n",
+             "echo \"a; exit 1\"\nmake -C @@\n",
+             "trap \"make -C @@\" EXIT\n",
+             "env -C @@ make\n",
+             "if [ -n \"$CI\" ]; then D=r; elif [ -z \"$X\" ]; then D=@@; else D=r; fi\nmake -C $D\n"})
+        for (const std::string folder : {"s", "r"}) {
+            const auto dir = tmp.path() / ("v" + std::to_string(++at));
+            std::string text = script;
+            for (size_t i; (i = text.find("@@")) != std::string::npos;) text.replace(i, 2, folder);
+            for (const std::string one : {"s", "r", "x"}) std::filesystem::create_directories(dir / one);
+            std::ofstream(dir / "s/Makefile") << "test:\n\tTZ=UTC pytest\n", std::ofstream(dir / "r/Makefile") << "test:\n\tpytest\n", std::ofstream(dir / "x/Makefile") << "test:\n";
+            std::ofstream(dir / "t.sh") << text;
+            const bool sets = pinned_by_files({"bash", "./t.sh"}, dir).zone == "s/Makefile";
+            if (sets != (folder == "s")) std::cerr << text << "\n";
+            CHECK(sets == (folder == "s"));
+        }
+}
+
+// process.env and the names of variables in Map, Set and lists
+static void zone_in_maps() {
+    const TempDir tmp;
+    int at = 0;
+    auto check = [&](const std::string& code, bool wanted) {
+        const auto dir = tmp.path() / ("m" + std::to_string(++at));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "a.test.js") << "const { before } = require('node:test');\n" << code;
+        const bool sets = !pinned_by_files({"node", "--test"}, dir).zone.empty();
+        if (sets != wanted) std::cerr << code << "\n";
+        CHECK(sets == wanted);
+    };
+    for (const std::string code : {
+             "const m = new Map([['env', process.env]])\nm.get('env').TZ = 'UTC'\n",
+             "const m = new Map()\nm.set('env', process.env)\nm.get('env').TZ = 'UTC'\n",
+             "const m = new Map().set('a', 1).set('env', process.env)\nm.get('env').TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nconst e = m.get('env')\ne.TZ = 'UTC'\n",
+             "const k = 'env'\nconst m = new Map([[k, process.env]])\nm.get(k).TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nm.forEach((e) => { e.TZ = 'UTC' })\n",
+             "const m = new Map([['TZ', 'UTC']])\nm.forEach((v, k) => { process.env[k] = v })\n",
+             "const m = new Map([['env', process.env]])\nfor (const [k, e] of m) e.TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nfor (const [k, e] of m.entries()) { e.TZ = 'UTC' }\n",
+             "const m = new Map([['env', process.env]])\n;[...m.values()][0].TZ = 'UTC'\n",
+             "const m = new Map([['TZ', 'UTC']])\nfor (const [k, v] of m) process.env[k] = v\n",
+             "const m = new Map([['TZ', 'UTC']])\nfor (const k of m.keys()) process.env[k] = m.get(k)\n",
+             "const m = new Map([['TZ', 'UTC']])\nObject.assign(process.env, Object.fromEntries(m))\n",
+             "const m = new Map(Object.entries({ TZ: 'UTC' }))\nfor (const [k, v] of m) process.env[k] = v\n",
+             "function f(m) { m.get('env').TZ = 'UTC' }\nf(new Map([['env', process.env]]))\n",
+             "class Z {\n  constructor() { this.m = new Map(); this.m.set('env', process.env) }\n  set() { this.m.get('env').TZ = 'UTC' }\n}\nnew Z().set()\n",
+             "const o = { m: new Map([['env', process.env]]) }\no.m.get('env').TZ = 'UTC'\n",
+             "const make = () => new Map([['env', process.env]])\nmake().get('env').TZ = 'UTC'\n",
+             "const m = new Map([['a', new Map([['env', process.env]])]])\nm.get('a').get('env').TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nconst n = new Map(m)\nn.get('env').TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nObject.assign(m.get('env'), { TZ: 'UTC' })\n",
+             "const m = new Map([['env', process.env]])\ndelete m.get('env').TZ\n",
+             "const s = new Set([process.env])\ns.forEach((e) => { e.TZ = 'UTC' })\n",
+             "const s = new Set()\ns.add(process.env)\nfor (const e of s) e.TZ = 'UTC'\n",
+             "const s = new Set([process.env])\n;[...s][0].TZ = 'UTC'\n",
+             "const s = new Set(['TZ', 'A'])\ns.forEach((k) => { delete process.env[k] })\n",
+             "const k = {}\nconst w = new WeakMap()\nw.set(k, process.env)\nw.get(k).TZ = 'UTC'\n",
+             "const r = new WeakRef(process.env)\nr.deref().TZ = 'UTC'\n",
+             "let m\nbefore(() => { m = new Map([['env', process.env]]); m.get('env').TZ = 'UTC' })\n",
+             "const m = new Map([['TZ', 'UTC']])\nArray.from(m).forEach(([k, v]) => { process.env[k] = v })\n",
+             "const KEYS = ['LANG', 'TZ']\nfor (const k of KEYS) process.env[k] = 'UTC'\n",
+             "['LANG', 'TZ'].forEach((k) => { process.env[k] = 'UTC' })\n",
+             "for (const k of ['TZ', 'LANG']) delete process.env[k]\n",
+             "for (const [k, v] of [['TZ', 'UTC']]) process.env[k] = v\n",
+             "[['TZ', 'UTC']].forEach(([k, v]) => { process.env[k] = v })\n",
+             "Object.entries({ TZ: 'UTC' }).forEach(([k, v]) => { process.env[k] = v })\n",
+             "Object.assign(process.env, Object.fromEntries([['TZ', 'UTC']]))\n",
+             "function clear(keys) { for (const k of keys) delete process.env[k] }\nclear(['TZ', 'LANG'])\n",
+             "function clear(...keys) { for (const k of keys) delete process.env[k] }\nclear('LANG', 'TZ')\n",
+             "function set(vars) { for (const [k, v] of vars) process.env[k] = v }\nset(new Map([['TZ', 'UTC']]))\n",
+             "function set(k, v) { process.env[k] = v }\nset('TZ', 'UTC')\n",
+             "for (const k of Object.keys(process.env)) delete process.env[k]\n",
+             "for (const k in process.env) delete process.env[k]\n"})
+        check(code, true);
+    for (const std::string code : {
+             "const m = new Map([['env', process.env], ['o', {}]])\nm.get('o').TZ = 'UTC'\n",
+             "const m = new Map([['env', { ...process.env }]])\nm.get('env').TZ = 'UTC'\n",
+             "const m = new Map([['env', process.env]])\nm.get('env').TZ\n",
+             "const m = new Map([['A', 'UTC']])\nfor (const [k, v] of m) process.env[k] = v\n",
+             "function f(m) { m.get('env').TZ = 'UTC' }\nf(new Map([['env', {}]]))\n",
+             "const m = { get: () => ({}) }\nm.get('env').TZ = 'UTC'\n",
+             "const s = new Set(['A', 'B'])\nfor (const k of s) process.env[k] = 'UTC'\n",
+             "for (const k of ['A', 'LANG']) delete process.env[k]\n",
+             "for (const k of ['TZ', 'LANG']) process.env[k]\n",
+             "const KEYS = ['TZ', 'LANG']\nconst saved = {}\nfor (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k] }\nfor (const k of KEYS) process.env[k] = saved[k]\n",
+             "const KEYS = ['TZ', 'LANG']\nconst saved = new Map()\nfor (const k of KEYS) { saved.set(k, process.env[k]); delete process.env[k] }\nfor (const k of KEYS) process.env[k] = saved.get(k)\n",
+             "const saved = new Map()\nfor (const k of ['TZ', 'LANG']) { saved.set(k, process.env[k]); process.env[k] = 'C' }\nfor (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v }\n",
+             "const saved = {}\nfor (const k of ['TZ', 'LANG']) { saved[k] = process.env[k]; process.env[k] = 'C' }\nObject.assign(process.env, saved)\n",
+             "function clear(keys) { for (const k of keys) delete process.env[k] }\nclear(['LANG'])\n",
+             "for (const k of Object.keys(process.env)) if (k.startsWith('npm_')) delete process.env[k]\n",
+             "const p = new URLSearchParams('A=1')\nfor (const [k, v] of p) process.env[k] = v\n"})
+        check(code, false);
+}
+
+// What tox, nox and Hatch hand on to their commands
+static void options_behind_python_tools() {
+    const TempDir tmp;
+    int at = 0;
+    struct Case {
+        std::string command, file, text;
+        bool project = false;  // with a pyproject.toml next to it
+    };
+    for (const auto& c : std::vector<Case>{
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {posargs}\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {posargs:@@}\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {posargs:x}\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C []\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=sh -c 'make -C {posargs}'\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands={[x]commands}\n[x]\ncommands=make -C {posargs}\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {[x]dir}\n[x]\ndir=@@\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {env:DDD:@@}\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make \\\n    -C {posargs}\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=- make -C {posargs}\n"},
+             {"tox -e a -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=\n  a: make -C {posargs}\n  b: make -C x\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C x\ncommands_pre=make -C @@\n"},
+             {"tox -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\nchangedir=x\ncommands=make -C {posargs}\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\nsetenv=\n  D=@@\ncommands=make -C {env:D}\n"},
+             {"tox", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\nsetenv=\n  D=@@\ncommands=make -C {posargs:{env:D}}\n"},
+             {"tox -m t -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\nlabels=t\ncommands=make -C {posargs}\n"},
+             {"tox -x \"testenv.commands=make -C @@\"", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C x\n"},
+             {"tox -e ALL -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C x\n[testenv:b]\ncommands=make -C {posargs}\n"},
+             {"tox run -e a -- @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nallowlist_externals=make\n  sh\ncommands=make -C {posargs}\n"},
+             {"tox @@", "tox.ini", "[tox]\nskipsdist=true\nno_package=true\nenvlist=a\n[testenv]\nskip_install=true\nwhitelist_externals=make\n  sh\ncommands=make -C {posargs:x}\n"},
+             {"tox -- @@", "tox.toml", "no_package=true\nenv_list=[\"a\"]\n[env_run_base]\nskip_install=true\nallowlist_externals=[\"make\",\"sh\"]\ncommands=[[\"make\",\"-C\",{replace=\"posargs\",extend=true}]]\n"},
+             {"tox", "tox.toml", "no_package=true\nenv_list=[\"a\"]\n[env_run_base]\nskip_install=true\nallowlist_externals=[\"make\",\"sh\"]\ncommands=[[\"make\",\"-C\",{replace=\"posargs\",default=[\"@@\"],extend=true}]]\n"},
+             {"tox -- @@", "tox.toml", "no_package=true\nenv_list=[\"a\"]\n[env_run_base]\nskip_install=true\nallowlist_externals=[\"make\",\"sh\"]\ncommands=[[\"make\",\"-C\",\"{posargs}\"]]\n"},
+             {"tox", "tox.toml", "no_package=true\nenv_list=[\"a\"]\n[env_run_base]\nskip_install=true\nallowlist_externals=[\"make\",\"sh\"]\ncommands=[[\"make\",\"-C\",{replace=\"ref\",of=[\"env_run_base\",\"description\"]}]]\ndescription=\"@@\"\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"make\",\"-C\",*session.posargs)\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"make\",\"-C\",*(session.posargs or [\"@@\"]))\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    args = session.posargs or [\"x\"]\n    session.run(\"make\",\"-C\",*args)\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    args = session.posargs if session.posargs else [\"x\"]\n    session.run(\"make\",\"-C\",*args)\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    if session.posargs:\n        session.run(\"make\",\"-C\",*session.posargs)\n    else:\n        session.run(\"make\",\"-C\",\"@@\")\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(*([\"make\",\"-C\"] + session.posargs))\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    cmd = [\"make\",\"-C\"]\n    cmd.extend(session.posargs)\n    session.run(*cmd)\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    cmd = [\"make\",\"-C\"]\n    cmd.append(\"@@\")\n    session.run(*cmd)\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"make\",\"-C\",session.posargs[0])\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\n        \"make\",\n        \"-C\",\n        *session.posargs,\n        external=True,\n    )\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"make\",f\"--directory={session.posargs[0]}\")\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\nD=\"@@\"\n@nox.session\ndef t(session):\n    session.run(\"make\",f\"--directory=./{D}\")\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\n@nox.parametrize(\"d\",[\"x\",\"@@\"])\ndef t(session,d):\n    session.run(\"make\",\"-C\",d)\n"},
+             {"nox -- x @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    for d in session.posargs:\n        session.run(\"make\",\"-C\",d)\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\ndef go(session, *args):\n    session.run(\"make\",\"-C\",*args)\n@nox.session\ndef t(session):\n    go(session, *session.posargs)\n"},
+             {"nox -s t", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.notify(\"u\", [\"@@\"])\n@nox.session\ndef u(session):\n    session.run(\"make\",\"-C\",*session.posargs)\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.chdir(\"x\")\n    session.run(\"make\",\"-C\",\"../\"+session.posargs[0])\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    with session.chdir(\"@@\"):\n        session.run(\"make\")\n"},
+             {"nox -s u -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"make\",\"-C\",\"s\")\n@nox.session\ndef u(session):\n    session.run(\"make\",\"-C\",*session.posargs)\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(*\"make -C @@\".split())\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    args = session.posargs\n    if not args:\n        args = [\"@@\"]\n    session.run(\"make\",\"-C\",*args)\n"},
+             {"nox", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\nfrom pathlib import Path\nHERE=Path(__file__).parent\n@nox.session\ndef t(session):\n    session.run(\"make\",\"-C\",str(HERE / \"@@\"))\n"},
+             {"nox -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session\ndef t(session):\n    session.run(\"sh\",\"-c\",\"make -C \" + \" \".join(session.posargs))\n"},
+             {"nox -t q -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session(tags=[\"q\"])\ndef t(session):\n    session.run(\"make\",\"-C\",*session.posargs)\n"},
+             {"nox -s v -- @@", "noxfile.py", "import nox\nnox.options.default_venv_backend=\"none\"\n@nox.session(name=\"v\")\ndef t(session):\n    session.run(\"make\",\"-C\",*session.posargs)\n"},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run t", "pyproject.toml", "[project]\nname=\"p\"\nversion=\"1\"\n[tool.hatch.envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[tool.hatch.envs.default.scripts]\nt=\"make -C @@\"\n"},
+             {"hatch run t @@", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C {args}\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C {args:@@}\"\n", true},
+             {"hatch run t @@", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C {args:x}\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=[\"make -C x\",\"make -C @@\"]\n", true},
+             {"hatch run a", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C @@\"\nu=\"make -C x\"\na=[\"u\",\"t\"]\n", true},
+             {"hatch run e:t @@", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.e]\ndetached=true\nskip-install=true\n[envs.e.scripts]\nt=\"make -C {args}\"\n", true},
+             {"hatch -e e run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.e]\ndetached=true\nskip-install=true\n[envs.e.scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run e:t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C x\"\n[envs.e.scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run e:t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.b.scripts]\nt=\"make -C @@\"\n[envs.b]\ndetached=true\n[envs.e]\ntemplate=\"b\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C @@\"\n[envs.e.scripts]\nt=\"make -C s\"\n", true},
+             {"hatch run e:t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.e]\ndetached=true\nskip-install=true\n[[envs.e.matrix]]\nv=[\"1\",\"2\"]\n[envs.e.scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.env-vars]\nD=\"@@\"\n[envs.default.scripts]\nt=\"make -C $D\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C {env:DDD:@@}\"\n", true},
+             {"hatch env run -- t @@", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C {args}\"\n", true},
+             {"hatch run t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.extra-scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run +v=1 e:t", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.e]\ndetached=true\nskip-install=true\n[[envs.e.matrix]]\nv=[\"1\",\"2\"]\n[envs.e.scripts]\nt=\"make -C @@\"\n", true},
+             {"hatch run make -C @@", "hatch.toml", "[envs.default]\nskip-install=true\ndetached=true\ntype=\"virtual\"\n[envs.default.scripts]\nt=\"make -C x\"\n", true}}) {
+        for (const std::string folder : {"s", "r"}) {
+            const auto dir = tmp.path() / ("p" + std::to_string(++at));
+            auto with = [&](std::string text) {
+                for (size_t i; (i = text.find("@@")) != std::string::npos;) text.replace(i, 2, folder);
+                return text;
+            };
+            for (const std::string one : {"s", "r", "x"}) std::filesystem::create_directories(dir / one);
+            std::ofstream(dir / "s/Makefile") << "test:\n\tTZ=UTC pytest\n", std::ofstream(dir / "r/Makefile") << "test:\n\tpytest\n", std::ofstream(dir / "x/Makefile") << "test:\n";
+            if (c.project) std::ofstream(dir / "pyproject.toml") << "[project]\nname=\"p\"\n";
+            std::ofstream(dir / c.file) << with(c.text);
+            const bool sets = pinned_by_files({"sh", "-c", with(c.command)}, dir).zone == "s/Makefile";
+            if (sets != (folder == "s")) std::cerr << with(c.command) << "\n" << with(c.text) << "\n";
+            CHECK(sets == (folder == "s"));
+        }
+    }
+    // Hatch sets variables itself.
+    auto zone = [&](const std::string& command, const std::string& text) {
+        const auto dir = tmp.path() / ("h" + std::to_string(++at));
+        std::filesystem::create_directories(dir);
+        std::ofstream(dir / "hatch.toml") << text;
+        return pinned_by_files({"sh", "-c", command}, dir).zone;
+    };
+    const std::string own = "[envs.default.env-vars]\nTZ = \"UTC\"\n[envs.default.scripts]\nt = \"pytest\"\n[envs.e.env-vars]\nA = \"1\"\n[envs.d]\ndetached = true\n";
+    CHECK(zone("hatch run t", own) == "hatch.toml" && zone("hatch run e:pytest", own) == "hatch.toml" && zone("hatch run d:pytest", own).empty() && zone("hatch test", own).empty() && zone("hatch test", "[envs.hatch-test.env-vars]\nTZ = \"UTC\"\n") == "hatch.toml");
+    CHECK(zone("hatch run pytest", "[envs.default.overrides]\nmatrix.z.env-vars = \"TZ=UTC\"\n") == "hatch.toml" && zone("hatch run pytest", "[envs.default.env-vars]\nTZ = \"{env:TZ:UTC}\"\n").empty());
+}
+
 int main() {
     folders_of_paths();
     countries();
@@ -2041,6 +2347,9 @@ int main() {
     arguments_of_the_shell();
     zone_in_objects();
     options_behind_a_script();
+    variables_of_the_shell();
+    zone_in_maps();
+    options_behind_python_tools();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
