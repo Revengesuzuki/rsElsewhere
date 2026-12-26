@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.5.10
+
+- Fixed: with AVA, a time zone that a test set for itself won over the country, and the report said `passed`. That happens when AVA gives each file a process, with `--no-worker-threads`, `workerThreads: false` or before version 4. rsElsewhere now reads these tests, `environmentVariables`, `require` and `nodeArguments`. It also reads `ava.config.js`, which can set the time zone for the threads too. In 315 comparisons with AVA 3 to 7 it was right every time.
+- Fixed: the same goes for `process.env.TZ` in a function
+  - that gets `process.env`, `'TZ'` or `{ TZ: 'UTC' }` from its caller, as in `setZone(process.env, 'UTC')`,
+  - that another function made, as in `before(useZone('UTC'))` or `const { set } = useZone('UTC')`,
+  - with the name `set`, and for `(process.env as any).TZ` in TypeScript.
+- Fixed: the same goes for a folder that a shell script or a function in it gets as an argument, as in `./test.sh packages/a` with `cd "$1"`. rsElsewhere now follows `$1`, `"$@"`, `shift`, `getopts`, lists, functions, `eval`, `find -exec` and both ways through an `if`. Of 333 scripts I wrote for this, 2.5.9 got 150 wrong as `passed`, and now it is 3. The [README](README.md#good-to-know) lists what is not read.
+- Fixed: `LC_ALL=C sort` in a script, or in front of `grep`, `sed` and the like, no longer counts as the language of the tests. In about 2200 scripts and targets of 60 real projects, that was a wrong `NOT APPLIED` 18 times.
+
 ## 2.5.9
 
 - Fixed: tests that set `process.env.TZ` never saw the time zone of a country, and the report said `passed`. rsElsewhere now reads the tests that Mocha, `node --test`, Vitest, tape, tap, uvu, Jasmine and borp run, and the files they import. I compared 174 ways to write it with what Node.js 22, Mocha 11 and Vitest 1 to 5 do, and all but two are found. The [README](README.md#good-to-know) lists what is not read.
