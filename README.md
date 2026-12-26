@@ -1,12 +1,10 @@
-# rsElsewhere
-
-![Your tests pass. Do they pass elsewhere? A round-pin plug in front of a wall socket with three flat slots.](docs/images/banner.webp)
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/banner-light.webp"><img width="100%" src="docs/images/art/banner-dark.webp" alt="rsElsewhere. A suitcase with a power cord and a two-pin plug."></picture>
 
 Set a computer to another language or time zone, and a program that worked a minute ago can give a wrong answer. Test suites rarely notice, because CI machines speak English and live in UTC.
 
 rsElsewhere runs the test command you already have as if your computer were in another country, and lists the tests that fail only there. It knows 250 countries and territories. With `--dates` it also moves your tests to a leap day, the end of a year, or an hour that comes twice.
 
-![Three steps. Your tests pass at home. They travel to other countries. You fix what breaks only there.](docs/images/how.webp)
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/how-light.webp"><img width="100%" src="docs/images/art/how-dark.webp" alt="Three steps. Your tests pass at home. They travel to other countries. You see what fails only there."></picture>
 
 ## Same code, different answer
 
@@ -20,6 +18,8 @@ rsElsewhere runs the test command you already have as if your computer were in a
 None of these throws an error.
 
 ## Try it
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/use-light.webp"><img align="right" width="110" src="docs/images/art/use-dark.webp" alt=""></picture>
 
 [Install it](#install), go to your project and run:
 
@@ -79,6 +79,8 @@ rselsewhere check --known known-elsewhere.txt
 
 The file has one test per line. Known differences are still counted in the report, and it says when one is gone. The next `--save-known` then takes it out of the file, but not after `--only zone` or `--only language`, because the other half was not checked. A failure without a test name is never saved, because it would hide others.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## Special days
 
 ```sh
@@ -119,6 +121,8 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 
 ## In GitHub Actions
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/action-light.webp"><img align="right" width="110" src="docs/images/art/action-dark.webp" alt=""></picture>
+
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
@@ -131,7 +135,7 @@ The step fails when the exit code is not 0, and the result of every country goes
 
 ## Install
 
-<img align="right" width="130" src="docs/images/download.webp" alt="A parcel with a cable and a plug in it">
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/install-light.webp"><img align="right" width="110" src="docs/images/art/install-dark.webp" alt=""></picture>
 
 It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on Ubuntu 18.04, Debian 10, CentOS 7 and later ones), take the archive from the [latest release](https://github.com/Revengesuzuki/rsElsewhere/releases/latest):
 
@@ -177,6 +181,8 @@ sudo apparmor_parser -r /etc/apparmor.d/rselsewhere
 
 The rule protects against programs that attack the kernel this way. With the profile it no longer holds for rsElsewhere and whatever it starts, and another program could start it for that purpose. To undo it, run `sudo apparmor_parser -R /etc/apparmor.d/rselsewhere` and delete the file.
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
 ## What it can check
 
 | Your tests are in | What changes |
@@ -217,6 +223,8 @@ Your command first runs twice with your own settings. Tests that already fail, o
 For Java, Kotlin and Scala it also looks for `user.timezone` and `user.language` in the build files. Whatever they fix does not count as checked, and neither does what your command fixes itself, as in `TZ=UTC npm test`, or a file it leads to: a script of `package.json`, also in the packages of a workspace, a `Makefile`, `justfile`, `noxfile.py`, `Pipfile` or shell script, the settings of tox and Hatch, the scripts and tasks of pdm, poe, pixi, Task and mise, a program in Python that starts other commands, as with `subprocess` or `os.system`, `project.json` of Nx, what CTest, Meson or Cargo set for the tests, or what the test tool loads before the tests, such as `globalSetup` of Jest, the setup files of Vitest and Mocha, `conftest.py`, `phpunit.xml` with its bootstrap file, `spec_helper.rb`, or `TestMain` in Go. Django and Laravel take the time zone from their own settings, so there it counts as checked only with `TIME_ZONE = None`, or when the setting comes from `TZ`. In other languages, a build file or a test that sets its own locale can still hide a problem, because that happens after the check.
 
 ## Tried on real projects
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/measured-light.webp"><img align="right" width="110" src="docs/images/art/measured-dark.webp" alt=""></picture>
 
 Before 1.0 I ran it on 30 open-source projects in the languages it knew then (all of the above except Scala, R, Perl, Dart, Lua, Elixir and Swift), with the 12 default countries and no network. In 20 of them some tests failed only elsewhere. Sorted by cause:
 
@@ -328,6 +336,8 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 <summary><b>Limits</b></summary>
 <br>
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/limits-light.webp"><img align="right" width="110" src="docs/images/art/limits-dark.webp" alt=""></picture>
+
 - `check` cannot copy linked git worktrees, folders it may not read, or projects tested by a server such as `mvnd`, Bazel or Mill.
 - On macOS, and on Ubuntu without [the profile](#allow-mounts-on-ubuntu), `check` stops when a file it cannot correct contains the path of the project. I tried 29 built projects on Linux without mounts, 4 of them [with CMake in the command](#cmake-in-a-copy). One was stopped, and the other 28 gave the same result as in their own folder. Version 2.4.0 had stopped 20. If yours is stopped, use a fresh clone and add `--here`.
 - There, a virtual environment outside the project that has it installed with `pip install -e` still leads to the original files. `check` says so.
@@ -371,6 +381,8 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 Plans for later versions are in the [roadmap](ROADMAP.md), and past changes in the [changelog](CHANGELOG.md).
 
 ## License
+
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/license-light.webp"><img align="right" width="110" src="docs/images/art/license-dark.webp" alt=""></picture>
 
 Since version 2.5.0, rsElsewhere is under the [GNU General Public License](LICENSE), version 3 or later, with the additional terms in [NOTICE](NOTICE): keep the author's name and the project link, and mark changed versions as changed. Versions up to 2.4.7 stay under the MIT license they came out with.
 
