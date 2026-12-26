@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "settings.hpp"
+#include "paths.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -281,9 +282,9 @@ bool has_file_ending(const fs::path& dir, std::initializer_list<std::string_view
 
 // Cargo.lock sits at the workspace root, which may be above us.
 std::string cargo_lock(fs::path dir) {
-    for (;; dir = dir.parent_path()) {
+    for (;; dir = folder_of(dir)) {
         if (fs::exists(dir / "Cargo.lock")) return read_text(dir / "Cargo.lock");
-        if (dir == dir.parent_path()) return {};
+        if (dir == folder_of(dir)) return {};
     }
 }
 
@@ -752,7 +753,7 @@ std::string invariant_dotnet_project(const fs::path& dir) {
         }
         constexpr std::string_view ending = ".runtimeconfig.json";
         if (name.size() <= ending.size() || name.substr(name.size() - ending.size()) != ending) continue;
-        const fs::path bin = it->path().parent_path();
+        const fs::path bin = folder_of(it->path());
         const bool tests = fs::exists(bin / "testhost.dll") || fs::exists(bin / "Microsoft.Testing.Platform.dll") ||
                            fs::exists(bin / "Microsoft.TestPlatform.CoreUtilities.dll");
         if (tests && read_text(it->path()).find("\"System.Globalization.Invariant\": true") != std::string::npos)
@@ -900,7 +901,7 @@ Pinned pinned_by_build(const fs::path& dir) {
             continue;
         }
         const std::string type = it->path().extension().string();
-        const std::string folder = it->path().parent_path().filename().string();
+        const std::string folder = folder_of(it->path()).filename().string();
         if (name == "pom.xml" || type == ".sbt" || type == ".gradle" || name == "build.gradle.kts" || name == "gradle.properties" ||
             name == ".jvmopts" || name == ".sbtopts" || folder == ".mvn" || (folder == "project" && type == ".scala") ||
             type == ".mill" || name == "build.mill.scala" || name == "build.sc")

@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.5.11
+
+- Fixed: options behind a script were not read, as in `npm test -- --config other.config.js`, `yarn test --no-worker-threads` or `pnpm test test/a.test.js`. If they brought a time zone of their own, the report said `passed`, and if they left out the only test that sets one, it was too careful. rsElsewhere now hands them on the way npm, Yarn, pnpm, Bun, `node --run`, Lerna, Turborepo, Nx and npm-run-all do. I compared 859 commands with what npm 10, Yarn 1 and 4, pnpm 8 and 12 and Bun do. 2.5.10 got 302 of them wrong as `passed`, and now it is none.
+- Fixed: `process.env` that a test keeps somewhere before it changes `TZ`. That can be the field of an object or a class, as in `new Zone(process.env).set()`, a list, what a function returns, or what another file exports. Of 88 ways to write it, 2.5.10 missed 63, and now it is one, a `Map`. I also went through the tests of 661 npm packages. None of them gets a new warning.
+- Fixed: `--globalSetup` of Jest in the command is read, and so are the tests that `@nx/vite:test` and `@nx/vitest:test` run.
+- Fixed: the Linux download could look for files in the wrong folder, and one that you built yourself did not. It missed the `globalSetup` of a `jestConfig` in Nx, for one, and the report said `passed`. The reason is a bug in the library of GCC 10.2, which the download is built with ([99805](https://gcc.gnu.org/bugzilla/show_bug.cgi?id=99805)).
+
 ## 2.5.10
 
 - Fixed: with AVA, a time zone that a test set for itself won over the country, and the report said `passed`. That happens when AVA gives each file a process, with `--no-worker-threads`, `workerThreads: false` or before version 4. rsElsewhere now reads these tests, `environmentVariables`, `require` and `nodeArguments`. It also reads `ava.config.js`, which can set the time zone for the threads too. In 315 comparisons with AVA 3 to 7 it was right every time.

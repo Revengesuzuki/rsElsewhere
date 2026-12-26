@@ -20,6 +20,7 @@
 #include "check.hpp"
 #include "find_command.hpp"
 #include "json.hpp"
+#include "paths.hpp"
 #include "known.hpp"
 #include "summary.hpp"
 
@@ -419,7 +420,7 @@ int check(const Options& options) {
         if (file.empty() || file == "-") continue;
         std::error_code ec;
         const bool there = fs::exists(file, ec);
-        if (fs::is_directory(file, ec) || access((there ? fs::path(file) : fs::path(file).parent_path()).c_str(), W_OK) != 0)
+        if (fs::is_directory(file, ec) || access((there ? fs::path(file) : folder_of(fs::path(file))).c_str(), W_OK) != 0)
             throw UsageError("cannot write " + file);
     }
     if (options.logs)
@@ -440,7 +441,7 @@ int check(const Options& options) {
     auto project_files = [&] {
         TreeState files = tree_state(checker.project());
         if (!options.logs) return files;
-        const fs::path logs = (*options.logs / "").lexically_normal().parent_path();
+        const fs::path logs = folder_of((*options.logs / "").lexically_normal());
         const std::string ours = logs.lexically_relative(checker.project()).string();
         std::erase_if(files, [&](const auto& f) { return f.first == ours || f.first.rfind(ours + "/", 0) == 0; });
         return files;
