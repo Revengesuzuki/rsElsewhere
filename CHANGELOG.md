@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.15
+
+- New: rsElsewhere looks for the commands that a program in JavaScript or TypeScript starts, as in `node scripts/test.js` with `execSync("make test")`. It reads `child_process`, execa and zx, and also cross-spawn, ShellJS, tinyexec, nano-spawn, child-process-promise, concurrently, npm-run-all and `@actions/exec`. It goes through the program without running it, and follows its functions, classes, promises and modules, `process.argv` (with `parseArgs`, minimist, Commander, yargs, cac and meow), changes to `process.env` and `env:`. That also goes for `node -e`, `tsx`, `ts-node`, the `zx` command and scripts that start with `#!/usr/bin/env node`. Until now the report could say `passed` although such a script had set the time zone. I compared 1042 commands with what Node.js 22 does. 2.5.14 got 494 of them wrong as `passed`, and now it is none.
+- New: the same for the tasks of Invoke (`tasks.py`) and doit (`dodo.py`), with their arguments, the tasks they depend on, `c.cd()`, `env=` and `invoke.yaml`. I compared 266 commands with what Invoke 3.0 and doit 0.37 do. 2.5.14 got 131 of them wrong as `passed`, and now it is none.
+- Fixed: a script that sets `process.env.TZ` only after it has started the tests no longer gets `NOT APPLIED`.
+- I went through about 13200 commands of npm packages and 64 tasks of Python packages. One of them gets a new warning. It starts programs with an environment that has no `TZ` in it, but those are for a single test.
+- The [README](README.md#good-to-know) lists what is not read. It also has new drawings.
+
 ## 2.5.14
 
 - New: rsElsewhere reads the tasks of Task (`Taskfile.yml`) and mise, with their variables, templates, arguments, included files, loops and what they depend on, and also `mise exec`. Until now it skipped them, so the report could say `passed` although a task had set the time zone. I compared 584 commands with what Task 3.55 and mise 2026.12 do. 2.5.13 got 284 of them wrong as `passed`, and now it is none.
