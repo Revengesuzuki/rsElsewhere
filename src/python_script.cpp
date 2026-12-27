@@ -214,6 +214,7 @@ private:
     }
     void run_file(const std::string& code, const std::string& path, const FramePtr& file) {
         const std::string before = std::exchange(file_, path);
+        if (path[0] != '\n') user_file_ = path;
         try {
             block(parsed(code, path).all(), file);
         } catch (...) {
@@ -864,6 +865,7 @@ private:
             else frame->names[p.is] = {};
         }
         const std::string before = std::exchange(file_, f.box->place);
+        if (!file_.empty() && file_[0] != '\n') user_file_ = file_;
         const auto yielding = std::exchange(on_yield_, on_yield);
         const Value yielded = std::exchange(yielded_, code.yields && !on_yield ? of_list({}) : Value());
         const auto restore = [&] { file_ = before, on_yield_ = yielding; };
@@ -1074,6 +1076,7 @@ private:
                     return of.kind == Value::list ? of_list(some) : of_text(text);
                 }
                 const Value at = evaluate(*e.kids[1], frame);
+                if (of.kind == Value::object && of.is == "settings" && at.kind == Value::text) return attribute(of, at.is);
                 if (of.kind == Value::dict) {
                     const Value is = value_in(of, at);
                     if (is.kind != Value::none || (at.kind == Value::text && find(of, at.is))) return is;
@@ -1373,6 +1376,17 @@ private:
         static const std::set<std::string> own = {"os", "sys", "subprocess", "shlex", "pathlib", "argparse", "platform", "functools", "contextlib", "asyncio", "shutil", "time", "locale", "unittest", "pytest", "runpy", "tempfile"};
         const std::string first = name.substr(0, name.find('.'));
         if (own.count(first)) return Value(Value::module, name);
+        if (const char* const code = python_package(name)) {
+            // Its name is one word more than any file has: "\ninvoke"
+            if (const auto is = modules_.find("\n" + first); is != modules_.end()) return is->second;
+            Value module = new_object(Value::module, first);
+            module.box->around = new_file(first, "");
+            modules_["\n" + first] = module;
+            const std::string outside = user_file_;
+            run_file(code, "\n" + first, module.box->around);
+            user_file_ = outside;
+            return module;
+        }
         std::vector<std::string> from = folders_;
         std::string rest = name;
         if (name[0] == '.') {
@@ -1387,21 +1401,24 @@ private:
             const std::string at = path(folder, rest);
             for (const std::string& file : {at + ".py", path(at, "__init__.py")}) {
                 if (!is_file(file)) continue;
-                if (const auto is = modules_.find(file); is != modules_.end()) return is->second;
-                Value module = new_object(Value::module, name);
-                module.box->around = new_file(name, file);
-                if (modules_.size() > 60) return module;
-                modules_[file] = module;
-                const auto declared = std::exchange(declared_, {});
-                try {
-                    run_file(text_of_file(file), file, module.box->around);
-                } catch (const Raised&) {
-                }
-                declared_ = declared;
-                return module;
+                return load(name, file);
             }
         }
         return Value(Value::module, name);
+    }
+    Value load(const std::string& name, const std::string& file) {
+        if (const auto is = modules_.find(file); is != modules_.end()) return is->second;
+        Value module = new_object(Value::module, name);
+        module.box->around = new_file(name, file);
+        if (modules_.size() > 60) return module;
+        modules_[file] = module;
+        const auto declared = std::exchange(declared_, {});
+        try {
+            run_file(text_of_file(file), file, module.box->around);
+        } catch (const Raised&) {
+        }
+        declared_ = declared;
+        return module;
     }
 
     // ---- calls
@@ -1521,7 +1538,8 @@ private:
     void start(std::string text, const std::string& folder, const Value& environment) {
         if (tasks_.size() > kMostTasks || trimmed(text).empty()) return;
         Task task;
-        task.folder = folder.empty() ? start_.folder : folder, task.file = file_ == "-c" ? "" : file_;
+        const std::string& from = file_[0] == '\n' ? user_file_ : file_;
+        task.folder = folder.empty() ? start_.folder : folder, task.file = from == "-c" ? "" : from;
         if (environment.kind == Value::dict) {
             for (const auto& [key, value] : environment.box->pairs) {
                 if (key.kind != Value::text || key.is.empty() || key.is.find('\1') != std::string::npos) continue;
@@ -1715,6 +1733,13 @@ private:
         return {};
     }
 
+    // {"a": {"b": 1}} as an object with x.a.b
+    static Value settings_of(const Value& v, int depth = 0) {
+        if (v.kind != Value::dict || depth > 20) return v;
+        const Value out = new_object(Value::object, "settings");
+        for (const auto& [key, value] : v.box->pairs) out.box->names[text_of(key)] = text_of(key) == "env" ? value : settings_of(value, depth + 1);
+        return out;
+    }
     static Value value_of(const Json& is, int depth = 0) {
         if (!is.inside.empty() && depth < 60) {
             const bool list = is_list(is);
@@ -1968,6 +1993,42 @@ private:
             }
             return perhaps ? Value() : of_answer(false);
         }
+        if (name == "fnmatch.fnmatch" && given.size() > 1) {
+            if (!known(a) || !known(given[1])) return {};
+            const std::string text = text_of(a), glob = text_of(given[1]);
+            const std::function<bool(size_t, size_t)> fits = [&](size_t i, size_t k) {
+                if (k == glob.size()) return i == text.size();
+                if (glob[k] == '*') return fits(i, k + 1) || (i < text.size() && fits(i + 1, k));
+                return i < text.size() && (glob[k] == '?' || glob[k] == text[i]) && fits(i + 1, k + 1);
+            };
+            return text.size() < 200 && glob.size() < 60 && std::count(glob.begin(), glob.end(), '*') < 4 ? of_answer(fits(0, 0)) : Value();
+        }
+        // For python_packages.cpp
+        if (name == "_parameters" && !given.empty()) {
+            const Value out = of_list({});
+            const Value& f = a.kind == Value::bound && !a.box->items.empty() ? a.box->items.back() : a;
+            if (f.kind != Value::function) return out;
+            for (const Node* p : f.box->code->kids[0]->kids) {
+                if (p->is[0] == '*') continue;
+                const auto usual = f.box->names.find("=" + p->is);
+                append(out, {of_list({of_text(p->is), of_answer(usual != f.box->names.end()), usual != f.box->names.end() ? usual->second : kNone})});
+            }
+            return out;
+        }
+        if (name == "_names" && !given.empty()) {
+            const Value out = of_list({});
+            if (a.kind == Value::module && a.box && a.box->around)
+                for (const auto& [is, value] : std::map(a.box->around->names)) append(out, {of_list({of_text(is), value})});
+            return out;
+        }
+        if (name == "_load" && !given.empty() && known(a)) {
+            const std::string file = place(a), folder = folder_of(ends_with(file, "/__init__.py") ? folder_of(file) : file);
+            folders_.insert(folders_.begin(), folder);
+            std::string module = ends_with(file, "/__init__.py") ? folder_of(file) : file.substr(0, file.size() - 3);
+            return load(module.substr(module.rfind('/') + 1), file);
+        }
+        if (name == "_is_file" && !given.empty()) return of_answer(is_file(place(a)));
+        if (name == "_settings" && !given.empty()) return settings_of(a);
         if (name == "getattr" && given.size() > 1) {
             const Value is = given[1].kind == Value::text && known(given[1]) ? attribute(a, given[1].is) : Value();
             return is.kind == Value::unknown && given.size() > 2 && a.kind == Value::object ? given[2] : is;
@@ -2389,6 +2450,7 @@ private:
     // One way
     std::vector<Task> tasks_;
     std::string at_, file_, caught_;
+    std::string user_file_;             // the last file that is none of ours
     std::vector<std::string> folders_;  // sys.path
     std::map<std::string, Value> modules_;
     Value environment_, arguments_, given_, yielded_;

@@ -22,6 +22,7 @@
 #include <unordered_map>
 
 #include "find_command.hpp"
+#include "js_script.hpp"
 #include "js_zone.hpp"
 #include "json.hpp"
 #include "nox_sessions.hpp"
@@ -369,7 +370,7 @@ public:
 
 private:
     void follow(const std::string& whole, fs::path dir, const std::string& file) {
-        const std::string text = with_python_code(whole);
+        const std::string text = with_plain_code(whole);
         if (!file.empty()) {
             const Pinned here = pinned_by_command({text}, false);
             if (!here.zone.empty()) found.zone = file;
@@ -441,7 +442,7 @@ private:
     static constexpr char refers_ = '\x0e';  // starts the value of "local -n a=b"
     static constexpr char jump_ = '\x0f';    // stands in front of exit, return, break and continue
 
-    static constexpr char code_ = '\x10';  // starts a Python program, in hexadecimal
+    static constexpr char code_ = '\x10';  // starts a program in Python or JavaScript, in hexadecimal
 
     static bool is_name(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
     static std::string plain_code(const std::string& word) {
@@ -449,9 +450,20 @@ private:
         for (size_t i = 1; i + 1 < word.size(); i += 2) out += static_cast<char>((word[i] - 'a') * 16 + (word[i + 1] - 'a'));
         return out;
     }
-    // Writes the program in "python -c '...'" and "python <<END" as one word, before somebody takes it for shell.
-    static std::string with_python_code(const std::string& text) {
-        if (text.find("python") == std::string::npos) return text;
+    // Writes the program in "python -c '...'", "node -e '...'" and "python <<END" as one word, before somebody takes it for shell.
+    static std::string with_plain_code(const std::string& text) {
+        if (text.find("python") == std::string::npos && text.find("node") == std::string::npos && text.find("zx") == std::string::npos) return text;
+        const auto next_program = [&](size_t from, size_t& size) {
+            size_t first = std::string::npos;
+            for (const std::string name : {"python", "node", "zx"})
+                for (size_t at = from; (at = text.find(name, at)) != std::string::npos && at < first; ++at) {
+                    const auto edge = [&](size_t i) { return i >= text.size() || std::string(" \t\n;&|()'\"`/").find(text[i]) != std::string::npos; };
+                    if (name != "python" && ((at > 0 && !edge(at - 1)) || at + name.size() >= text.size() || (text[at + name.size()] != ' ' && text[at + name.size()] != '\t'))) continue;
+                    first = at, size = name.size();
+                    break;
+                }
+            return first;
+        };
         std::string out;
         size_t from = 0;
         const auto put = [&](size_t start, const std::string& code, size_t end) {
@@ -459,8 +471,10 @@ private:
             for (const char c : code) out += static_cast<char>('a' + (static_cast<unsigned char>(c) >> 4)), out += static_cast<char>('a' + (static_cast<unsigned char>(c) & 15));
             from = end;
         };
-        for (size_t at = 0; (at = text.find("python", at)) != std::string::npos; at = std::max(at + 6, from)) {
-            size_t i = at + 6;
+        size_t size = 0;
+        for (size_t at = 0; (at = next_program(at, size)) != std::string::npos; at = std::max(at + size, from)) {
+            size_t i = at + size;
+            const bool python = size == 6;
             while (i < text.size() && (std::isdigit(static_cast<unsigned char>(text[i])) || text[i] == '.')) ++i;
             // Options in front of it
             bool code = false;
@@ -470,7 +484,7 @@ private:
                 option = i;
                 if (code || text[i] != '-') break;
                 while (i < text.size() && std::string(" \t\n;&|<>").find(text[i]) == std::string::npos) ++i;
-                code = text[i - 1] == 'c' && text[option + 1] != '-';
+                code = python ? text[i - 1] == 'c' && text[option + 1] != '-' : one_of_these(text.substr(option, i - option), {"-e", "-p", "-pe", "--eval", "--print"});
             }
             if (option >= text.size()) break;
             const char quote = text[option];
@@ -512,7 +526,7 @@ private:
                     if (one == sign) {
                         const std::string behind = text.substr(end, line - end);
                         put(option, is, stop);
-                        out.insert(out.rfind(code_), "-c ");
+                        out.insert(out.rfind(code_), python ? "-c " : "-e ");
                         out += behind.substr(std::min(behind.find_first_of(" ;&|)"), behind.size()));
                         break;
                     }
@@ -1884,6 +1898,7 @@ private:
         if (tool == "pytest" || tool == "py.test") return pytest(rest, dir), true;
         if (tool == "unittest") return python_file(dir / "tests/__init__.py"), true;
         python_words(words, i, rest, dir);
+        if (js_words(words, i, rest, dir)) return true;
         if ((tool == "manage.py" || tool == "django-admin") && !rest.empty() && rest[0] == "test") return django(rest, dir / words[i], dir), true;
         // runtests.py, as many libraries for Django have
         if (ends_with(tool, ".py") && tool != "manage.py" && read_text(dir / words[i]).find("DJANGO_SETTINGS_MODULE") != std::string::npos) return django(rest, dir / words[i], dir), true;
@@ -3643,7 +3658,7 @@ private:
     }
     static bool only_other(const std::string& text) {
         static constexpr std::array<const char*, 8> kStarts = {"subprocess", "os.system", "exec", "spawn", "popen", "import(", "test", "run"};
-        const std::vector<Words> all = commands_in(with_python_code(text));
+        const std::vector<Words> all = commands_in(with_plain_code(text));
         return !all.empty() && std::all_of(all.begin(), all.end(), [](const Words& words) {
             const std::string program = program_of(words);
             if (other_program(program) || program == "pip" || program == "pip3" || (!words.empty() && one_of_these(words.back(), {"--version", "-V"}))) return true;
@@ -3659,7 +3674,7 @@ private:
     void shell_text(std::string text, const fs::path& dir, const std::string& where) {
         for (size_t at; (at = text.find("\\\n")) != std::string::npos;) text.replace(at, 2, " ");
 
-        text = with_python_code(text);
+        text = with_plain_code(text);
         const std::string code = shell_code(text);
         bool asks = false;  // inside an "if" that looks at the TZ we set
         each_line(text, [&](const std::string& whole, size_t) {
@@ -4526,7 +4541,96 @@ private:
                          return std::regex_match(text.substr(0, std::min<size_t>(text.find('\n'), 200)), shebang);
                      }()))) start.file = file.string();
         }
+        const std::string tool = base_name(words[i]);
+        if ((python && module && start.file.empty() && one_of_these(words[i], {"invoke", "doit"})) || (!python && one_of_these(tool, {"inv", "invoke", "doit"}))) {
+            const std::string package = tool == "doit" ? "doit" : "invoke";
+            start.code = "import " + package + "\n" + package + "._main()\n", start.modules = dir.string();
+        }
         if (!start.file.empty() || !start.code.empty()) python_program(start, start.file.empty() ? "" : shown(start.file));
+    }
+
+    // ---- programs in JavaScript
+
+    static bool runs_javascript(const std::string& tool) { return one_of_these(tool, {"node", "nodejs", "tsx", "ts-node", "ts-node-esm", "ts-node-script", "babel-node", "esno", "jiti", "swc-node", "zx"}); }
+
+    // What a program starts. True if that is all it does for the tests, and it has none of its own.
+    bool js_program(const JsStart& start) {
+        if (programs_.size() > 12 || ++all_programs_ > 400 || !once("node\n" + start.file + "\n" + start.code + "\n" + start.folder + "\n" + joined(start.arguments) + "\n" + joined(start.first) + "\n" + way_)) return false;
+        if (has_unknown(start.folder) || std::count(programs_.begin(), programs_.end(), start.file) > 2) return false;
+        programs_.push_back(start.file);
+        JsRun all = js_commands(start, outside());
+        // What a single test starts with other variables says nothing about the rest.
+        if (all.tests) all.tasks.erase(std::remove_if(all.tasks.begin(), all.tasks.end(), [](const Task& task) {
+            static const std::set<std::string> tools = {"make", "gmake", "npm", "npx", "yarn", "pnpm", "bun", "jest", "vitest", "mocha", "ava", "tap", "tape", "jasmine", "playwright", "cypress", "pytest", "tox", "nox", "cargo", "go", "ctest", "mvn", "gradle", "sh", "bash", "turbo", "nx", "lerna", "just", "task", "mise"};
+            const bool changes = task.without.count("TZ") || task.without.count("LC_ALL") || task.variables.count("TZ") || task.variables.count("LC_ALL");
+            const auto commands = commands_in(task.text);
+            return changes && std::none_of(commands.begin(), commands.end(), [](const Words& words) { return tools.count(program_of(words)) > 0; });
+        }), all.tasks.end());
+        start_all(all.tasks, start.folder);
+        programs_.pop_back();
+        return all.whole && !all.tests && std::any_of(all.tasks.begin(), all.tasks.end(), [](const Task& task) { return !only_other(task.text); });
+    }
+
+    // "node scripts/test.js", "node -e '...'", "zx test.mjs" and a file that starts with "#!/usr/bin/env node"
+    bool js_words(const Words& words, size_t i, const Words& rest, const fs::path& dir) {
+        const std::string tool = base_name(words[i]);
+        if (!runs_javascript(tool)) {
+            const fs::path file = (dir / words[i]).lexically_normal();
+            if (words[i].find('/') == std::string::npos || words[i].find("node_modules/") != std::string::npos || (i > 0 && runs_javascript(base_name(words[i - 1]))) || !is_file(file)) return false;
+            const std::string text = read_text(file);
+            const std::string line = text.substr(0, std::min<size_t>(text.find('\n'), 200));
+            if (line.rfind("#!", 0) != 0) return false;
+            Words all;
+            std::string word;
+            for (const char c : line.substr(2) + " ")
+                if (!std::isspace(static_cast<unsigned char>(c))) word += c;
+                else if (!word.empty()) all.push_back(std::exchange(word, ""));
+            while (!all.empty() && (base_name(all[0]) == "env" || all[0] == "-S")) all.erase(all.begin());
+            if (all.empty() || !runs_javascript(base_name(all[0]))) return false;
+            all.push_back(file.string());
+            all.insert(all.end(), rest.begin(), rest.end());
+            return js_words(all, 0, Words(all.begin() + 1, all.end()), dir);
+        }
+        const Words given = without_redirections(rest);
+        JsStart start{"", "", dir.string(), {}, {}, tool == "zx"};
+        static const std::set<std::string> with_value = {"-C", "--conditions", "--loader", "--experimental-loader", "--env-file", "--input-type", "--title", "--tsconfig", "-P", "--project", "-O", "--shell", "--postfix", "--ext", "--registry", "--env"};
+        size_t at = given.size() > 1 && given[0] == "-" && given[1] == "-e" ? 1 : 0;  // node - <<END
+        const auto value_of = [&](std::initializer_list<const char*> names, std::string& value) {
+            for (const std::string name : names) {
+                if (given[at] == name && at + 1 < given.size()) return value = given[++at], true;
+                if (name.size() > 2 && given[at].rfind(name + "=", 0) == 0) return value = given[at].substr(name.size() + 1), true;
+            }
+            return false;
+        };
+        const auto file_of = [&](const std::string& name) { return js_module(name[0] == '/' || name[0] == '.' ? name : "./" + name, start.folder); };
+        for (; at < given.size() && given[at].size() > 1 && given[at][0] == '-'; ++at) {
+            std::string value;
+            if (given[at] == "--test") return false;
+            if (given[at] == "--") {
+                ++at;
+                break;
+            }
+            if (value_of({"-r", "--require", "--import"}, value)) {
+                if (const std::string file = value[0] == '.' || value[0] == '/' ? file_of(value) : ""; !file.empty()) start.first.push_back(file);
+            } else if (value_of({"-e", "--eval", "-p", "--print", "-pe"}, value)) {
+                start.code = value[0] == code_ ? plain_code(value) : value;
+                ++at;
+                break;
+            } else if (start.zx && value_of({"--cwd"}, value)) start.folder = (fs::path(start.folder) / value).lexically_normal().string();
+            else if (start.zx && value_of({"--prefix"}, value)) start.prefix = value;
+            else if (start.zx && value_of({"--env"}, value)) dotenv(dir / value);
+            else if (with_value.count(given[at])) ++at;
+        }
+        if (start.code.empty()) {
+            if (at < given.size() && tool == "tsx" && given[at] == "watch") ++at;
+            if (at >= given.size() || given[at].find("node_modules/") != std::string::npos || has_unknown(given[at])) return false;
+            start.file = (dir / given[at]).lexically_normal().string();
+            if (!is_file(start.file) || std::regex_search(start.file, std::regex(R"re(\.(node|wasm|json)$)re"))) start.file = file_of(given[at]);
+            ++at;
+        }
+        if (start.file.empty() && start.code.empty()) return false;
+        start.arguments.assign(given.begin() + static_cast<long>(std::min(at, given.size())), given.end());
+        return js_program(start);
     }
 
     void pytest(const Words& words, const fs::path& dir) {
