@@ -27,4 +27,7 @@ struct PythonRun {
 
 PythonRun python_commands(const PythonStart& start, const Outside& outside);
 
+// What stands in for a package that is known, or nothing
+const char* python_package(const std::string& name);
+
 }  // namespace rse

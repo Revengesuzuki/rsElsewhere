@@ -2422,6 +2422,45 @@ static void commands_of_python() {
     for (const std::string& text : {deep, many, std::string("def a():\n    a()\na()\n"), std::string("while True:\n    pass\n"), std::string("import subprocess, sys\nfor a in 'abcdef':\n    subprocess.run([sys.executable, *sys.argv, a])\n"), std::string("a = []\na.append(a)\nprint(a)\nimport run\n"), std::string("class A:\n    def __init__(s):\n        s.a = A()\nA()\n"), "f'" + std::string(3000, '{') + "'\n", std::string("if x\n  y = \n\t)\nelse:\n ") + std::string(3, '\'')}) both(f, go, text + "\n");
 }
 
+static void commands_of_javascript() {
+    const std::string right = "s=s/Makefile r= ", f = "run.js", go = "node run.js", c = "const { execSync, spawnSync, spawn, exec } = require('child_process');\n", make = "execSync('make -C @');\n";
+    const std::string own = "s=run.js r=run.js ", other = "import { execSync } from 'node:child_process';\n";
+    const auto is = [&](const std::string& text, const std::string& command = "node run.js", const std::map<std::string, std::string>& more = {}) { return both(f, command, text, more) == right; };
+    const auto file = [&](const std::string& name, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) { return both(name, command, text, more) == right; };
+    CHECK(is(c + make) && is("require('child_process').spawnSync('make', ['-C', '@'], { stdio: 'inherit' })") && is(c + "spawn('make -C @', { shell: true })\n") && is(c + "spawnSync('make', { cwd: '@' })\n") && is(c + "exec('make -C x', () => exec('make -C @'))\n"));
+    CHECK(is("// execSync('make -C s')\n" + c + "const a = `execSync('make -C s')`, b = /['\"`]\\/{2}[/]/g, d = 4 / 2 / 1\nfunction never() { execSync('make -C s') }\n" + make) && is(c + make + "process.exit(0);\nexecSync('make -C s')\n"));
+    CHECK(is(c + "const run = (cmd, args) => new Promise((ok, no) => spawn(cmd, args).on('close', n => n ? no(new Error(n)) : ok()));\n(async () => { for (const d of ['x', '@']) await run('make', ['-C', d]) })()\n"));
+    CHECK(is(c + "class A { #d; constructor(d) { this.#d = d } get dir() { return this.#d } run = () => execSync(`make -C ${this.dir}`) }\nnew A('@').run()\n") && is(c + "const { dir = '@', ...rest } = {};\nconst [bin, ...args] = `make -C ${dir}`.split(' ');\nspawnSync(bin, args)\n"));
+    CHECK(is(c + "const t = { test: () => execSync('make -C @'), lint: () => execSync('make -C s') };\nt[process.argv[2]]?.()\n", go + " test") && is(c + "switch (process.argv[2]) { case 'lint': execSync('make -C s'); break; default: execSync('make -C @') }\n"));
+    CHECK(is(c + "const path = require('path');\nprocess.chdir(path.join(__dirname, 'x'));\nexecSync('make -C ../@')\n") && is(c + "for (const l of require('fs').readFileSync('cmds', 'utf8').split('\\n').filter(Boolean)) execSync(l)\n", go, {{"cmds", "make -C x\nmake -C @\n"}}));
+    CHECK(is(c + "const { values } = require('util').parseArgs({ options: { dir: { type: 'string', short: 'd', default: 'x' } } });\nexecSync('make -C ' + values.dir)\n", go + " -d @") && is(c + "const { program } = require('commander');\nprogram.command('t <dir>').action(d => execSync('make -C ' + d));\nprogram.command('l').action(() => execSync('make -C s'));\nprogram.parse()\n", go + " t @"));
+    CHECK(is("require('./two').go('@')\n", go, {{"two.js", c + "exports.go = d => execSync('make -C ' + d)\n"}}) && file("run.mjs", "node run.mjs", "import run, { dir as d } from './two.mjs';\nrun(d)\n", {{"two.mjs", other + "export const dir = '@';\nexport default function (d) { execSync('make -C ' + d) }\n"}}));
+    CHECK(file("run.ts", "npx tsx run.ts", other + "interface Job { dir: string; env?: Record<string, string> }\nenum D { A = '@' }\nconst run = <T extends Job>(j: T): void => { execSync(`make -C ${j.dir as string}`) };\nrun({ dir: D.A } satisfies Job);\n"));
+    CHECK(is(c + make, "npm test", {{"package.json", "{\"scripts\": {\"test\": \"node run.js\"}}"}}) && file("go", "./go", "#!/usr/bin/env -S node --no-warnings\n" + c + make) && file("a", "node -e \"require('child_process').execSync('make -C @')\"", "") && is(c + "spawnSync(process.execPath, ['two.js'])\n", go, {{"two.js", c + make}}));
+    CHECK(file("run.mjs", "node run.mjs", "import { execa, $ } from 'execa';\nawait execa('make', ['-C', 'x']);\nconst a = ['-C', '@'];\nawait $`make ${a}`;\n") && file("run.mjs", "node run.mjs", "import { $ } from 'execa';\nawait $({ cwd: '@' })`make`;\n"));
+    CHECK(file("run.mjs", "node run.mjs", "import { $, cd, within } from 'zx';\nawait within(async () => { cd('x'); await $`make` });\nconst d = '@';\nawait $`cd ${d} && make`;\n") && file("run.mjs", "npx zx run.mjs --dir @", "await $`make -C ${argv.dir}`\n") && file("run.mjs", "node run.mjs", "import { $ } from 'zx';\n$.cwd = '@';\nawait $`make`;\n"));
+    // The environment that the command gets
+    for (const std::string text : {"execSync('make -C r', { env: { ...process.env, TZ: 'UTC' } })", "process.env.TZ = 'UTC';\nexecSync('make -C r')", "const { TZ, ...env } = process.env;\nexecSync('make -C r', { env })", "execSync('make -C r', { env: { PATH: process.env.PATH } })",
+                                   "const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'TZ'));\nexecSync('make -C r', { env })", "main();\nprocess.env.TZ = 'UTC';\nasync function main() { await null; execSync('make -C r') }"})
+        CHECK(both(f, go, c + text) == own);
+    CHECK(both("run.mjs", "node run.mjs", "import { execa } from 'execa';\nawait execa('make', ['-C', 'r'], { env: { TZ: 'UTC' } })\n") == "s=run.mjs r=run.mjs " && both("run.mjs", "node run.mjs", "import { $ } from 'zx';\n$.env = { ...process.env, TZ: 'UTC' };\nawait $`make -C r`\n") == "s=run.mjs r=run.mjs ");
+    CHECK(is(c + "execSync('make -C @', { env: { TZ: 'UTC', ...process.env, CI: '1' } })") && is(c + "process.env.TZ ||= 'UTC';\n" + make) && is(c + "execSync('git log', { env: { ...process.env, TZ: 'UTC' } });\n" + make) && is(c + make + "process.env.TZ = 'UTC'\n"));
+    // Broken and endless ones
+    CHECK(is(c + make + "const = ;\nfor (;;) {}\n") && is(c + "(function f() { f() })();\n" + make));
+}
+
+static void tasks_of_invoke_and_doit() {
+    const std::string right = "s=s/Makefile r= ", f = "tasks.py", i = "from invoke import task, Collection, call\n", t = i + "def t(c, dir='x', cov=True):\n    ", last = "t = task(t)\n", d = "dodo.py", o = "def task_t():\n    return ";
+    const auto is = [&](const std::string& name, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) { return both(name, command, text, more) == right; };
+    // An "@" in these files is a folder, so there are no decorators.
+    CHECK(is(f, "inv t", t + "c.run('make -C @')\n" + last + "def u(c):\n    c.run('make -C s')\nu = task(u)\n") && is(f, "python3 -m invoke t -d @", t + "c.run(f'make -C {dir}')\n" + last) && is(f, "invoke t --dir=@", t + "with c.cd(dir):\n        c.run('make')\n" + last) && is(f, "inv t --no-cov", t + "c.run('make -C s' if cov else 'make -C @')\n" + last));
+    CHECK(is(f, "inv my-t", i + "def a(c, d):\n    c.run('make -C ' + d)\na = task(a)\ndef my_t(c):\n    pass\nmy_t = task(pre=[call(a, d='x'), call(a, d='@')])(my_t)\n") && is(f, "inv in.t", t + "c.run('make -C @')\n" + last + "ns = Collection(Collection('in', t))\n") && is(f, "inv", i + "def t(c):\n    c.run('make -C @')\nt = task(default=True)(t)\n"));
+    CHECK(both(f, "inv t", t + "c.run('make -C r', env={'TZ': 'UTC'})\n" + last) == "s=tasks.py r=tasks.py " && both(f, "inv t", t + "c.run('make -C r')\n" + last, {{"invoke.yaml", "run:\n  env:\n    TZ: UTC\n"}}) == "s=tasks.py r=tasks.py ");
+    CHECK(is(d, "doit", o + "{'actions': ['make -C x', ['make', '-C', '@']]}\n") && is(d, "doit t", o + "{'actions': ['make -C x'], 'task_dep': ['u']}\ndef task_u():\n    for d in ('x', '@'):\n        yield {'name': d, 'actions': [f'make -C {d}']}\ndef task_v():\n    return {'actions': ['make -C s']}\n"));
+    CHECK(is(d, "python3 -m doit run t -d @", o + "{'actions': ['make -C %(d)s'], 'params': [{'name': 'd', 'short': 'd', 'default': 'x'}]}\n") && is(d, "doit", "import subprocess\ndef go(d):\n    subprocess.check_call(['make', '-C', d])\n" + o + "{'actions': [(go, ['@'])]}\n"));
+    CHECK(both(d, "doit", "import os\nfrom doit.action import CmdAction\n" + o + "{'actions': [CmdAction('make -C r', env={**os.environ, 'TZ': 'UTC'})]}\n") == "s=dodo.py r=dodo.py ");
+}
+
 int main() {
     folders_of_paths();
     countries();
@@ -2471,6 +2510,8 @@ int main() {
     tasks_of_tools();
     tasks_of_task_and_mise();
     commands_of_python();
+    commands_of_javascript();
+    tasks_of_invoke_and_doit();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
