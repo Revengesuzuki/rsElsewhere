@@ -3017,8 +3017,11 @@ private:
         }
         if (file.empty())
             for (std::string folder = at_;; folder = folder_name(folder)) {
+                std::set<std::string> there;  // macOS finds a Rakefile as "rakefile" too
+                std::error_code ec;
+                for (auto it = fs::directory_iterator(folder, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) there.insert(it->path().filename().string());
                 for (const char* name : {"rakefile", "Rakefile", "rakefile.rb", "Rakefile.rb"})
-                    if (file.empty() && is_file(fs::path(folder) / name)) file = name, at_ = folder;
+                    if (file.empty() && there.count(name) && is_file(fs::path(folder) / name)) file = name, at_ = folder;
                 if (!file.empty() || folder == "/" || folder == "." || folder.empty()) break;
             }
         if (file.empty()) return;
