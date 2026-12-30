@@ -27,6 +27,7 @@
 #include "json.hpp"
 #include "nox_sessions.hpp"
 #include "python_script.hpp"
+#include "ruby_script.hpp"
 #include "paths.hpp"
 #include "settings.hpp"
 #include "tasks.hpp"
@@ -442,7 +443,7 @@ private:
     static constexpr char refers_ = '\x0e';  // starts the value of "local -n a=b"
     static constexpr char jump_ = '\x0f';    // stands in front of exit, return, break and continue
 
-    static constexpr char code_ = '\x10';  // starts a program in Python or JavaScript, in hexadecimal
+    static constexpr char code_ = '\x10';  // starts a program in Python, JavaScript or Ruby, in hexadecimal
 
     static bool is_name(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
     static std::string plain_code(const std::string& word) {
@@ -452,10 +453,10 @@ private:
     }
     // Writes the program in "python -c '...'", "node -e '...'" and "python <<END" as one word, before somebody takes it for shell.
     static std::string with_plain_code(const std::string& text) {
-        if (text.find("python") == std::string::npos && text.find("node") == std::string::npos && text.find("zx") == std::string::npos) return text;
+        if (text.find("python") == std::string::npos && text.find("node") == std::string::npos && text.find("zx") == std::string::npos && text.find("ruby") == std::string::npos) return text;
         const auto next_program = [&](size_t from, size_t& size) {
             size_t first = std::string::npos;
-            for (const std::string name : {"python", "node", "zx"})
+            for (const std::string name : {"python", "node", "zx", "ruby"})
                 for (size_t at = from; (at = text.find(name, at)) != std::string::npos && at < first; ++at) {
                     const auto edge = [&](size_t i) { return i >= text.size() || std::string(" \t\n;&|()'\"`/").find(text[i]) != std::string::npos; };
                     if (name != "python" && ((at > 0 && !edge(at - 1)) || at + name.size() >= text.size() || (text[at + name.size()] != ' ' && text[at + name.size()] != '\t'))) continue;
@@ -1898,6 +1899,7 @@ private:
         if (tool == "pytest" || tool == "py.test") return pytest(rest, dir), true;
         if (tool == "unittest") return python_file(dir / "tests/__init__.py"), true;
         python_words(words, i, rest, dir);
+        ruby_words(words, i, rest, dir);
         if (js_words(words, i, rest, dir)) return true;
         if ((tool == "manage.py" || tool == "django-admin") && !rest.empty() && rest[0] == "test") return django(rest, dir / words[i], dir), true;
         // runtests.py, as many libraries for Django have
@@ -1905,7 +1907,7 @@ private:
         if (tool == "composer") return composer(rest, dir), true;
         if (tool == "phpunit" || tool == "pest" || tool == "paratest" || (tool == "artisan" && !rest.empty() && rest[0] == "test")) return phpunit(rest, dir), true;
         if (tool == "rspec" || tool == "rake" || (tool == "rails" && !rest.empty() && rest[0].rfind("test", 0) == 0)) {
-            if (tool == "rake") rake(rest, dir);
+            if (tool == "rake" && !rake_program(rest, dir)) rake(rest, dir);
             return ruby(tool, dir), true;
         }
         if (tool == "mocha" || tool == "_mocha") return mocha(rest, dir), true;
@@ -5051,7 +5053,73 @@ private:
             for (const char* f : {"test/test_helper.rb", "test/helper.rb"}) ruby_file(dir / f);
     }
 
-    // ---- Rake
+    // What a program starts. False if it could not be read to the end.
+    bool ruby_program(const RubyStart& start) {
+        if (programs_.size() > 12 || ++all_programs_ > 400 || !once("ruby\n" + start.file + "\n" + start.code + "\n" + start.folder + "\n" + joined(start.arguments) + "\n" + joined(start.first) + "\n" + way_)) return true;
+        if (has_unknown(start.folder) || std::count(programs_.begin(), programs_.end(), start.file) > 2) return true;
+        programs_.push_back(start.file);
+        const RubyRun all = ruby_commands(start, outside());
+        if (!all.zone.empty()) found.zone = all.zone[0] == '/' ? shown(all.zone) : all.zone;
+        if (!all.language.empty() && start.rake) found.language = shown(all.language);
+        start_all(all.tasks, start.folder);
+        programs_.pop_back();
+        return all.whole;
+    }
+    bool rake_program(const Words& rest, const fs::path& dir) {
+        RubyStart start;
+        start.folder = dir.string(), start.arguments = without_redirections(rest), start.rake = true;
+        return ruby_program(start);
+    }
+    // "ruby test.rb", "ruby -e '...'" and a file that starts with "#!/usr/bin/env ruby"
+    void ruby_words(const Words& words, size_t i, const Words& rest, const fs::path& dir) {
+        const std::string tool = base_name(words[i]);
+        RubyStart start;
+        start.folder = dir.string();
+        const Words given = without_redirections(rest);
+        size_t at = 0;
+        if (tool == "ruby" || tool == "jruby") {
+            for (; at < given.size() && given[at].size() > 1 && given[at][0] == '-'; ++at) {
+                const std::string& w = given[at];
+                const auto value = [&] { return w.size() > 2 ? w.substr(2) : at + 1 < given.size() ? given[++at] : std::string(); };
+                if (w == "--") {
+                    ++at;
+                    break;
+                }
+                if (w == "-e") {
+                    const std::string code = value();
+                    start.code += (!code.empty() && code[0] == code_ ? plain_code(code) : code) + "\n";
+                } else if (w.rfind("-r", 0) == 0) start.first.push_back(value());
+                else if (w.rfind("-I", 0) == 0) {
+                    const std::string all = value();
+                    for (size_t from = 0; from <= all.size();) {
+                        const size_t end = std::min(all.find(':', from), all.size());
+                        start.paths.push_back(all.substr(from, end - from)), from = end + 1;
+                    }
+                } else if (w.rfind("-C", 0) == 0) start.folder = (fs::path(start.folder) / value()).lexically_normal().string();
+                else if (w == "-S" && at + 1 < given.size()) return;
+                else if (w == "-c" || w == "-v" || w == "--version" || w == "-h") {
+                    if (w != "-v") return;
+                }
+            }
+            if (start.code.empty()) {
+                if (at >= given.size() || given[at] == "-") return;
+                start.file = (fs::path(start.folder) / given[at++]).lexically_normal().string();
+            }
+        } else {
+            const fs::path file = (dir / words[i]).lexically_normal();
+            if (i > 0 && one_of_these(base_name(words[i - 1]), {"ruby", "jruby"})) return;
+            if (words[i].find('/') == std::string::npos || !is_file(file)) return;
+            const std::string text = read_text(file);
+            static const std::regex shebang(R"(^#!.*\bj?ruby[\d.]*\b.*$)");
+            if (!std::regex_match(text.substr(0, std::min<size_t>(text.find('\n'), 200)), shebang)) return;
+            start.file = file.string();
+        }
+        if (start.code.empty() && !is_file(start.file)) return;
+        start.arguments.assign(given.begin() + static_cast<long>(std::min(at, given.size())), given.end());
+        ruby_program(start);
+    }
+
+    // ---- Rake, for a Rakefile that the program above could not go through
 
     struct RakeTask {
         std::string name, scope;  // "db:test" and "db:". A * stands for what the file puts together: "test:#{name}".
