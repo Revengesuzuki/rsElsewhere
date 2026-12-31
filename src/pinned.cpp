@@ -47,9 +47,9 @@ std::string without_signs(std::string text) {
 
 std::string read_text(const fs::path& p) {
     std::error_code ec;
-    if (!fs::is_regular_file(p, ec) || fs::file_size(p, ec) > (1u << 20)) return {};
-    std::ifstream in(p, std::ios::binary);
-    return without_signs({std::istreambuf_iterator<char>(in), {}});
+    // Files in /proc have no size, and reading some of them never ends.
+    if (!fs::is_regular_file(p, ec) || fs::file_size(p, ec) == 0 || fs::file_size(p, ec) > (1u << 20)) return {};
+    return without_signs(read_all(p));
 }
 
 std::string base_name(const std::string& path) { return path.substr(path.find_last_of('/') + 1); }
@@ -1910,6 +1910,8 @@ private:
         const Words rest = without_end_of_options(tool, Words(words.begin() + static_cast<long>(i) + 1, words.end()));
         if (tool == "node" && rest.size() > 1 && rest[0] == "--run") return script(dir, rest[1], false, rest.size() > 3 && rest[2] == "--" ? Words(rest.begin() + 3, rest.end()) : Words()), true;
         if (tool == "npx" || tool == "pnpx" || tool == "bunx") return programs(tool, rest, 0, dir, false, {}), true;
+        if (const auto options = variables_.find("NODE_OPTIONS"); options != variables_.end() && !in_front(tool) && options->second.size() < 4000) loaded_first(split(options->second, " \t"), dir);
+        if (tool == "bun" && has(rest, "test")) preloaded(rest, dir);
         if (tool == "npm" || tool == "pnpm" || tool == "yarn" || tool == "bun") return package_manager(tool, rest, dir), true;
         if (tool == "xargs") {
             // "ls | xargs -n1 make -C" adds what it reads, or puts it where {} stands.
@@ -1955,7 +1957,35 @@ private:
             return true;
         }
         if (tool == "dotenv" || tool == "dotenv-cli" || tool == "env-cmd" || tool == "dotenvx" || tool == "godotenv") return with_file(tool == "dotenv-cli" ? "dotenv" : tool, rest, dir);
+        if ((tool == "foreman" || tool == "honcho" || tool == "direnv") && !rest.empty()) {
+            // "foreman run a", "honcho -e b.env run a" and "direnv exec . a"
+            const auto run = std::find(rest.begin(), rest.end(), tool == "direnv" ? "exec" : "run");
+            if (run == rest.end()) return false;
+            size_t at = static_cast<size_t>(run - rest.begin()) + 1;
+            Words files;
+            for (size_t i = 0; i < rest.size() && tool != "direnv"; ++i) {
+                if (i >= at && rest[i][0] != '-') break;
+                if ((rest[i] == "-e" || rest[i] == "--env" || rest[i] == "-f" || rest[i] == "--procfile" || rest[i] == "-d" || rest[i] == "--app-root") && i + 1 < rest.size()) {
+                    if (rest[i][1] == 'e' || rest[i] == "--env") files = split(rest[i + 1], ",");
+                    ++i;
+                } else if (rest[i].rfind("--env=", 0) == 0) files = split(rest[i].substr(6), ",");
+                if (i >= at) at = i + 1;
+            }
+            if (tool == "direnv") sourced(at < rest.size() ? dir / rest[at] / ".envrc" : dir / ".envrc", dir), ++at;
+            else
+                for (const auto& f : files.empty() ? Words{".env"} : files) dotenv(dir / f);
+            return behind(rest, std::min(at, rest.size()), dir), true;
+        }
         load_env(tool, rest, dir);
+        if (tool == "rushx" && !rest.empty()) return script(dir, rest[0], false, Words(rest.begin() + 1, rest.end())), true;
+        if (tool == "deno" && tasks(deno_tasks, rest, dir)) return true;
+        if (tool == "deno" && has(rest, "test")) return preloaded(rest, dir), true;
+        if (tool == "playwright" && has(rest, "test")) return playwright(rest, dir), true;
+        if (tool == "karma" || (tool == "ng" && has(rest, "test"))) return loaded_config(rest, dir, tool == "ng" ? "--karma-config" : "", "karma.conf"), true;
+        if (tool == "craco" && has(rest, "test")) loaded_config(rest, dir, "--config", "craco.config");
+        if ((one_of_these(tool, {"react-scripts", "craco"}) && has(rest, "test")) || (tool == "vue-cli-service" && has(rest, "test:unit"))) return test_config("jest", rest, dir), true;
+        if (tool == "dotnet" && has(rest, "test")) return dotnet(rest, dir), true;
+        if (tool == "bats") return bats(rest, dir), true;
         if (tool == "nx") return nx(rest, dir), true;
         if (tool == "lerna") return lerna(rest, dir), true;
         if (tool == "turbo") return turbo(rest, dir), true;
@@ -1964,7 +1994,9 @@ private:
         if (tool == "tox") return tox(rest, dir), true;
         if (tool == "hatch" && hatch(rest, dir)) return true;
         if (tool == "pytest" || tool == "py.test") return pytest(rest, dir), true;
-        if (tool == "unittest") return python_file(dir / "tests/__init__.py"), true;
+        if (one_of_these(tool, {"unittest", "nose2", "green", "trial", "twisted.trial", "stestr"})) return python_packages(tool, rest, dir), true;
+        if (tool == "behave") return behave(rest, dir), true;
+        if (tool == "rye" && !rest.empty() && rest[0] == "test") return pytest(Words(rest.begin() + 1, rest.end()), dir), true;
         python_words(words, i, rest, dir);
         ruby_words(words, i, rest, dir);
         if (js_words(words, i, rest, dir)) return true;
@@ -1975,6 +2007,7 @@ private:
         if (tool == "phpunit" || tool == "pest" || tool == "paratest" || (tool == "artisan" && !rest.empty() && rest[0] == "test")) return phpunit(rest, dir), true;
         if (tool == "rspec" || tool == "rake" || (tool == "rails" && !rest.empty() && rest[0].rfind("test", 0) == 0)) {
             if (tool == "rake" && !rake_program(rest, dir)) rake(rest, dir);
+            if (tool == "rspec") rspec(rest, dir);
             return ruby(tool, dir), true;
         }
         if (tool == "mocha" || tool == "_mocha") return mocha(rest, dir), true;
@@ -1987,6 +2020,8 @@ private:
         if (tool == "ctest") return ctest(rest, dir), true;
         if (tool == "meson" && !rest.empty() && rest[0] == "test") return meson(rest, dir), true;
         if (tool == "cmake" || tool == "ninja") return build_tool(tool, rest, dir), true;
+        if (const size_t name = !rest.empty() && rest[0][0] == '+' ? 1 : 0; tool == "cargo-make" || tool == "makers" || (tool == "cargo" && rest.size() > name && rest[name] == "make"))
+            return tasks(cargo_make_tasks, Words(rest.begin() + static_cast<long>(tool == "makers" ? 0 : std::min(rest.size(), name + (rest.size() > name && rest[name] == "make"))), rest.end()), dir), true;
         if (tool == "cargo") return cargo(dir), true;
         if (tool == "nox") return nox(rest, dir), true;
         if (tool == "just") return tasks(just_tasks, rest, dir), true;
@@ -1994,7 +2029,7 @@ private:
         if (tool == "poetry") return tasks(poetry_tasks, rest, dir);
         if (tool == "poe" || tool == "poethepoet") return tasks(poe_tasks, rest, dir);
         if (tool == "pixi") return tasks(pixi_tasks, rest, dir);
-        if ((tool == "task" || tool == "go-task") && tasks(taskfile_tasks, rest, dir)) return true;
+        if ((tool == "task" || tool == "go-task") && (tasks(taskfile_tasks, rest, dir) || tasks(taskipy_tasks, rest, dir))) return true;
         if (tool == "mise") return tasks(mise_tasks, rest, dir);
         if (tool == "Rscript" || tool == "R") return testthat(rest, dir), true;
         if ((words[i] == "." || words[i] == "source") && !rest.empty()) return sourced(dir / rest[0], dir), true;
@@ -2040,6 +2075,10 @@ private:
             if (++script_runs_[(dir / "package.json").string() + "\n" + key] > (behind.size() > 1000 ? 5 : 200)) behind.clear();  // one that starts itself
             if (!once((dir / "package.json").string() + " " + key + behind)) continue;
             const auto outside = variables_;
+            // node-options=--require ./a.js
+            static const std::regex options(R"re((?:^|\n)[ \t]*node-options[ \t]*=[ \t]*["']?([^\n"']+))re");
+            const std::string npmrc = read_text(dir / ".npmrc");
+            if (std::smatch m; npmrc.size() < 20000 && std::regex_search(npmrc, m, options)) variables_.put("NODE_OPTIONS", m[1].str());
             if (body.find("$npm_") != std::string::npos || body.find("${npm_") != std::string::npos || body.find("INIT_CWD") != std::string::npos) {
                 const Json all = parse_json(read_text(dir / "package.json"));
                 const std::function<void(const Json&, const std::string&)> config = [&](const Json& of, const std::string& before) {
@@ -2048,7 +2087,11 @@ private:
                 config(all["config"], "npm_package_config_");
                 variables_.put("npm_package_name", all["name"].text), variables_.put("npm_lifecycle_event", key), variables_.put("npm_execpath", "npm"), variables_.put("INIT_CWD", started_in_.empty() ? dir.string() : started_in_);
             }
-            command(body + behind, dir, shown(dir / "package.json"));
+            if (body == "wireit" || body.rfind("wireit ", 0) == 0) {
+                Words all = {key};
+                if (own) all.insert(all.end(), more.begin(), more.end());
+                tasks(wireit_tasks, all, dir);
+            } else command(body + behind, dir, shown(dir / "package.json"));
             variables_ = outside;
         }
         return any;
@@ -3296,11 +3339,35 @@ private:
         }
     }
 
+    // "bun test --preload ./a.ts", also in bunfig.toml, and "deno test --preload ./a.ts"
+    void preloaded(const Words& words, const fs::path& dir) {
+        Words names;
+        for (size_t i = 0; i < words.size(); ++i)
+            for (const std::string option : {"--preload", "--require", "--import", "-r"}) {
+                if (words[i] == option && i + 1 < words.size()) names.push_back(words[i + 1]);
+                if (words[i].rfind(option + "=", 0) == 0) names.push_back(words[i].substr(option.size() + 1));
+            }
+        const std::string own = option(words, {"-c", "--config"});
+        const Json all = parse_toml(read_text(dir / (ends_with(own, ".toml") ? own : "bunfig.toml")));
+        for (const Json* list : {&all["test"]["preload"]})
+            for (const auto& name : texts(*list)) names.push_back(name);
+        for (const auto& name : names) {
+            loaded(name, dir);
+            static const std::regex set(R"re((?:^|\n)\s*Deno\.env\.set\(\s*["'](TZ|LC_ALL)["'])re");
+            const std::string text = name.find("://") == std::string::npos ? read_text(dir / name) : "";
+            if (std::smatch m; std::regex_search(text, m, set)) pin(m[1].str(), dir / name);
+        }
+    }
+
     void mocha(const Words& words, const fs::path& dir) {
         loaded_first(words, dir);
         std::string text = part_of("mocha", read_text(dir / "package.json"));
         for (const char* end : {"js", "cjs", "mjs", "yaml", "yml", "jsonc", "json"}) text += read_text(dir / (std::string(".mocharc.") + end)) + "\n";
-        if (const std::string config = option(words, {"--config"}); !config.empty()) text += read_text(dir / config);
+        for (const char* end : {"js", "cjs", "mjs"}) config_file(dir / (std::string(".mocharc.") + end), dir, "", 1);
+        if (const std::string config = option(words, {"--config"}); !config.empty()) {
+            text += read_text(dir / config);
+            if (ends_with(config, "js")) config_file(dir / config, dir, "", 1);
+        }
         const Words specs = listed(text, "spec");
         for (const auto& name : split(text, " \t\r\n\"'`,:[]{}()"))
             if (std::find(specs.begin(), specs.end(), name) == specs.end()) loaded(name, dir);
@@ -3321,6 +3388,137 @@ private:
         // With --parallel a process takes one file after the other.
         const bool parallel = has(words, "--parallel") || has(words, "-p") || std::regex_search(text, std::regex(R"re(\bparallel["']?\s*:\s*true)re"));
         judge(scripts_in(from, dir, deep, without), parallel ? Together::in_turn : Together::whole);
+    }
+
+    // A configuration in JavaScript that runs in the process that starts the tests
+    void loaded_config(const Words& words, const fs::path& dir, const std::string& name, const std::string& file) {
+        std::string own = name.empty() ? "" : option(words, {name});
+        for (const auto& w : words)
+            if (name.empty() && own.empty() && w.find(".conf") != std::string::npos && is_file(dir / w)) own = w;  // karma start a.conf.js
+        if (!own.empty()) return config_file(dir / own, dir, "", 1);
+        for (const char* end : {".js", ".ts", ".cjs", ".mjs"}) config_file(dir / (file + end), dir, "", 1);
+    }
+
+    // The configuration of Playwright runs in every process with tests, and what globalSetup sets reaches them.
+    void playwright(const Words& words, const fs::path& dir) {
+        std::vector<fs::path> files;
+        if (const std::string own = option(words, {"-c", "--config"}); !own.empty() && is_file(dir / own)) files.push_back(dir / own);
+        else
+            for (const char* end : {"ts", "js", "mts", "mjs", "cts", "cjs"}) files.push_back((own.empty() ? dir : dir / own) / (std::string("playwright.config.") + end));
+        // The pages have a zone of their own then. Their language is American English unless "locale" says something else.
+        static const std::regex page(R"re(\b(timezoneId|locale)["']?\s*:\s*(["'`])?)re");
+        bool ours = false;
+        for (const auto& file : files) {
+            config_file(file, folder_of(file), "playwright", 0);
+            const std::string text = without_comments(read_text(file));
+            for (std::sregex_iterator it(text.begin(), text.end(), page), end; it != end; ++it) {
+                if ((*it)[2].matched) pin((*it)[1] == "locale" ? "LC_ALL" : "TZ", file);
+                else ours |= (*it)[1] == "locale";
+            }
+        }
+        if (!ours && found.language.empty()) found.language = "Playwright";
+    }
+
+    // ---- .NET
+
+    static std::string without_xml_comments(const std::string& text) {
+        std::string out;
+        size_t from = 0;
+        for (size_t at; (at = text.find("<!--", from)) != std::string::npos;) {
+            out += text.substr(from, at - from);
+            const size_t end = text.find("-->", at);
+            if (end == std::string::npos) return out;
+            from = end + 3;
+        }
+        return out + text.substr(from);
+    }
+
+    // <EnvironmentVariables> of a .runsettings file wins over what is there.
+    void run_settings(const fs::path& file) {
+        const std::string text = without_xml_comments(read_text(file));
+        const size_t from = text.find("<EnvironmentVariables>"), to = text.find("</EnvironmentVariables>");
+        if (from == std::string::npos || to == std::string::npos || to < from) return;
+        const std::string set = text.substr(from, to - from);
+        static const std::regex variable(R"re(<(TZ|LC_ALL)>\s*[^<\s])re");
+        for (std::sregex_iterator it(set.begin(), set.end(), variable), end; it != end; ++it) pin((*it)[1].str(), file);
+    }
+
+    void dotnet(const Words& words, const fs::path& dir) {
+        for (size_t i = 0; i < words.size(); ++i) {
+            for (const std::string name : {"-s", "--settings"}) {
+                if (words[i] == name && i + 1 < words.size()) return run_settings(dir / words[i + 1]);
+                if (words[i].rfind(name + ":", 0) == 0 || words[i].rfind(name + "=", 0) == 0) return run_settings(dir / words[i].substr(name.size() + 1));
+            }
+            static const std::regex property(R"re(^[-/]+(?:p|property):RunSettingsFilePath=(.+)$)re");
+            if (std::smatch m; std::regex_match(words[i], m, property)) return run_settings(dir / m[1].str());
+        }
+        fs::path from = dir;
+        for (const auto& w : words) {
+            std::error_code ec;
+            if (w[0] != '-' && w != "test" && fs::is_directory(dir / w, ec)) from = (dir / w).lexically_normal();
+            else if (w[0] != '-' && ends_with(w, "proj") && is_file(dir / w)) from = folder_of((dir / w).lexically_normal());
+        }
+        static const std::regex path(R"re(<RunSettingsFilePath[^>]*>\s*([^<]*[^<\s])\s*<)re"), folder(R"re(\$\((\w+)\)[\\/]?)re");
+        auto look = [&](const fs::path& file) {
+            const std::string text = read_text(file);
+            for (std::sregex_iterator it(text.begin(), text.end(), path), end; it != end; ++it) {
+                std::string name = (*it)[1].str();
+                std::replace(name.begin(), name.end(), '\\', '/');
+                const std::string bare = std::regex_replace(name, folder, "");
+                for (const fs::path& at : {folder_of(file), dir, base_}) {
+                    if (!is_file(at / bare)) continue;
+                    run_settings(at / bare);
+                    break;
+                }
+            }
+        };
+        for (const auto& file : of_kind("net", {"**/*.??proj", "**/Directory.Build.*"}, from)) look(file);
+        for (fs::path at = from; at != folder_of(at) && !shown(at).empty() && shown(at)[0] != '.'; at = folder_of(at)) look(folder_of(at) / "Directory.Build.props");
+    }
+
+    // ---- Bats
+
+    // What a file does outside of its tests, in setup, setup_file and what it loads. A test sets variables only for itself.
+    void bats(const Words& words, const fs::path& dir) {
+        const bool deep = has(words, "-r") || has(words, "--recursive");
+        for (const auto& name : arguments_of(words, {"-c", "-f", "--filter", "--filter-tags", "--filter-status", "-F", "--formatter", "-j", "--jobs", "-o", "--output", "--report-formatter", "--setup-suite-file", "--gather-test-outputs-in", "--code-quote-style", "--line-reference-format"})) {
+            std::vector<fs::path> files;
+            if (is_file(dir / name)) files.push_back((dir / name).lexically_normal());
+            else files = of_kind("bats", {deep ? "**/*.bats" : "*.bats"}, dir / name);
+            const std::string own = option(words, {"--setup-suite-file"});
+            const fs::path suite = !own.empty() ? dir / own : (is_file(dir / name) ? folder_of(dir / name) : dir / name) / "setup_suite.bash";
+            if (is_file(suite)) sourced(suite, dir);
+            for (const auto& file : files) {
+                static const std::regex test(R"re(^\s*@test\s.*\{\s*$)re"), load(R"re((^|[\s;&{])(?:bats_)?load\s+["']?([^"'\s;]+)["']?(?=[\s;]|$))re");
+                std::string code, indent;
+                bool inside = false;
+                std::istringstream lines(read_text(file));
+                for (std::string line; std::getline(lines, line);) {
+                    std::smatch m;
+                    if (inside) {
+                        inside = trimmed(line) != "}" || line.substr(0, line.find('}')) != indent;
+                        continue;
+                    }
+                    if (line.size() < 4000 && line.find("@test") != std::string::npos) {
+                        inside = std::regex_match(line, test);
+                        indent = line.substr(0, line.find('@'));
+                        continue;
+                    }
+                    if (line.size() < 4000 && std::regex_search(line, m, load)) {
+                        const fs::path other = folder_of(file) / m[2].str();
+                        line = m.prefix().str() + m[1].str() + ". '" + (is_file(other) ? other : fs::path(other.string() + ".bash")).string() + "'" + m.suffix().str();
+                    }
+                    code += line + "\n";
+                }
+                for (const auto& [variable, value] : {std::pair<std::string, std::string>{"BATS_TEST_DIRNAME", folder_of(file).string()}, {"BATS_TEST_FILENAME", file.string()}})
+                    for (const std::string& way : {"${" + variable + "}", "$" + variable})
+                        for (size_t at; (at = code.find(way)) != std::string::npos;) code.replace(at, way.size(), value);
+                // Bats calls these itself.
+                for (const char* function : {"setup_file", "setup"})
+                    if (code.find(function) != std::string::npos) code += std::string(function) + "\n";
+                shell_text(code, dir, shown(file));
+            }
+        }
     }
 
     // ---- the tests themselves, where they set process.env.TZ. Jest gives them a copy, so there it changes nothing.
@@ -3472,6 +3670,20 @@ private:
             if (file.rfind(front, 0) != 0) continue;
             auto fits = [&](const std::string& p) { return fits_path(file.c_str() + front.size(), p.c_str()); };
             if (std::any_of(wanted.begin(), wanted.end(), fits) && std::none_of(unwanted.begin(), unwanted.end(), fits)) out.push_back(file);
+        }
+        return out;
+    }
+
+    // The same for files of another kind. No braces here.
+    std::vector<fs::path> of_kind(const std::string& language, Words globs, const fs::path& dir) {
+        walk_project();
+        for (auto& g : globs)
+            if (std::count(g.begin(), g.end(), '*') > 6) g = "**";  // that would take too long
+        std::vector<fs::path> out;
+        const std::string whole = (dir / "").lexically_normal().string(), front = whole == "./" ? "" : whole;
+        for (const auto& [own, path] : sources_) {
+            const std::string file = own == language ? path.lexically_normal().string() : "";
+            if (!file.empty() && file.rfind(front, 0) == 0 && std::any_of(globs.begin(), globs.end(), [&](const auto& g) { return fits_path(file.c_str() + front.size(), g.c_str()); })) out.push_back(file);
         }
         return out;
     }
@@ -3900,7 +4112,7 @@ private:
             } else if (name.rfind(".env", 0) == 0 || ends_with(name, ".env")) {
                 if (!set_in(it->path()).empty()) env_files_.push_back(it->path());
             } else if (const size_t dot = name.rfind('.'); dot != std::string::npos) {
-                static const std::map<std::string, std::string> languages = {{"js", "js"}, {"ts", "js"}, {"mjs", "js"}, {"cjs", "js"}, {"mts", "js"}, {"cts", "js"}, {"jsx", "js"}, {"tsx", "js"}, {"py", "py"}, {"rb", "rb"}, {"go", "go"}, {"rs", "rs"}};
+                static const std::map<std::string, std::string> languages = {{"js", "js"}, {"ts", "js"}, {"mjs", "js"}, {"cjs", "js"}, {"mts", "js"}, {"cts", "js"}, {"jsx", "js"}, {"tsx", "js"}, {"py", "py"}, {"rb", "rb"}, {"go", "go"}, {"rs", "rs"}, {"bats", "bats"}, {"csproj", "net"}, {"fsproj", "net"}, {"vbproj", "net"}, {"props", "net"}, {"targets", "net"}};
                 if (const auto language = languages.find(name.substr(dot + 1)); language != languages.end()) sources_.emplace_back(language->second, it->path());
             }
         }
@@ -4464,7 +4676,7 @@ private:
 
         // Where the project is. Before "meson setup" ran, the folder of the command or the one above.
         fs::path source = parse_json(read_text(at / "meson-info/meson-info.json"))["directories"]["source"].text;
-        if (!is_file(source / "meson.build")) source = is_file(dir / "meson.build") ? dir : folder_of(at);
+        if (source.empty() || !is_file(source / "meson.build")) source = is_file(dir / "meson.build") ? dir : folder_of(at);
         const fs::path file = source / "meson.build";
         std::vector<std::string> code;
         read_meson(source, code, 0);
@@ -4547,8 +4759,10 @@ private:
             if (test) preset_environment(all, "buildPresets", preset);
             at = binary_dir(all, "buildPresets", preset, dir);
         }
+        const bool made = is_file(at / "CTestTestfile.cmake"), by_meson = is_file(at / "meson-info/meson-info.json") || is_file(at / "meson.build");
+        if (tool == "ninja" && !made && !by_meson && tasks(ninja_tasks, words, dir)) return;
         if (!builds || !test) return;
-        if (is_file(at / "CTestTestfile.cmake")) ctest({}, at);
+        if (made) ctest({}, at);
         else if (tool == "ninja") meson({"test"}, at);
     }
 
@@ -4650,7 +4864,7 @@ private:
         each_line(text, [&](const std::string& line, size_t indent) {
             if (indent == 0) {
                 if (line[0] == '@') automatic |= line.find("fixture") != std::string::npos && line.find("autouse=True") != std::string::npos;
-                else if (line.rfind("def ", 0) == 0) inside = automatic || line.rfind("def pytest_configure", 0) == 0 || line.rfind("def pytest_sessionstart", 0) == 0, automatic = false;
+                else if (line.rfind("def ", 0) == 0) inside = automatic || line.rfind("def pytest_configure", 0) == 0 || line.rfind("def pytest_sessionstart", 0) == 0 || line.rfind("def before_all(", 0) == 0, automatic = false;
                 else if (line[0] != ')') inside = false;
             }
             if (indent > 0 && !inside) return;
@@ -4804,12 +5018,13 @@ private:
             const fs::path p = dir / w.substr(0, w.find("::"));
             if (w[0] == '-' || !fs::exists(p, ec)) continue;
             named = true;
-            for (fs::path f = p.lexically_normal(); f.string().size() > dir.string().size(); f = folder_of(f)) folders.push_back(f);
+            for (fs::path f = p.lexically_normal(); f.string().size() > dir.string().size() && f != folder_of(f); f = folder_of(f)) folders.push_back(f);
         }
         if (!named) folders.push_back(dir / "tests"), folders.push_back(dir / "test");
         for (const auto& f : folders) python_file(f / "conftest.py"), python_file(f / "__init__.py");
 
         pytest_plugins(words, dir);
+        plugin_files(words, folders, dir);
 
         // pytest-django
         static const std::regex module(R"re(DJANGO_SETTINGS_MODULE['"]?\s*[=,]\s*['"]?([\w.]+))re");
@@ -4819,6 +5034,75 @@ private:
             if (settings.empty() && std::regex_search(text, m, module)) settings = m[1].str();
         }
         if (const fs::path file = python_module(settings, dir); !file.empty()) django_zone(file, dir);
+    }
+
+    // "-p name" of the command and of addopts, and pytest_plugins = ["name"] of a conftest.py
+    void plugin_files(Words words, const std::vector<fs::path>& folders, const fs::path& dir) {
+        Words below = {"", "src", "tests", "test"};
+        for (const char* f : {"pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg"}) {
+            const std::string text = read_text(dir / f);
+            static const std::regex key(R"re((?:^|\n)(addopts|pythonpath)\s*=\s*)re");
+            for (std::sregex_iterator it(text.begin(), text.end(), key), end; it != end; ++it) {
+                size_t at = static_cast<size_t>(it->position() + it->length());
+                size_t stop = at < text.size() && text[at] == '[' ? text.find(']', at) : text.find('\n', at);
+                while (stop < text.size() && text[at] != '[' && stop + 1 < text.size() && (text[stop + 1] == ' ' || text[stop + 1] == '\t')) stop = text.find('\n', stop + 1);
+                const Words more = split(text.substr(at, stop == std::string::npos ? stop : stop - at), " \t\r\n\"',[]");
+                auto& into = (*it)[1] == "addopts" ? words : below;
+                into.insert(into.end(), more.begin(), more.end());
+            }
+        }
+        Words names;
+        for (size_t i = 0; i < words.size(); ++i)
+            if (words[i] == "-p" && i + 1 < words.size()) names.push_back(words[++i]);
+            else if (words[i].rfind("-p", 0) == 0 && words[i].size() > 2) names.push_back(words[i].substr(2));
+        static const std::regex list(R"re(\npytest_plugins\s*=\s*([\[(][^\])]*|[^\n]*))re");
+        for (const auto& folder : folders) {
+            const std::string text = "\n" + read_text(folder / "conftest.py");
+            if (std::smatch m; std::regex_search(text, m, list))
+                for (const auto& name : quoted_words(m[1].str())) names.push_back(name);
+        }
+        for (const auto& name : names)
+            for (const auto& folder : below)
+                if (const fs::path file = python_module(name, dir / folder); !file.empty()) {
+                    python_file(file);
+                    break;
+                }
+    }
+
+    // unittest and what is built on it import the packages in which they look for tests.
+    void python_packages(const std::string& tool, const Words& words, const fs::path& dir) {
+        std::vector<fs::path> named, all;
+        for (const auto& w : words) {
+            std::error_code ec;
+            const std::string plain = w[0] == '-' ? w.substr(std::min(w.find('=') + 1, w.size())) : w;
+            if (plain.empty() || plain[0] == '-' || plain == "discover" || (tool == "stestr" && plain == "run")) continue;
+            fs::path at = dir;
+            const bool path = plain.find('/') != std::string::npos || fs::is_directory(dir / plain, ec);
+            for (const auto& part : split(plain, path ? "/" : ".")) named.push_back(at /= part);
+            if (path && fs::is_directory(at, ec)) all.push_back(at);
+        }
+        if (tool == "stestr" && named.empty()) {
+            static const std::regex path(R"re((?:^|\n)test_path\s*=\s*(\S+))re");
+            const std::string text = read_text(dir / ".stestr.conf");
+            if (std::smatch m; std::regex_search(text, m, path)) all.push_back((dir / m[1].str()).lexically_normal());
+        }
+        if (named.empty() && all.empty()) all.push_back(dir);
+        for (const auto& folder : all) {
+            named.push_back(folder);
+            for (const auto& file : of_kind("py", {"*/__init__.py", "*/*/__init__.py"}, folder)) named.push_back(folder_of(file));
+        }
+        for (const auto& folder : named) python_file(folder / "__init__.py");
+    }
+
+    void behave(const Words& words, const fs::path& dir) {
+        std::vector<fs::path> folders;
+        for (const auto& w : words)
+            for (fs::path at = (dir / w.substr(0, w.find(':'))).lexically_normal(); w[0] != '-' && at.string().size() > dir.string().size() && at != folder_of(at); at = folder_of(at)) folders.push_back(at);
+        folders.push_back(dir / "features");
+        for (const auto& folder : folders) {
+            python_file(folder / "environment.py");
+            for (const auto& file : of_kind("py", {"steps/*.py"}, folder)) python_file(file);
+        }
     }
 
     // pytest-env and pytest-dotenv
@@ -5131,7 +5415,15 @@ private:
         const auto scripts = composer_scripts(read_text(file));
         const auto script = scripts.find(name);
         if (script == scripts.end() || !once(file.string() + " " + name)) return;
+        std::string put;
         for (const std::string& line : script->second) {
+            static const std::regex sets(R"re(^@putenv\s+(TZ|LC_ALL)(?:=.*)?$)re");
+            if (std::smatch m; std::regex_match(line, m, sets)) {
+                put = m[1].str();
+                continue;
+            }
+            // PHP does not look at TZ, but others do.
+            if (const std::string program = base_name(line.substr(0, line.find(' '))); !put.empty() && (put == "LC_ALL" || !one_of_these(program, {"@php", "php", "phpunit", "pest", "paratest", "simple-phpunit"}))) pin(put, file);
             if (line.rfind("@php ", 0) == 0 || line.rfind("@composer ", 0) == 0) command(line.substr(1), dir, shown(file));
             else if (line[0] == '@') composer({line.substr(1)}, dir);
             else command(line, dir, shown(file));
@@ -5173,11 +5465,7 @@ private:
             for (const char* name : {"phpunit.xml", "phpunit.dist.xml", "phpunit.xml.dist"})
                 if (file.empty() && is_file(folder / name)) file = folder / name;
         }
-        std::string text = read_text(file);
-        for (size_t at; (at = text.find("<!--")) != std::string::npos;) {
-            const size_t end = text.find("-->", at);
-            text.erase(at, end == std::string::npos ? end : end + 3 - at);
-        }
+        const std::string text = without_xml_comments(read_text(file));
         static const std::regex ini(R"re(<ini\s+(?:name="date\.timezone"\s+value="[^"]+"|value="[^"]+"\s+name="date\.timezone"))re"), attribute(R"re(\sbootstrap="([^"]+)")re");
         std::smatch m;
         if (std::regex_search(text, ini)) found.zone = shown(file);
@@ -5194,7 +5482,8 @@ private:
     // ---- Ruby
 
     // At the edge, or in a block that runs before all tests. "||=" keeps ours.
-    void ruby_file(const fs::path& file) {
+    void ruby_file(const fs::path& file, const fs::path& dir) {
+        if (!is_file(file) || !once("ruby file " + file.lexically_normal().string())) return;
         static const std::regex zone(R"re(^ENV\[\s*['"]TZ['"]\s*\]\s*=(?!=)(.*)$)re");
         bool before = false;
         each_line(read_text(file), [&](const std::string& line, size_t indent) {
@@ -5202,14 +5491,64 @@ private:
             else if (line == "end" || line == "}") before = false;
             std::smatch m;
             if ((indent == 0 || before) && std::regex_match(line, m, zone) && m[1].str().find("ENV[") == std::string::npos) found.zone = shown(file);
+            // require "support/zone", and Dir[Rails.root.join("spec/support/**/*.rb")].each { |f| require f }
+            if (indent > 0 || line.find("require") == std::string::npos) return;
+            static const std::regex require(R"re(^(require|require_relative)[\s(]+['"]([^'"#]+)['"]\)?$)re");
+            if (std::regex_match(line, m, require)) {
+                const std::string name = m[2].str() + (ends_with(m[2].str(), ".rb") ? "" : ".rb");
+                for (const fs::path& at : m[1] == "require" ? std::vector<fs::path>{dir, dir / "lib", dir / "spec", dir / "test"} : std::vector<fs::path>{folder_of(file)})
+                    if (is_file(at / name)) return ruby_file(at / name, dir);
+            } else if (line.rfind("Dir", 0) == 0) {
+                for (std::string glob : quoted_words(line)) {
+                    if (!ends_with(glob, ".rb")) continue;
+                    if (const size_t brace = glob.rfind('}'); brace != std::string::npos) glob.erase(0, brace + 1);
+                    glob.erase(0, glob.find_first_not_of("./"));
+                    for (const fs::path& at : {dir, folder_of(file)})
+                        for (const auto& one : of_kind("rb", {glob}, at)) ruby_file(one, dir);
+                }
+            }
         });
+    }
+
+    // The files that RSpec loads first: --require in the command, .rspec and .rspec-local
+    void rspec(const Words& words, const fs::path& dir) {
+        Words names, folders = {".", "lib", "spec"};
+        std::string own;  // --options FILE stands for all the others
+        auto read = [&](const Words& all) {
+            for (size_t i = 0; i < all.size(); ++i) {
+                const std::string& w = all[i];
+                auto value = [&](const std::string& brief, const std::string& full) -> std::string {
+                    if (w == brief || w == full) return i + 1 < all.size() ? all[++i] : "";
+                    if (w.rfind(full + "=", 0) == 0) return w.substr(full.size() + 1);
+                    return w.rfind(brief, 0) == 0 && w[1] != '-' ? w.substr(brief.size()) : "";
+                };
+                if (const std::string name = value("-r", "--require"); !name.empty()) names.push_back(name);
+                else if (const std::string folder = value("-I", "--include"); !folder.empty()) folders.push_back(folder);
+                else if (const std::string tests = value("--default-path", "--default-path"); !tests.empty()) folders.push_back(tests);
+                else if (const std::string file = value("-O", "--options"); !file.empty()) own = file;
+            }
+        };
+        read(words);
+        for (const std::string& file : own.empty() ? Words{".rspec", ".rspec-local"} : Words{own}) read(split(read_text(dir / file), " \t\r\n\"'"));
+        for (const auto& name : names)
+            for (const auto& folder : folders) {
+                const fs::path file = (dir / folder / (ends_with(name, ".rb") ? name : name + ".rb")).lexically_normal();
+                if (!is_file(file)) continue;
+                ruby_file(file, dir);
+                break;
+            }
     }
 
     void ruby(const std::string& tool, const fs::path& dir) {
         if (tool != "rails")
-            for (const char* f : {"spec/spec_helper.rb", "spec/rails_helper.rb"}) ruby_file(dir / f);
+            for (const char* f : {"spec/spec_helper.rb", "spec/rails_helper.rb"}) ruby_file(dir / f, dir);
         if (tool != "rspec")
-            for (const char* f : {"test/test_helper.rb", "test/helper.rb"}) ruby_file(dir / f);
+            for (const char* f : {"test/test_helper.rb", "test/helper.rb"}) ruby_file(dir / f, dir);
+        // The application of Rails
+        if (is_file(dir / "config/application.rb") && (tool != "rspec" || is_file(dir / "spec/rails_helper.rb"))) {
+            for (const char* f : {"config/boot.rb", "config/application.rb", "config/environment.rb", "config/environments/test.rb"}) ruby_file(dir / f, dir);
+            for (const auto& f : of_kind("rb", {"config/initializers/**/*.rb"}, dir)) ruby_file(f, dir);
+        }
     }
 
     // What a program starts. False if it could not be read to the end.
@@ -5687,7 +6026,7 @@ private:
         static const std::regex zone(R"re((?:^|[\s;{])(?:time\.Local\s*=(?!=)|(?:_\s*=\s*|err\s*:?=\s*)?os\.Setenv\(\s*"TZ"))re");
         bool inside = false;
         each_line(read_text(file), [&](const std::string& line, size_t indent) {
-            if (indent == 0) inside = line.rfind("func TestMain(", 0) == 0 || line.rfind("func init()", 0) == 0;
+            if (indent == 0) inside = line.rfind("func TestMain(", 0) == 0 || line.rfind("func init()", 0) == 0 || line.rfind("var ", 0) == 0;
             if (inside && std::regex_search(line, zone)) found.zone = shown(file);
         });
     }

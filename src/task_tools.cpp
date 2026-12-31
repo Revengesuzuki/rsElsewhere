@@ -167,10 +167,9 @@ bool option(const Words& words, size_t& i, std::initializer_list<const char*> na
 }
 
 std::string text_of_file(const std::string& path) {
-    if (!is_file(path)) return {};
-    std::ifstream in(path, std::ios::binary);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    return text.size() > 5000000 ? "" : text;
+    std::error_code ec;
+    if (!is_file(path) || fs::file_size(path, ec) == 0 || fs::file_size(path, ec) > 5000000) return {};
+    return read_all(path);
 }
 
 std::string in_quotes(const std::vector<std::string>& words) {

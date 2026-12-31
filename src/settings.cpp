@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iterator>
 #include <locale.h>
+#include <regex>
 #include <sstream>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -244,8 +245,7 @@ bool runs_go(const std::vector<std::string>& command) {
 }
 
 std::string read_text(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    return read_all(p);
 }
 
 // Kotlin builds with the same commands as Java, so only the build file tells.
@@ -445,9 +445,9 @@ static std::optional<Language> language_of_words(const std::vector<std::string>&
     if (has_token(cmd, {"cargo"})) return Language::rust;
     if (has_token(cmd, {"php", "phpunit", "pest", "paratest", "composer"})) return Language::php;
     if (has_token(cmd, {"ruby", "rake", "rspec", "bundle", "rails"})) return Language::ruby;
-    if (has_token(cmd, {"npm", "npx", "yarn", "pnpm", "node", "bun", "bunx", "deno", "jest", "vitest", "mocha"}))
+    if (has_token(cmd, {"npm", "npx", "yarn", "pnpm", "node", "bun", "bunx", "deno", "jest", "vitest", "mocha", "rushx", "playwright", "karma"}))
         return Language::javascript;
-    if (has_token(cmd, {"python", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch"}))
+    if (has_token(cmd, {"python", "pytest", "py.test", "tox", "nox", "poetry", "uv", "hatch", "nose2", "green", "trial", "stestr", "behave", "rye"}))
         return Language::python;
     if (has_token(cmd, {"ctest", "cmake", "ninja", "meson"})) return Language::cpp;
     if (has_token(cmd, {"swift"})) return Language::swift;
@@ -889,6 +889,9 @@ Pinned pinned_by_build(const fs::path& dir) {
     Pinned found;
     auto look = [&](const std::string& text, const std::string& name) {
         if (found.zone.empty() && text.find("user.timezone") != std::string::npos) found.zone = name;
+        // <TZ>UTC</TZ> in the environmentVariables of Surefire, environment "TZ", "UTC" of Gradle, envVars of sbt
+        static const std::regex variable(R"re(<TZ>\s*[^<\s$]|\benvironment\b[\s(\[]*["']?TZ["']?\s*[,:\]]|["']TZ["']\s*->)re");
+        if (found.zone.empty() && text.find("TZ") != std::string::npos && std::regex_search(text, variable)) found.zone = name;
         if (found.language.empty() && (text.find("user.language") != std::string::npos || text.find("user.country") != std::string::npos))
             found.language = name;
     };

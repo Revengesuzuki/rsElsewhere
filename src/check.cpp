@@ -22,8 +22,7 @@ namespace rse {
 namespace {
 
 std::string read_file(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    return read_all(p);
 }
 
 // Maven and sbt name the cause and then go on with advice.
