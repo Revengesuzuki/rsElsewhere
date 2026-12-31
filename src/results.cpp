@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "results.hpp"
+#include "paths.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -175,7 +176,7 @@ std::string expected_received(const std::vector<std::string_view>& lines, size_t
 bool read_file(const fs::path& p, std::string& out) {
     std::ifstream in(p, std::ios::binary);
     if (!in) return false;
-    out.assign(std::istreambuf_iterator<char>(in), {});
+    out = read_all(p);
     return true;
 }
 

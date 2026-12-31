@@ -12,7 +12,7 @@
 
 namespace rse {
 
-// What pdm, poetry, poe, pixi, just, Task and mise start. A part that only running it could tell is the character '\1'.
+// What pdm, poetry, poe, pixi, just, Task, mise and others start. A part that only running it could tell is the character '\1'.
 struct Task {
     std::string text;                              // for a shell
     std::string folder;                            // where it starts
@@ -39,6 +39,11 @@ Tasks pixi_tasks(const std::vector<std::string>& words, const std::string& folde
 Tasks taskfile_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 Tasks mise_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
 Tasks just_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks deno_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks ninja_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks taskipy_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);
+Tasks wireit_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);      // the name of a script comes first
+Tasks cargo_make_tasks(const std::vector<std::string>& words, const std::string& folder, const Outside& outside);  // without "cargo make"
 
 // For the files above
 std::string text_of_file(const std::string& path);

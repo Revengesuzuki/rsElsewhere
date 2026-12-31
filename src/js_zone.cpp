@@ -1596,9 +1596,8 @@ JsFiles::Function JsFiles::find(const Function& called, int depth) {
 
 std::string JsFiles::text_of(const fs::path& file) {
     std::error_code ec;
-    if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) > (4u << 20)) return {};
-    std::ifstream in(file, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) == 0 || fs::file_size(file, ec) > (4u << 20)) return {};
+    return read_all(file);
 }
 
 namespace {

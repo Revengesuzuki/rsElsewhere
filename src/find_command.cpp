@@ -9,6 +9,7 @@
 #include <iterator>
 #include <regex>
 
+#include "paths.hpp"
 #include "process.hpp"
 
 namespace fs = std::filesystem;
@@ -17,8 +18,7 @@ namespace rse {
 namespace {
 
 std::string read_text(const fs::path& p) {
-    std::ifstream in(p, std::ios::binary);
-    return {std::istreambuf_iterator<char>(in), {}};
+    return read_all(p);
 }
 
 std::vector<fs::path> files_in(const fs::path& dir) {
