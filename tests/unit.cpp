@@ -538,6 +538,9 @@ static void processes() {
     CHECK(r.exit_code == 0 && r.output == "done\n" && r.elapsed < 5s);
     r = run_process({"sh", "-c", "head -c 3000000 /dev/zero"}, {}, 20s);
     CHECK(r.output.size() == 3000000);
+    CHECK(!r.cut);
+    r = run_process({"sh", "-c", "echo first; head -c 300000000 /dev/zero; echo last"}, {}, 120s);
+    CHECK(r.cut && r.exit_code == 0 && r.output.size() < 270000000 && r.output.rfind("first\n", 0) == 0 && r.output.substr(r.output.size() - 5) == "last\n");
 
     std::filesystem::path kept;
     {
@@ -773,6 +776,10 @@ static void hidden_failures() {
     rust.named = true, rust.ran = stopped.ran, rust.ran_by = stopped.ran_by;
     CHECK(missing_tests(rust, stopped).empty());
     CHECK(missing_tests(rust, console((first + second + "test result: ok. 3 passed; 0 failed; 0 ignored\n").c_str())) == "3 of 3 tests did not run here (Rust, ru)");
+    // A test that calls exit(0) in the middle of a line, and then as many tests as at home ran in other programs.
+    for (const std::string glued : {"test t::known ... FAILED\ntest t::p - should panic ...      Running tests/it.rs (target/debug/deps/it-0123456789abcdef)\ntest result: ok. 2 passed; 0 failed\n   Doc-tests ru\ntest result: ok. 1 passed; 0 failed\n",
+                                    "test t::p ...    Doc-tests ru2\ntest result: ok. 3 passed; 0 failed\n"})
+        CHECK(!missing_tests(rust, console(("     Running unittests src/lib.rs (target/debug/deps/ru-0123456789abcdef)\n" + glued).c_str())).empty());
 }
 
 // Commands that keep the settings from the tests, or run fewer tests the second time.
