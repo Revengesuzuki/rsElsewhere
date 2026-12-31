@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.5.16
+
+- New: rsElsewhere looks for the commands that a program in Ruby starts, as in `ruby test.rb` with `system "make test"`. It reads `system`, backticks, `%x`, `exec`, `spawn`, `IO.popen` and `Open3`. It goes through the program without running it, and follows its methods, blocks, classes and modules, the files it requires from your project, `ARGV` (with `OptionParser`), changes to `ENV`, and `Dir.chdir`. That also goes for `ruby -e`, `ruby -r` and scripts that start with `#!/usr/bin/env ruby`. Until now it skipped them, so the report could say `passed` although a script had set the time zone.
+- New: it works out a `Rakefile` the same way, with the arguments, namespaces and rules of its tasks, `invoke` and `enhance`, and the files that `Rake::TestTask` runs.
+- I compared 840 commands with what Ruby 3.3 and Rake 13 do. 2.5.15 got 359 of them wrong as `passed`, and now it is one, a second `ruby -e` in one command. Four get a warning they do not need.
+- I went through 7206 commands of 1295 gems. None of them gets a new warning.
+- I repeated the comparisons of 2.5.10 to 2.5.14 with this version: about 5000 commands of the shell, npm, Yarn, pnpm, Bun, AVA, Vitest, tox, nox, Hatch, pdm, poetry, poe, pixi, just, Task, mise and Python. The report says `passed` wrongly only for the two that the [README](README.md#good-to-know) lists as not read.
+
 ## 2.5.15
 
 - New: rsElsewhere looks for the commands that a program in JavaScript or TypeScript starts, as in `node scripts/test.js` with `execSync("make test")`. It reads `child_process`, execa and zx, and also cross-spawn, ShellJS, tinyexec, nano-spawn, child-process-promise, concurrently, npm-run-all and `@actions/exec`. It goes through the program without running it, and follows its functions, classes, promises and modules, `process.argv` (with `parseArgs`, minimist, Commander, yargs, cac and meow), changes to `process.env` and `env:`. That also goes for `node -e`, `tsx`, `ts-node`, the `zx` command and scripts that start with `#!/usr/bin/env node`. Until now the report could say `passed` although such a script had set the time zone. I compared 1042 commands with what Node.js 22 does. 2.5.14 got 494 of them wrong as `passed`, and now it is none.

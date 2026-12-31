@@ -2461,6 +2461,191 @@ static void tasks_of_invoke_and_doit() {
     CHECK(both(d, "doit", "import os\nfrom doit.action import CmdAction\n" + o + "{'actions': [CmdAction('make -C r', env={**os.environ, 'TZ': 'UTC'})]}\n") == "s=dodo.py r=dodo.py ");
 }
 
+// Commands that Ruby and Rake start. @@ is the folder that make runs in, and s/Makefile sets the time zone. %% is TZ, or another variable.
+static void commands_of_ruby() {
+    const TempDir tmp;
+    int at = 0;
+    const auto with = [](std::string text, bool sets) {
+        for (size_t i; (i = text.find("@@")) != std::string::npos;) text.replace(i, 2, sets ? "s" : "r");
+        for (size_t i; (i = text.find("%%")) != std::string::npos;) text.replace(i, 2, sets ? "TZ" : "TY");
+        return text;
+    };
+    for (const auto& [command, code] : std::vector<std::pair<std::string, std::string>>{
+             {"ruby t.rb", "system \"make -C @@\"\n"},
+             {"ruby t.rb", "system(\"make\", \"-C\", \"@@\")\n"},
+             {"ruby t.rb", "system(\"make -C @@\") || exit(1)\n"},
+             {"ruby t.rb", "system(\"make\", chdir: \"@@\")\n"},
+             {"ruby t.rb", "system({\"%%\" => \"UTC\"}, \"make -C r\")\n"},
+             {"ruby t.rb", "system({ \"%%\" => nil }, \"make -C r\")\n"},
+             {"ruby t.rb", "cmd = %w[make -C]\ncmd << \"@@\"\nsystem(*cmd)\n"},
+             {"ruby t.rb", "v = nil\nsystem(*[\"make\", v, \"-C\", \"@@\"].compact)\n"},
+             {"ruby t.rb", "puts `make -C @@`\n"},
+             {"ruby t.rb", "%x(make -C @@)\n"},
+             {"ruby t.rb", "exec({\"%%\" => \"UTC\"}, \"make -C r\")\n"},
+             {"ruby t.rb", "pid = Process.spawn({\"%%\" => \"UTC\"}, \"make\", \"-C\", \"r\")\nProcess.waitpid2(pid)\n"},
+             {"ruby t.rb", "IO.popen([{\"%%\" => \"UTC\"}, \"make\", \"-C\", \"r\"]).read\n"},
+             {"ruby t.rb", "IO.popen(\"make\", chdir: \"@@\", &:read)\n"},
+             {"ruby t.rb", "require 'open3'\nout, status = Open3.capture2e(\"make\", \"-C\", \"@@\")\nputs out\n"},
+             {"ruby t.rb", "require 'open3'\nstdout, stderr, status = Open3.capture3({\"%%\" => \"UTC\"}, \"make -C r\", chdir: \".\")\n"},
+             {"ruby t.rb", "require 'open3'\nOpen3.popen3(\"make -C @@\") do |i, o, e, t|\n  i.close\n  puts o.read\n  t.value\nend\n"},
+             {"ruby t.rb", "require 'open3'\nOpen3.pipeline([\"echo\", \"a\"], [{\"%%\" => \"UTC\"}, \"make\", \"-C\", \"r\"])\n"},
+             {"ruby t.rb", "ENV[\"%%\"] = \"UTC\"\nsystem \"make -C r\"\n"},
+             {"ruby t.rb", "system \"make -C @@\"\nENV[\"TZ\"] = \"UTC\"\n"},
+             {"ruby t.rb", "ENV.delete(\"%%\")\nsystem \"make -C r\"\n"},
+             {"ruby t.rb", "ENV.merge!({ \"%%\" => \"UTC\", \"B\" => \"2\" })\nsystem \"make -C r\"\n"},
+             {"ruby t.rb", "%w[%% B].each do |name|\n  ENV[name] = \"UTC\"\nend\nsystem \"make -C r\"\n"},
+             {"ruby t.rb", "system(ENV.to_h.merge(\"%%\" => \"UTC\"), \"make -C r\")\n"},
+             {"ruby t.rb", "base = { \"%%\" => \"UTC\" }\nsystem({ \"A\" => \"1\", **base }, \"make -C r\")\n"},
+             {"ruby t.rb", "dir = ENV.fetch(\"DIR\", \"@@\")\nsystem \"make -C #{dir}\"\n"},
+             {"ruby t.rb", "old = ENV[\"TZ\"]\nENV[\"TZ\"] = \"UTC\"\nENV[\"TZ\"] = old\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "def with_zone(z)\n  old = ENV[\"%%\"]\n  ENV[\"%%\"] = z\n  yield\nensure\n  ENV[\"%%\"] = old\nend\nwith_zone(\"UTC\") { system \"make -C r\" }\n"},
+             {"ruby t.rb", "def with_zone(z)\n  old = ENV[\"TZ\"]\n  ENV[\"TZ\"] = z\n  yield\nensure\n  ENV[\"TZ\"] = old\nend\nwith_zone(\"UTC\") { puts Time.now }\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "Dir.chdir(\"x\") { Dir.chdir(\"../@@\") { system \"make\" } }\n"},
+             {"ruby t.rb", "Dir.chdir(\"x\") { system \"make\" }\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "Dir.chdir(File.expand_path(\"../@@\", __FILE__)) { system \"make\" }\n"},
+             {"ruby t.rb", "require \"pathname\"\nroot = Pathname(__FILE__).dirname.expand_path\nDir.chdir(root.join(\"@@\").to_s) { system \"make\" }\n"},
+             {"ruby t.rb", "def run(dir = \"s\")\n  system \"make\", \"-C\", dir\nend\nrun \"@@\"\n"},
+             {"ruby t.rb", "def run(x, dir: \"@@\")\n  system \"make -C #{dir}\"\nend\nrun 1\n"},
+             {"ruby t.rb", "def sh(*args, **opts)\n  system(*args, **opts)\nend\nsh \"make\", chdir: \"@@\"\n"},
+             {"ruby t.rb", "def sh(cmd, env: {})\n  system(env, cmd)\nend\nsh \"make -C r\", env: { \"%%\" => \"UTC\" }\n"},
+             {"ruby t.rb", "def dir\n  return \"@@\" if true\n  \"s\"\nend\nsystem \"make -C #{dir}\"\n"},
+             {"ruby t.rb", "def run\n  system \"make -C s\"\nend\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "def each_dir\n  yield \"r\"\n  yield \"@@\"\nend\neach_dir { |d| system \"make -C #{d}\" }\n"},
+             {"ruby t.rb", "def sh(...)\n  system(...)\nend\nsh \"make\", \"-C\", \"@@\"\n"},
+             {"ruby t.rb", "run = ->(d) { system \"make -C #{d}\" }\nrun.(\"@@\")\n"},
+             {"ruby t.rb", "def go(d)\n  system \"make -C #{d}\"\nend\n%w[r @@].each(&method(:go))\n"},
+             {"ruby t.rb", "%w[s @@].each { |d| puts d }\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "{ a: \"r\", b: \"@@\" }.each { |k, d| system \"make -C #{d}\" }\n"},
+             {"ruby t.rb", "[:r, :@@].map(&:to_s).each { |c| system \"make -C \" + c }\n"},
+             {"ruby t.rb", "%w[s @@ r].select { |d| d == \"@@\" }.each { |d| system \"make -C #{d}\" }\n"},
+             {"ruby t.rb", "dirs = [\"r\", \"@@\"]\nwhile d = dirs.shift\n  system \"make -C #{d}\"\nend\n"},
+             {"ruby t.rb", "loop do\n  system \"make -C @@\"\n  break\nend\n"},
+             {"ruby t.rb", "%w[r @@].each { system \"make -C #{_1}\" }\n"},
+             {"ruby t.rb", "case \"a\"\nwhen \"b\" then system \"make -C s\"\nwhen \"a\", \"c\"\n  system \"make -C @@\"\nelse\n  system \"make -C s\"\nend\n"},
+             {"ruby t.rb", "case \"abc\"\nwhen /^z/ then d = \"s\"\nwhen /^a/ then d = \"@@\"\nend\nsystem \"make -C #{d}\"\n"},
+             {"ruby t.rb", "case { name: \"a\", dir: \"@@\" }\nin { name: \"a\", dir: }\n  system \"make -C #{dir}\"\nend\n"},
+             {"ruby t.rb", "quiet = false\nsystem \"make -C s\" if quiet\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "begin\n  raise \"no\"\nrescue StandardError\n  system \"make -C @@\"\nensure\n  puts \"x\"\nend\n"},
+             {"ruby t.rb", "begin\n  puts 1\nensure\n  system \"make -C @@\"\nend\n"},
+             {"ruby t.rb", "system \"make -C @@\"\nexit\nsystem \"make -C s\"\n"},
+             {"ruby t.rb", "at_exit { system \"make -C @@\" }\n"},
+             {"ruby t.rb", "class Runner\n  attr_reader :dir\n  def initialize(dir) = @dir = dir\n  def run = system(\"make -C #{dir}\")\nend\nRunner.new(\"@@\").run\n"},
+             {"ruby t.rb", "class Runner\n  class << self\n    def run(d)\n      system \"make -C #{d}\"\n    end\n  end\nend\nRunner.run \"@@\"\n"},
+             {"ruby t.rb", "class Base\n  def run\n    system \"make -C #{dir}\"\n  end\nend\nclass Mine < Base\n  def dir = \"@@\"\nend\nMine.new.run\n"},
+             {"ruby t.rb", "class Base\n  def run(d)\n    system \"make -C #{d}\"\n  end\nend\nclass Mine < Base\n  def run(d)\n    super\n  end\nend\nMine.new.run(\"@@\")\n"},
+             {"ruby t.rb", "class Runner\n  DIR = \"@@\"\nend\nsystem \"make -C #{Runner::DIR}\"\n"},
+             {"ruby t.rb", "module Tools\n  module_function\n  def run(d)\n    system \"make -C #{d}\"\n  end\nend\nTools.run \"@@\"\n"},
+             {"ruby t.rb", "module Sh\n  def sh(c)\n    system c\n  end\nend\nclass R\n  include Sh\n  def go = sh(\"make -C @@\")\nend\nR.new.go\n"},
+             {"ruby t.rb", "R = Struct.new(:dir) do\n  def go\n    system \"make -C #{dir}\"\n  end\nend\nR.new(\"@@\").go\n"},
+             {"ruby t.rb", "def go(d) = system(\"make -C #{d}\")\nsend(:go, \"@@\")\n"},
+             {"ruby t.rb", "%w[a b].each do |n|\n  define_method(\"run_#{n}\") { |d| system \"make -C #{d}\" }\nend if false\ndefine_singleton_method(:go) { |d| system \"make -C #{d}\" }\ngo \"@@\"\n"},
+             {"ruby t.rb", "if __FILE__ == $0\n  system \"make -C @@\"\nend\n"},
+             {"ruby t.rb @@", "system \"make -C #{ARGV[0]}\"\n"},
+             {"ruby t.rb run @@", "cmd = ARGV.shift\ndir = ARGV.shift || \"s\"\nsystem \"make -C #{dir}\" if cmd == \"run\"\n"},
+             {"ruby t.rb @@", "case ARGV[0]\nwhen \"s\" then system \"make -C s\"\nwhen \"r\" then system \"make -C r\"\nend\n"},
+             {"ruby t.rb --dir @@", "require \"optparse\"\noptions = {}\nOptionParser.new do |opts|\n  opts.banner = \"Usage\"\n  opts.on(\"-d\", \"--dir DIR\", \"The folder\") { |d| options[:dir] = d }\nend.parse!\nsystem \"make -C #{options[:dir]}\"\n"},
+             {"ruby t.rb", "require \"optparse\"\noptions = { dir: \"@@\" }\nOptionParser.new do |opts|\n  opts.on(\"-dDIR\", \"--dir=DIR\") do |d|\n    options[:dir] = d\n  end\nend.parse!(ARGV)\nsystem \"make -C #{options[:dir]}\"\n"},
+             {"ruby t.rb --dir @@", "require \"optparse\"\no = {}\nOptionParser.new { |p| p.on(\"--dir DIR\"); p.on(\"--[no-]fast\") }.parse!(into: o)\nsystem \"make -C #{o[:dir]}\"\n"},
+             {"ruby t.rb -v @@", "require \"optparse\"\nv = false\nOptionParser.new { |p| p.on(\"-v\") { v = true } }.parse!\nsystem \"make -C #{ARGV.first}\"\n"},
+             {"ruby -e 'system \"make -C @@\"'", ""},
+             {"ruby -C @@ ../t.rb", "system \"make\"\n"},
+             {"ruby t.rb", "system <<~SH\n  set -e\n  make -C @@\nSH\n"},
+             {"ruby t.rb", "system <<~'SH'\n  D=@@\n  make -C $D\nSH\n"},
+             {"ruby t.rb", "puts <<`SH`\nmake -C @@\nSH\n"},
+             {"ruby t.rb", "puts <<~TXT\n  system \"make -C s\"\nTXT\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "=begin\nsystem \"make -C s\"\n=end\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "system \"make -C @@\"\n__END__\nsystem \"make -C s\"\n"},
+             {"ruby t.rb", "system \"make \" \\\n       \"-C @@\"\n"},
+             {"ruby t.rb", "c = +\"make\"\nc << \" -C @@\"\nsystem c\n"},
+             {"ruby t.rb", "system format(\"make -C %s\", \"@@\")\n"},
+             {"ruby t.rb", "system \"make -C %{d}\" % { d: \"@@\" }\n"},
+             {"ruby t.rb", "system \"make -C X\".gsub(\"X\", \"@@\")\n"},
+             {"ruby t.rb", "system \"make -C 123\".sub(/\\d+/, \"@@\")\n"},
+             {"ruby t.rb", "\"make,-C,@@\".split(\",\").then { |c| system(*c) }\n"},
+             {"ruby t.rb", "require \"shellwords\"\nsystem Shellwords.join([\"make\", \"-C\", \"@@\"])\n"},
+             {"ruby t.rb", "dirs = { a: \"@@\", b: \"s\" }\nsystem \"make -C #{dirs.fetch(:a)}\"\n"},
+             {"ruby t.rb", "c = { a: { b: [\"@@\"] } }\nsystem \"make -C #{c.dig(:a, :b, 0)}\"\n"},
+             {"ruby t.rb", "dir = \"@@\"\nh = { dir: }\nsystem \"make -C #{h[:dir]}\"\n"},
+             {"ruby t.rb", "dirs = Hash.new(\"@@\")\nsystem \"make -C #{dirs[:a]}\"\n"},
+             {"ruby t.rb", "a, *b = %w[s make -C @@]\nsystem(*b)\n"},
+             {"ruby t.rb", "l = %w[s make -C @@]\nsystem(*l[1..-1])\n"},
+             {"ruby t.rb", "c = [\"make\", \"-C\", \"@@\"].inject { |a, b| a + \" \" + b }\nsystem c\n"},
+             {"ruby t.rb", "a = \"@@\"; b = \"s\"\na, b = b, a\nsystem \"make -C #{b}\"\n"},
+             {"ruby t.rb", "d = `echo @@`.chomp\nsystem \"make -C #{d}\"\n"},
+             {"ruby t.rb", "Thread.new { system \"make -C @@\" }.join\n"},
+             {"ruby t.rb", "pid = fork do\n  exec \"make -C @@\"\nend\nProcess.wait pid\n"},
+             {"ruby t.rb", "class D\n  def dir(d) = @d = d\n  def go = system(\"make -C #{@d}\")\nend\nx = D.new\nx.instance_eval { dir \"@@\" }\nx.go\n"},
+             {"ruby t.rb", "eval 'system \"make -C @@\"'\n"},
+             {"ruby t.rb", "n = 0\nbegin\n  n += 1\n  raise \"x\" if n < 2\n  system \"make -C @@\"\nrescue\n  retry\nend\n"},
+             {"ruby t.rb", "%w[s @@ r].each do |d|\n  next if d != \"@@\"\n  system \"make -C #{d}\"\nend\n"},
+             {"ruby t.rb", "catch(:done) do\n  system \"make -C @@\"\n  throw :done\n  system \"make -C s\"\nend\n"},
+             {"ruby t.rb", "class Shell\n  attr_accessor :env\n  def initialize(env: {}) = @env = env\n  def run(*cmd, **opts)\n    out, st = Open3.capture2e(@env, *cmd, **opts)\n    raise \"failed\" unless st.success?\n    out\n  end\nend\nrequire \"open3\"\nShell.new(env: { \"%%\" => \"UTC\" }).run(\"make\", \"-C\", \"r\")\n"},
+             {"ruby t.rb", "[\"make\", \"-C\", \"@@\"]\n  .map { |x| x }\n  .then { |c| system(*c) }\n"},
+             {"ruby t.rb", "env = ENV.to_h\nenv[\"%%\"] = \"UTC\"\nsystem(env, \"make -C r\")\n"},
+             {"ruby t.rb", "env = { \"PATH\" => ENV[\"PATH\"] }\nenv[\"%%\"] = \"UTC\"\nIO.popen([env, \"make\", \"-C\", \"r\"], \"r\") { |f| puts f.read }\n"},
+             {"ruby t.rb -d @@ -v", "until ARGV.empty?\n  case ARGV.shift\n  when \"-d\" then dir = ARGV.shift\n  when \"-v\" then v = true\n  end\nend\nsystem \"make -C #{dir}\"\n"},
+             {"ruby t.rb a", "C = { \"a\" => -> { system \"make -C @@\" }, \"b\" => -> { system \"make -C s\" } }\nC[ARGV.first].call\n"},
+             {"ruby t.rb", "class Step\n  attr_reader :name, :cmd\n  def initialize(name, cmd); @name, @cmd = name, cmd; end\n  def call; puts name; system(cmd); end\nend\n[Step.new(\"a\", \"make -C r\"), Step.new(\"b\", \"make -C @@\")].each(&:call)\n"},
+             {"ruby t.rb", "system \"export TZ=UTC\" if \"@@\" == \"r\"\nsystem \"make -C @@\"\n"},
+             {"ruby t.rb", "def each_one(l)\n  l.each { |x| yield x }\nend\ndef go\n  return each_one(%w[r @@]) do |d|\n    system \"make -C #{d}\"\n  end\nend\ngo\n"},
+             {"rake t", "task :t do\n  sh \"make -C @@\"\nend\n"},
+             {"rake t", "task :t do\n  sh({ \"%%\" => \"UTC\" }, \"make -C r\")\nend\n"},
+             {"rake t", "task :t do\n  sh \"make\", chdir: \"@@\"\nend\n"},
+             {"rake t", "task(:a) { sh \"make -C r\" }\ntask(:b) { sh \"make -C @@\" }\ntask t: %i[a b] do\n  puts 1\nend\n"},
+             {"rake t", "task(:other) { sh \"make -C s\" }\ntask(:t) { sh \"make -C @@\" }\n"},
+             {"rake t", "task(:env) { ENV[\"%%\"] = \"UTC\" }\ntask t: :env do\n  sh \"make -C r\"\nend\n"},
+             {"rake t", "task(:env) { ENV[\"TZ\"] = \"UTC\" }\ntask :t do\n  sh \"make -C @@\"\nend\n"},
+             {"rake a:b:t", "namespace :a do\n  namespace \"b\" do\n    task(:u) { sh \"make -C @@\" }\n    task t: :u\n  end\nend\n"},
+             {"rake t", "namespace :a do\n  task(:u) { sh \"make -C @@\" }\nend\ntask t: \"a:u\"\n"},
+             {"rake \"t[@@]\"", "task :t, [:dir] do |t, args|\n  args.with_defaults(dir: \"s\")\n  sh \"make -C #{args.dir}\"\nend\n"},
+             {"rake \"t[@@]\"", "task :a\ntask :t, [:dir] => [:a] do |t, args|\n  sh \"make -C #{args.dir}\"\nend\n"},
+             {"rake \"t[x,-C,@@]\"", "task :t, [:a] do |t, args|\n  sh \"make\", *args.extras\nend\n"},
+             {"rake t DIR=@@", "task :t do\n  sh \"make -C #{ENV['DIR']}\"\nend\n"},
+             {"rake t", "task(:a, [:d]) { |t, a| sh \"make -C #{a.d}\" }\ntask :t do\n  Rake::Task[\"a\"].invoke(\"@@\")\nend\n"},
+             {"rake t", "task(:a) { sh \"make -C @@\" }\ntask(:t) { Rake::Task[\"a\"].execute }\n"},
+             {"rake t", "%w[r @@].each do |d|\n  task(\"run_#{d}\") { sh \"make -C #{d}\" }\nend\ntask :t do\n  %w[r @@].each { |d| Rake::Task[\"run_#{d}\"].invoke }\nend\n"},
+             {"rake t", "%w[s @@ r].each do |d|\n  task(\"run_#{d}\") { sh \"make -C #{d}\" }\nend\ntask t: \"run_@@\"\n"},
+             {"rake t", "task(:a) { sh \"make -C @@\" }\ntask(:t) { sh \"make -C r\" }\nRake::Task[\"t\"].enhance([:a])\n"},
+             {"rake t", "task(:t) { sh \"make -C s\" }\nRake::Task[\"t\"].clear\ntask(:t) { sh \"make -C @@\" }\n"},
+             {"rake t", "file \"out.txt\" => \"Rakefile\" do |t|\n  sh \"make -C @@\"\nend\ntask t: \"out.txt\"\n"},
+             {"rake t", "file \"r/Makefile\" do\n  sh \"make -C s\"\nend\ntask t: \"r/Makefile\" do\n  sh \"make -C @@\"\nend\n"},
+             {"rake t", "rule \".o\" => \".c\" do |t|\n  sh \"make -C @@\"\nend\ntask t: \"a.o\"\n"},
+             {"rake t", "require \"rake/tasklib\"\nclass MyTask < Rake::TaskLib\n  attr_accessor :dir\n  def initialize(name)\n    yield self\n    task(name) { sh \"make -C #{dir}\" }\n  end\nend\nMyTask.new(:t) { |t| t.dir = \"@@\" }\n"},
+             {"cd @@ && rake t", "task(:t) { sh \"make -C #{Rake.original_dir}\" }\n"},
+             {"rake t", "task :t do\n  cd \"@@\" do\n    sh \"make\"\n  end\nend\n"},
+             {"rake t", "dir = \"s\"\ntask(:t) { sh \"make -C #{dir}\" }\ndir = \"@@\"\n"},
+             {"rake t FAST=1", "task :t do\n  sh ENV[\"FAST\"] ? \"make -C @@\" : \"make -C s\"\nend\n"},
+             {"rake t", "task \"@@\" do |t|\n  sh \"make -C #{t.name}\"\nend\ntask t: \"@@\"\n"},
+             {"rake t", "task(:a, [:d]) { |t, a| sh \"make -C #{a[:d]}\" }\ntask(:t) { Rake.application.invoke_task(\"a[@@]\") }\n"},
+             {"rake t", "task(:a) { ENV[\"D\"] = ENV[\"D\"].to_s + \"x\" }\ntask(b: :a)\ntask(t: [:a, :b]) { sh \"make -C #{ENV[\"D\"] == \"x\" ? \"@@\" : \"s\"}\" }\n"},
+             {"rake a:test", "task(:test) { sh \"make -C s\" }\nnamespace :a do\n  task(:prep) { sh \"make -C @@\" }\n  task test: :prep\nend\n"},
+             {"rake t", "JOBS = { a: \"r\", b: \"@@\" }\nJOBS.each_pair do |n, d|\n  task(n) { sh \"make -C #{d}\" }\nend\ntask t: JOBS.keys\n"},
+             {"rake t", "def with_env(h)\n  old = h.keys.to_h { |k| [k, ENV[k]] }\n  h.each { |k, v| ENV[k] = v }\n  yield\nensure\n  old.each { |k, v| ENV[k] = v }\nend\ntask(:t) { with_env(\"%%\" => \"UTC\") { sh \"make -C r\" } }\n"},
+             {"rake t", "def with_env(h)\n  old = h.keys.to_h { |k| [k, ENV[k]] }\n  h.each { |k, v| ENV[k] = v }\n  yield\nensure\n  old.each { |k, v| ENV[k] = v }\nend\ntask(:t) { with_env(\"TZ\" => \"UTC\") { puts 1 }; sh \"make -C @@\" }\n"},
+             {"rake t", "if File.exist?(\"nope\")\n  task(:t) { sh \"make -C s\" }\nelse\n  task(:t) { sh \"make -C @@\" }\nend\n"}})
+        for (const bool sets : {true, false}) {
+            const auto dir = tmp.path() / ("r" + std::to_string(++at));
+            for (const std::string one : {"s", "r", "x"}) std::filesystem::create_directories(dir / one);
+            std::ofstream(dir / "s/Makefile") << "all:\n\tTZ=UTC pytest\n", std::ofstream(dir / "r/Makefile") << "all:\n\tpytest\n", std::ofstream(dir / "x/Makefile") << "all:\n\tpytest\n", std::ofstream(dir / "a.c") << "\n";
+            std::ofstream(dir / (command.find("rake") != std::string::npos ? "Rakefile" : "t.rb")) << with(code, sets);
+            const bool found = !pinned_by_files({"sh", "-c", with(command, sets)}, dir).zone.empty();
+            if (found != sets) std::cerr << with(command, sets) << "\n" << with(code, sets) << "\n";
+            CHECK(found == sets);
+        }
+    // Files that it loads, and tests that run inside of it
+    const auto dir = tmp.path() / "files";
+    std::filesystem::create_directories(dir / "lib"), std::filesystem::create_directories(dir / "test");
+    const auto write = [&](const std::string& name, const std::string& text) { std::ofstream(dir / name) << text; };
+    const auto zone = [&](const std::string& command) { return pinned_by_files({"sh", "-c", command}, dir).zone; };
+    write("lib/run.rb", "module Run\n  def self.go = system({ 'TZ' => 'UTC' }, 'rspec')\nend\n");
+    write("a.rb", "require_relative 'lib/run'\nRun.go\n"), write("b.rb", "$:.unshift File.expand_path('lib', __dir__)\nrequire 'run'\nRun.go\n"), write("c.rb", "require 'run'\nRun.go\n"), write("d.rb", "require_relative 'lib/run'\n");
+    CHECK(zone("ruby a.rb") == "lib/run.rb" && zone("ruby b.rb") == "lib/run.rb" && zone("ruby -Ilib c.rb") == "lib/run.rb" && zone("ruby -I lib -r run -e 'Run.go'") == "lib/run.rb" && zone("ruby d.rb").empty());
+    write("test/help.rb", "ENV['TZ'] = 'UTC'\nrequire 'minitest/autorun'\n"), write("test/a_test.rb", "require 'help'\nclass ATest < Minitest::Test\nend\n"), write("test/b_test.rb", "require 'minitest/autorun'\nclass BTest < Minitest::Test\n  def test_a\n    ENV['TZ'] = 'UTC'\n  end\nend\n");
+    CHECK(zone("ruby -Itest test/a_test.rb") == "test/help.rb" && zone("ruby -Itest test/b_test.rb").empty());
+    write("Rakefile", "require 'rake/testtask'\nRake::TestTask.new { |t| t.pattern = 'test/a_test.rb' }\nRake::TestTask.new(:b) { |t| t.pattern = 'test/b_test.rb' }\n");
+    CHECK(zone("rake test") == "test/help.rb" && zone("rake b").empty());
+}
+
 int main() {
     folders_of_paths();
     countries();
@@ -2507,6 +2692,7 @@ int main() {
     variables_of_the_shell();
     zone_in_maps();
     options_behind_python_tools();
+    commands_of_ruby();
     tasks_of_tools();
     tasks_of_task_and_mise();
     commands_of_python();
