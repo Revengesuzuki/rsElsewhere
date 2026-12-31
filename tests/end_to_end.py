@@ -267,6 +267,18 @@ elif which == "javascript":
     out = run(fixtures / "javascript", "--countries", "TR,NP", "--", "node", "--test", code=1)
     assert "price" in block(out, "Türkiye") and "epoch hour" not in block(out, "Türkiye")
     assert "epoch hour" in block(out, "Nepal") and "clean" not in out
+    # What the countries have in common, from one country alone. The rest it finds itself.
+    with tempfile.TemporaryDirectory() as tmp:
+        report = pathlib.Path(tmp) / "report.json"
+        out = run(fixtures / "javascript", "--countries", "TR,NP", "--explain", "--json", report, "--", "node", "--test", code=1)
+        assert "1 test fails where a number is not written as 1,234.5." in out
+        assert "1 test fails where the clock was not a whole number of hours from UTC in 1970." in out
+        assert "report.test.js:4" in out and "report.test.js:5" in out
+        why = json.loads(report.read_text())["explanations"]
+        assert [w["traits"] for w in why] == [["numbers_differ"], ["not_whole_hours_1970"]] and all(w["sure"] for w in why)
+        assert {"TR"} <= set(why[0]["fails_in"]) and {"US"} & set(why[0]["passes_in"]) | {"CN"} & set(why[0]["passes_in"]) and len(json.loads(report.read_text())["countries"]) == 2
+        out = run(fixtures / "javascript", "--countries", "US", "--explain", "--", "node", "--test", code=0)
+        assert "fails where" not in out
     # A script of package.json puts its own time zone over ours, here two scripts away.
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(fixtures / "javascript/report.test.js", tmp)
