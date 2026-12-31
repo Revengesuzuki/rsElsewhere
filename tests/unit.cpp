@@ -2723,6 +2723,113 @@ static void commands_of_ruby() {
     CHECK(zone("rake test") == "test/help.rb" && zone("rake b").empty());
 }
 
+// Test tools that load a file of their own first, and small task runners.
+static void loaded_by_tools() {
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto by = [&](const std::string& c) { return pinned_by_files({"sh", "-c", c}, tmp.path()); };
+    auto zone = [&](const std::string& c) { return by(c).zone; };
+
+    // RSpec
+    const std::string ruby = "ENV['TZ'] = 'UTC'\n";
+    write("r1/.rspec", "--color -r ./h\n"), write("r1/h.rb", ruby), write("r1/o.txt", "-c\n");
+    CHECK(zone("cd r1 && rspec") == "r1/h.rb" && zone("cd r1 && bundle exec rspec spec/a_spec.rb") == "r1/h.rb" && zone("cd r1 && rspec -O o.txt").empty());
+    write("r2/x/h.rb", ruby), write("r2/lib/l.rb", "ENV['TZ'] ||= 'UTC'\n");
+    CHECK(zone("cd r2 && rspec -Ix -rh") == "r2/x/h.rb" && zone("cd r2 && rspec --include x --require=h") == "r2/x/h.rb" && zone("cd r2 && rspec -r l").empty() && zone("cd r2 && rspec").empty());
+    write("r3/spec/spec_helper.rb", "require 'json'\nDir[File.join(__dir__, 'support/**/*.rb')].each { |f| require f }\n"), write("r3/spec/support/a/z.rb", ruby);
+    write("r4/spec/spec_helper.rb", "require_relative 'support/z'\n"), write("r4/spec/support/z.rb", "RSpec.configure do |c|\n  c.before(:suite) do\n    ENV['TZ'] = 'UTC'\n  end\nend\n");
+    write("r5/spec/spec_helper.rb", "require 'z'\nrequire 'spec_helper'\n"), write("r5/other/z.rb", ruby);
+    CHECK(zone("cd r3 && rspec") == "r3/spec/support/a/z.rb" && zone("cd r4 && rspec") == "r4/spec/support/z.rb" && zone("cd r5 && rspec").empty());
+
+    // unittest and what is built on it, behave, plugins of pytest
+    const std::string python = "import os, time\nos.environ['TZ'] = 'UTC'\ntime.tzset()\n";
+    write("y1/pk/__init__.py", python), write("y1/pk/test_a.py", ""), write("y1/other/__init__.py", "");
+    for (const std::string c : {"python -m unittest", "python -m unittest pk.test_a", "nose2", "nose2 -s pk", "green pk", "python -m twisted.trial pk", "stestr run"}) CHECK(zone("cd y1 && " + c) == "y1/pk/__init__.py");
+    CHECK(zone("cd y1 && python -m unittest other.test_a").empty() && zone("cd y1 && python -m unittest discover -s other").empty());
+    write("y2/features/environment.py", "import os, time\ndef before_all(context):\n    os.environ['TZ'] = 'UTC'\n    time.tzset()\n");
+    write("y3/features/environment.py", "import os, time\ndef before_tag(context, tag):\n    os.environ['TZ'] = 'UTC'\n    time.tzset()\n");
+    CHECK(zone("cd y2 && behave") == "y2/features/environment.py" && zone("cd y2 && behave features/a.feature") == "y2/features/environment.py" && zone("cd y3 && behave").empty());
+    write("y4/h.py", python), write("y4/conftest.py", "pytest_plugins = ['h']\n");
+    write("y5/h.py", python), write("y5/pytest.ini", "[pytest]\naddopts = -q\n    -p h\npythonpath = .\n");
+    write("y6/h.py", python), write("y6/pyproject.toml", "[tool.pytest.ini_options]\naddopts = [\"-p\", \"no:cacheprovider\"]\n");
+    CHECK(zone("cd y4 && pytest") == "y4/h.py" && zone("cd y5 && pytest") == "y5/h.py" && zone("cd y6 && pytest").empty() && zone("cd y6 && python -m pytest -ph") == "y6/h.py");
+
+    // Mocha, Playwright, Karma, Craco, Bun, Deno and NODE_OPTIONS
+    const std::string js = "process.env.TZ = 'UTC';\n";
+    write("j1/.mocharc.js", js + "module.exports = {};\n"), write("j2/m.cjs", js + "module.exports = {};\n");
+    CHECK(zone("cd j1 && mocha") == "j1/.mocharc.js" && zone("cd j1 && npx c8 mocha") == "j1/.mocharc.js" && zone("cd j2 && mocha --config m.cjs") == "j2/m.cjs" && zone("cd j2 && mocha").empty());
+    write("j3/playwright.config.ts", "export default { globalSetup: require.resolve('./g') };\n"), write("j3/g.ts", "export default () => { process.env.TZ = 'UTC'; };\n");
+    write("j4/playwright.config.ts", "export default { use: { timezoneId: 'UTC' } };\n"), write("j5/playwright.config.ts", "export default { use: { locale: 'en-US' } };\n");
+    CHECK(zone("cd j3 && npx playwright test") == "j3/g.ts" && zone("cd j3 && npx playwright install").empty() && zone("cd j4 && playwright test") == "j4/playwright.config.ts");
+    CHECK(by("cd j5 && playwright test").language == "j5/playwright.config.ts" && zone("cd j5 && playwright test").empty());
+    write("j9/playwright.config.ts", "export default { use: { locale: process.env.LANG } };\n");
+    CHECK(by("cd j3 && playwright test").language == "Playwright" && by("cd j9 && playwright test").language.empty());
+    write("j6/karma.conf.js", js), write("j6/craco.config.js", js), write("j6/s.js", js), write("j6/n.js", "process.env.TZ ?\?= 'UTC';\n");
+    CHECK(zone("cd j6 && karma start") == "j6/karma.conf.js" && zone("cd j6 && craco test") == "j6/craco.config.js" && zone("cd j6 && craco build").empty());
+    CHECK(zone("cd j6 && NODE_OPTIONS='-r ./s.js' jest") == "j6/s.js" && zone("cd j6 && cross-env NODE_OPTIONS=--import=./s.js node --test") == "j6/s.js" && zone("cd j6 && NODE_OPTIONS=--no-warnings jest").empty());
+    CHECK(zone("cd j6 && bun test --preload ./s.js") == "j6/s.js" && zone("cd j6 && bun test --preload ./n.js").empty() && zone("cd j6 && deno test --preload=./s.js") == "j6/s.js");
+    write("j7/bunfig.toml", "[test]\npreload = [\"./d.ts\"]\n"), write("j7/d.ts", "Deno.env.set(\"TZ\", \"UTC\");\n" + js);
+    CHECK(zone("cd j7 && bun test") == "j7/d.ts" && zone("cd j7 && bun run a").empty());
+    write("j8/package.json", R"({"name": "a", "jest": {"globalSetup": "./g.js"}, "scripts": {"test": "TZ=UTC jest", "w": "wireit", "v": "wireit", "k": "wireit"}, "wireit": {"w": {"dependencies": ["u", "./p:test"]}, "u": {"command": "jest"},
+        "v": {"command": "jest", "env": {"TZ": "UTC"}}, "k": {"command": "jest", "env": {"TZ": {"external": true}}}}})");
+    write("j8/p/package.json", R"({"scripts": {"test": "wireit"}, "wireit": {"test": {"command": "TZ=UTC jest"}}})"), write("j8/g.js", "module.exports = () => {};\n");
+    CHECK(zone("cd j8 && rushx test") == "j8/package.json" && zone("cd j8 && npm run w") == "j8/p/package.json" && zone("cd j8 && npm run v") == "j8/package.json" && zone("cd j8 && npm run k").empty());
+
+    // deno task, taskipy, ninja, cargo make
+    write("k1/deno.jsonc", "// a\n{\"tasks\": {\"test\": {\"command\": \"deno test\", \"dependencies\": [\"a:b\"]}, \"a:b\": \"TZ=UTC deno test\", \"c\": \"deno test\"}}\n"), write("k1/sub/a.ts", "");
+    CHECK(zone("cd k1 && deno task test") == "k1/deno.jsonc" && zone("cd k1/sub && deno task 'a:*'") == "k1/deno.jsonc" && zone("cd k1 && deno task c").empty() && zone("deno task --config k1/deno.jsonc test") == "k1/deno.jsonc");
+    write("k2/pyproject.toml", "[tool.taskipy.tasks]\npre_test = \"TZ=UTC pytest\"\ntest = \"pytest\"\nlint = \"ruff\"\n");
+    CHECK(zone("cd k2 && task test") == "k2/pyproject.toml" && zone("cd k2 && uv run task test") == "k2/pyproject.toml" && zone("cd k2 && task lint").empty());
+    write("k3/build.ninja", "z = UTC\nrule t\n  command = TZ=$z $\n      pytest $in\nrule n\n  command = pytest $in\nbuild a$ b: t x.py | y\nbuild all: phony a$ b\nbuild free: n x.py\ndefault free\n");
+    CHECK(zone("cd k3 && ninja all") == "k3/build.ninja" && zone("ninja -C k3 all") == "k3/build.ninja" && zone("cd k3 && ninja").empty() && zone("cd k3 && ninja free").empty() && zone("cd k3 && ninja -t clean").empty());
+    write("k4/Makefile.toml", "[tasks.test]\ndependencies = [\"unit\"]\n[tasks.unit]\ncommand = \"pytest\"\nenv = { TZ = \"UTC\" }\n[tasks.free]\ncommand = \"pytest\"\n[tasks.sh]\nscript = [\"export TZ=UTC\", \"pytest\"]\n");
+    write("k5/Makefile.toml", "[env]\nTZ = { value = \"UTC\", condition = { env_not_set = [\"TZ\"] } }\n[env.production]\nTZ = \"UTC\"\n[tasks.test]\ncommand = \"pytest\"\n");
+    CHECK(zone("cd k4 && cargo make test") == "k4/Makefile.toml" && zone("cd k4 && makers sh") == "k4/Makefile.toml" && zone("cd k4 && cargo make free").empty() && zone("cd k4 && cargo make -e TZ=UTC free") == "k4/Makefile.toml");
+    CHECK(zone("cd k5 && cargo make test").empty());
+
+    // .NET, Composer, Bats, Go
+    write("n1/x/a.runsettings", "<RunSettings><RunConfiguration><EnvironmentVariables><!-- <LC_ALL>C</LC_ALL> --><TZ>UTC</TZ></EnvironmentVariables></RunConfiguration></RunSettings>");
+    write("n1/t/a.csproj", "<Project><PropertyGroup><RunSettingsFilePath>$(MSBuildProjectDirectory)\\..\\x\\a.runsettings</RunSettingsFilePath></PropertyGroup></Project>"), write("n1/u/b.csproj", "<Project/>");
+    CHECK(zone("cd n1 && dotnet test") == "n1/x/a.runsettings" && by("cd n1 && dotnet test").language.empty() && zone("cd n1 && dotnet test u").empty() && zone("cd n1 && dotnet test u -s x/a.runsettings") == "n1/x/a.runsettings");
+    CHECK(zone("cd n1 && dotnet test u --settings:x/a.runsettings") == "n1/x/a.runsettings" && zone("cd n1 && dotnet build").empty());
+    write("c1/composer.json", R"({"scripts": {"a": ["@putenv TZ=UTC", "node test.js"], "b": ["@putenv TZ=UTC", "@php vendor/bin/phpunit"], "c": ["@putenv A=UTC", "node test.js"]}})");
+    CHECK(zone("cd c1 && composer a") == "c1/composer.json" && zone("cd c1 && composer run-script b").empty() && zone("cd c1 && composer c").empty());
+    write("b1/t/a.bats", "setup() { load h; }\n@test \"a\" {\n  true\n}\n"), write("b1/t/h.bash", "export TZ=UTC\n");
+    write("b2/t/a.bats", "@test \"a\" {\n  export TZ=UTC\n}\n@test \"b\" { TZ=UTC date; }\n"), write("b3/t/s/a.bats", "setup_file() {\n  export TZ=UTC\n}\n");
+    CHECK(zone("cd b1 && bats t").find("b1/t/") == 0 && zone("cd b2 && bats t").empty() && zone("cd b3 && bats t").empty() && zone("cd b3 && bats -r t") == "b3/t/s/a.bats");
+    write("g1/go.mod", "module a\n"), write("g1/a_test.go", "package a\nvar _ = os.Setenv(\"TZ\", \"UTC\")\n");
+    CHECK(zone("cd g1 && go test ./...") == "g1/a_test.go");
+
+    // Rails, .npmrc, foreman, honcho and direnv
+    write("s1/config/application.rb", ""), write("s1/config/boot.rb", ruby), write("s1/test/a_test.rb", ""), write("s2/config/application.rb", ""), write("s2/config/environments/production.rb", ruby), write("s2/config/initializers/b/a.rb", "ENV['TZ'] ||= 'UTC'\n");
+    CHECK(zone("cd s1 && bin/rails test") == "s1/config/boot.rb" && zone("cd s1 && rake test") == "s1/config/boot.rb" && zone("cd s1 && rspec").empty() && zone("cd s2 && bin/rails test").empty());
+    write("s3/.npmrc", "# a\nnode-options = \"--require ./s.js\"\n"), write("s3/s.js", js), write("s3/package.json", R"({"scripts": {"test": "jest"}})");
+    CHECK(zone("cd s3 && npm test") == "s3/s.js" && zone("cd s3 && jest").empty());
+    write("s4/.env", "TZ=UTC\n"), write("s4/b.env", "A=1\n"), write("s4/.envrc", "export TZ=UTC\n");
+    for (const std::string c : {"foreman run pytest", "honcho run pytest", "honcho -f P run pytest"}) CHECK(zone("cd s4 && " + c) == "s4/.env");
+    CHECK(zone("cd s4 && foreman run -e b.env pytest").empty() && zone("cd s4 && honcho -e b.env run pytest").empty() && zone("cd s4 && foreman start").empty());
+    CHECK(zone("cd s4 && direnv exec . pytest") == "s4/.envrc" && zone("direnv exec s4 pytest") == "s4/.envrc" && zone("cd s4 && direnv allow").empty());
+
+    // Names that a script puts together can lead to anything.
+    write("q1/a.sh", ". /proc/self/mem\n. /proc/self/clear_refs\n. /proc/kmsg\n. /sys/kernel/notes\nnode /proc/self/mem\n. /\nmake -f /proc/kmsg\njust -f /proc/kmsg\npytest\n");
+    CHECK(zone("sh q1/a.sh").empty());
+    CHECK(zone("pytest " + std::string(500, '/')).empty() && zone("behave " + std::string(500, '/')).empty());
+    // Values that hold themselves
+    write("q2/pyproject.toml", "[tool.taskipy.tasks]\ntest = { cmd = \"{p} pytest\", use_vars = true }\n[tool.taskipy.variables]\np = \"{p}{p}\"\n");
+    write("q2/Makefile.toml", "extend = \"Makefile.toml\"\n[env]\nA = \"${A}${A}\"\n[tasks.test]\nextend = \"test\"\ndependencies = [\"test\"]\nrun_task = \"test\"\ncommand = \"${A}\"\n");
+    write("q2/build.ninja", "include build.ninja\ninclude build.ninja\nz = $z$z\nrule t\n  command = $command$command x\nbuild a: t a\n");
+    write("q2/package.json", R"({"scripts": {"test": "wireit"}, "wireit": {"test": {"dependencies": ["test", "./:test"]}}})");
+    write("q2/deno.json", R"({"tasks": {"test": {"command": "deno task test", "dependencies": ["test"]}}})");
+    for (const std::string c : {"task test", "cargo make test", "ninja", "npm test", "deno task test"}) CHECK(zone("cd q2 && " + c).empty());
+
+    // The variables that Surefire, Gradle and sbt give the tests
+    write("m1/pom.xml", "<environmentVariables><TZ>UTC</TZ></environmentVariables>"), write("m2/build.gradle", "test { environment 'TZ', 'UTC' }"), write("m3/build.sbt", "Test / envVars := Map(\"TZ\" -> \"UTC\")"), write("m4/build.gradle.kts", "environment(\"A\", \"TZ\")");
+    CHECK(pinned_by_build(tmp.path() / "m1").zone == "pom.xml" && pinned_by_build(tmp.path() / "m2").zone == "build.gradle" && pinned_by_build(tmp.path() / "m3").zone == "build.sbt" && pinned_by_build(tmp.path() / "m4").zone.empty());
+}
+
 int main() {
     folders_of_paths();
     countries();
@@ -2776,6 +2883,7 @@ int main() {
     commands_of_python();
     commands_of_javascript();
     tasks_of_invoke_and_doit();
+    loaded_by_tools();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }
