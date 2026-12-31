@@ -267,6 +267,31 @@ elif which == "javascript":
     out = run(fixtures / "javascript", "--countries", "TR,NP", "--", "node", "--test", code=1)
     assert "price" in block(out, "Türkiye") and "epoch hour" not in block(out, "Türkiye")
     assert "epoch hour" in block(out, "Nepal") and "clean" not in out
+    # What the countries have in common, from one country alone. The rest it finds itself.
+    with tempfile.TemporaryDirectory() as tmp:
+        report = pathlib.Path(tmp) / "report.json"
+        out = run(fixtures / "javascript", "--countries", "TR,NP", "--explain", "--json", report, "--", "node", "--test", code=1)
+        assert "1 test fails where a number is not written as 1,234.5." in out
+        assert "1 test fails where the clock was not a whole number of hours from UTC in 1970." in out
+        assert "report.test.js:4" in out and "report.test.js:5" in out
+        why = json.loads(report.read_text())["explanations"]
+        assert [w["traits"] for w in why] == [["numbers_differ"], ["not_whole_hours_1970"]] and all(w["sure"] for w in why)
+        assert {"TR"} <= set(why[0]["fails_in"]) and {"US"} & set(why[0]["passes_in"]) | {"CN"} & set(why[0]["passes_in"]) and len(json.loads(report.read_text())["countries"]) == 2
+        out = run(fixtures / "javascript", "--countries", "US", "--explain", "--", "node", "--test", code=0)
+        assert "fails where" not in out
+    # A failure by chance is no pattern. The first test fails in the first two runs in one country, and with the
+    # second the tests there stop before they have a result.
+    with tempfile.TemporaryDirectory() as tmp:
+        there = "const fs = require('fs'), nepal = new Date(0).getMinutes() == 30 && new Date(1.7e12).getTimezoneOffset() == -345\n"
+        twice = f"(nepal && (fs.appendFileSync('{tmp}/n', 'x'), fs.statSync('{tmp}/n').size <= 2))"
+        (pathlib.Path(tmp) / "a.test.js").write_text(there + f"require('node:test')('chance', () => require('assert').ok(!{twice}))\n")
+        out = run(tmp, "--countries", "NP", "--explain", "--json", tmp + "/out.json", "--", "node", "--test", code=1)
+        why = json.loads((pathlib.Path(tmp) / "out.json").read_text())["explanations"]
+        assert "fails where" not in out and "passed there on another try" in out, out
+        assert [(w["traits"], w["sure"], w["fails_in"], w["lines"]) for w in why] == [([], False, ["NP"], [])], why
+        (pathlib.Path(tmp) / "a.test.js").write_text(there + "if (nepal) process.kill(process.ppid, 'SIGKILL')\nrequire('node:test')('b', () => {})\n")
+        out = run(tmp, "--countries", "NP,US", "--explain", "--", "node", "--test", code=1)
+        assert "fails where" not in out and "Fails in 0" not in out and "too few tests ran" in out, out
     # A script of package.json puts its own time zone over ours, here two scripts away.
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(fixtures / "javascript/report.test.js", tmp)

@@ -10,10 +10,13 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -364,10 +367,10 @@ Baseline Checker::home_runs() {
     return base;
 }
 
-std::string Checker::unreached(const Country& country, const EnvChanges& env) {
-    std::string why = probe(language_, runtime_.empty() ? command_here() : runtime_, country, options_.parts, env_here(env), locales_);
+std::string Checker::unreached(const Country& country, const EnvChanges& env, Parts parts) {
+    std::string why = probe(language_, runtime_.empty() ? command_here() : runtime_, country, parts, env_here(env), locales_);
     if (why.empty()) why = lost_to_sudo(options_.command, env);
-    if (why.empty() && language_ == Language::csharp && options_.parts.language)
+    if (why.empty() && language_ == Language::csharp && parts.language)
         if (std::string project = invariant_dotnet_project(work_); !project.empty())
             why = project + " is built with InvariantGlobalization, so no language reaches it";
     return why;
@@ -442,7 +445,7 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
     for (const auto& country : countries) {
         if (interrupted()) return reports;
         envs.push_back(settings_env(language_, country, options_.parts, locales_));
-        if (std::string why = unreached(country, envs.back()); !why.empty()) {
+        if (std::string why = unreached(country, envs.back(), options_.parts); !why.empty()) {
             CountryReport& r = reports[envs.size() - 1].emplace();
             r.country = country;
             r.outcome = Outcome::not_applied;
@@ -642,7 +645,7 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     report.country = country;
 
     const EnvChanges env = settings_env(language_, country, options_.parts, locales_);
-    report.reason = unreached(country, env);
+    report.reason = unreached(country, env, options_.parts);
     if (!report.reason.empty()) {
         report.outcome = Outcome::not_applied;
         return report;
@@ -697,6 +700,114 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
         report.differences.push_back({test, detail, cause});
     }
     return report;
+}
+
+std::optional<std::map<std::string, std::string>> Checker::try_half(const Country& country, Parts half, const Baseline& base) {
+    const EnvChanges env = settings_env(language_, country, half, locales_);
+    if (!unreached(country, env, half).empty()) return std::nullopt;
+    const Run r = run(env, limit(base), country.code + (half.language ? "-explain-language" : "-explain-zone"));
+    if (interrupted() || reused_results(r.process.output) || r.process.cut) return std::nullopt;
+    CountryReport report;
+    auto found = failures(r, base, &report);
+    // Fewer tests than at home: those that are missing neither failed nor passed.
+    if (!report.missing.empty()) return std::nullopt;
+    return found;
+}
+
+std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& reports, const Baseline& base, int most, const std::function<void(const Country&)>& trying) {
+    std::vector<Explanation> out;
+    const auto& countries = all_countries();
+    const Parts could = checked();
+    for (const bool language : {true, false}) {
+        if (language ? !could.language : !could.zone) continue;
+        const std::string cause = language ? "language" : "time zone", either = cause_of(true, true);
+        // The full name of a test, and what it said
+        std::map<std::string, std::string> tests;
+        for (const auto& r : reports)
+            for (const auto& d : r.differences)
+                if (!r.day && r.place.empty() && !d.known && (d.cause == cause || d.cause == either)) tests.emplace(d.test, d.detail);
+        if (tests.empty()) continue;
+
+        std::vector<ZoneFacts> zones;
+        if (!language)
+            for (const auto& c : countries) zones.push_back(zone_facts(c.zone));
+        Search search(language ? language_traits(language_) : zone_traits(zones, zone_facts("")));
+        std::map<std::string, size_t> places;
+        for (size_t i = 0; i < countries.size(); ++i) places[countries[i].code] = i;
+        for (const auto& r : reports) {
+            if (r.day || !r.place.empty() || (r.outcome != Outcome::same && r.outcome != Outcome::differs) || !r.missing.empty()) continue;
+            const size_t at = places.at(r.country.code);
+            if (language && countries[at].language != r.country.language) continue;  // one of the other languages of a country
+            search.leave_out(at);
+            for (const auto& [test, detail] : tests) {
+                const auto d = std::find_if(r.differences.begin(), r.differences.end(), [&, name = test](const auto& one) { return one.test == name; });
+                if (d == r.differences.end()) search.saw(test, at, false);
+                else if (d->cause == cause || d->cause == either) search.saw(test, at, true);
+                else if (d->cause == cause_of(!language, language)) search.saw(test, at, false);  // the other half did it
+            }
+        }
+        for (int runs = 0, missed = 0; runs < most && missed < 10 && !interrupted();) {
+            const auto next = search.next();
+            if (!next) break;
+            search.leave_out(*next);
+            trying(countries[*next]);
+            const auto found = try_half(countries[*next], {language, !language}, base);
+            if (!found) {
+                ++missed;
+                continue;
+            }
+            ++runs;
+            for (const auto& [test, detail] : tests) search.saw(test, *next, found->count(test) > 0);
+        }
+        if (interrupted()) return out;
+
+        // If no other country agrees, it may have been chance.
+        std::map<size_t, std::vector<std::string>> alone;
+        for (const auto& [test, detail] : tests)
+            if (const auto answer = search.answer(test); answer.fails.size() == 1) alone[answer.fails[0]].push_back(test);
+        std::set<std::string> chance;
+        for (const auto& [country, names] : alone) {
+            trying(countries[country]);
+            const auto found = try_half(countries[country], {language, !language}, base);
+            if (interrupted()) return out;
+            for (const auto& name : names)
+                if (found && !found->count(name)) chance.insert(name);
+        }
+        const auto answer_for = [&](const std::string& test) {
+            auto answer = search.answer(test);
+            // Nothing can be said about a test that was not seen to fail.
+            if (answer.fails.empty() || chance.count(test)) answer.traits.clear();
+            return answer;
+        };
+
+        // Tests with the same answer from the same countries stand together.
+        std::map<std::tuple<std::vector<std::string>, std::vector<size_t>, bool>, std::vector<std::string>> groups;
+        for (const auto& [test, detail] : tests) {
+            const auto answer = answer_for(test);
+            std::vector<std::string> where;
+            for (const Trait* t : answer.traits) where.push_back(t->where);
+            groups[{where, answer.traits.empty() ? answer.fails : std::vector<size_t>(), chance.count(test) > 0}].push_back(test);
+        }
+        for (const auto& [key, names] : groups) {
+            // The one that was seen least decides how sure this is.
+            auto answer = answer_for(names[0]);
+            for (const auto& name : names)
+                if (auto other = answer_for(name); other.fails.size() + other.passes.size() < answer.fails.size() + answer.passes.size()) answer = other;
+            Explanation e;
+            e.part = language ? "language" : "time_zone";
+            e.tests = names, e.where = std::get<0>(key), e.sure = answer.sure(), e.by_chance = std::get<2>(key);
+            for (const Trait* t : answer.traits) e.ids.push_back(t->id);
+            for (const size_t c : answer.fails) e.fails_in.push_back(countries[c].code);
+            for (const size_t c : answer.passes) e.passes_in.push_back(countries[c].code);
+            std::string said;
+            for (const auto& name : names) said += name + "\n" + tests[name] + "\n";
+            const std::string topic = answer.traits.empty() ? "" : answer.traits[0]->topic;
+            if (!answer.fails.empty() && !topic.empty()) e.example = example_of(topic, answer.fails[0], language_);
+            if (!topic.empty()) e.places = places_for(language_, topic, dir_, said);
+            out.push_back(std::move(e));
+        }
+    }
+    return out;
 }
 
 }  // namespace rse

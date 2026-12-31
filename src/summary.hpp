@@ -16,6 +16,6 @@ std::string markdown_text(std::string_view s);
 
 // A short report for places that show Markdown, such as a GitHub job summary.
 std::string markdown_report(Language language, const Baseline& base,
-                            const std::vector<CountryReport>& countries);
+                            const std::vector<CountryReport>& countries, const std::vector<Explanation>& why = {});
 
 }  // namespace rse

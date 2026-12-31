@@ -44,6 +44,7 @@ To choose the command yourself, put it after `--`: `rselsewhere check -- npm tes
 | Try [special days](#special-days) and no countries | `--dates all` |
 | Try [another computer](#another-computer) and no countries | `--places all` |
 | Try three countries at a time | `--jobs 3` |
+| Find out [why a test fails there](#why-it-fails) | `--explain` |
 | Accept the differences in a file | `--known FILE` |
 | Get the results as [JSON](docs/json.md) | `--json FILE` |
 | Keep the output of every run | `--logs DIR` |
@@ -80,6 +81,36 @@ rselsewhere check --known known-elsewhere.txt
 The file has one test per line. Known differences are still counted in the report, and it says when one is gone. The next `--save-known` then takes it out of the file, but not after `--only zone` or `--only language`, because the other half was not checked. A failure without a test name is never saved, because it would hide others.
 
 <picture><source media="(prefers-color-scheme: light)" srcset="docs/images/art/divider-light.webp"><img width="100%" src="docs/images/art/divider-dark.webp" alt=""></picture>
+
+## Why it fails
+
+```sh
+rselsewhere check --explain
+```
+
+A test that fails in four countries leaves you with the question what those four have in common. `--explain` looks for the answer. It tries further countries, each time the one that tells the most, until one explanation is left:
+
+```text
+1 test fails where the decimal mark is not a dot.
+  Fails in 4: <codes of the countries>
+  Passes in 4: <codes>
+    test_price
+  Lines that depend on it:
+    src/price.py:3  def f(x): return locale.str(x)
+```
+
+| Part | What it tells apart |
+|---|---|
+| Language | Decimal mark, thousands mark, digits, calendar, order of a date, 12 or 24 hours, the letter i, writing direction, and whether the language is English |
+| Time zone | Behind or ahead of UTC or of your own clock, not a whole number of hours, clocks that change in summer, and an offset from which on it fails, today, in January, in July or in 1970 |
+
+It needs up to 10 more test runs for the language and 10 for the time zone, however many tests fail, and one more for each country that is the only one in which a test fails. If the test passes there now, the report calls it chance. After the 12 default countries it was 2 and 4 on average. The lines come from a search in your code for calls that depend on such a thing, so they are places to look and no proof. Lines that already name a language or a time zone are left out.
+
+If nothing on the list fits, or too few tests ran where it failed, it says so. If the cause is a mix of two things, it can name one that fits every country it tried and is still not the whole truth. The countries stand below each answer, so you can judge.
+
+I checked the search with every entry of the list as the hidden cause, and it found all that show up in the 12 default countries. Then I ran it on 22 small test programs in 7 languages whose cause I knew, 6 of them with well-known libraries for dates. It named the right one each time.
+
+Then came 13 open-source projects in Python and JavaScript, and in 7 of them something failed only elsewhere. In two of those it was chance, which `--explain` did not notice at first and now says. For four of the other answers I ran the tests in further time zones that it had not tried, and all four held.
 
 ## Special days
 
@@ -126,7 +157,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.5.18
+- uses: Revengesuzuki/rsElsewhere@v3.0.0
   with:
     command: npm test
 ```
@@ -141,16 +172,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.5.18-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-3.0.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.5.18-linux-x86_64.tar.gz
-sudo install rselsewhere-2.5.18-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-3.0.0-linux-x86_64.tar.gz
+sudo install rselsewhere-3.0.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.5.18-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-3.0.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -284,6 +315,8 @@ Without `check`, the tests run in your project folder, and whatever they write s
 
 If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install. With `--jobs`, the copies of your project are in that folder too.
 
+Besides your tests it starts that `localedef`, through `nice`, a small program in the language of your tests that reports the settings, and `true`, which shows whether mounts are allowed. `rselsewhere doctor` does this for every language it finds on your machine, and Go then writes to its usual folders in your home.
+
 rsElsewhere makes no network requests. Your tests still do whatever they normally do.
 
 </details>
@@ -324,7 +357,7 @@ tox hides `TZ` and `LC_ALL` from the tests. rsElsewhere tells it to let them thr
 <summary><b>What you can build on</b></summary>
 <br>
 
-Until 3.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, `check` with the format of the `--known` file, and `rselsewhere_test()` with `STREAMS`.
+Until 4.0, these keep working the way they do now: the options, the exit codes, the [JSON fields](docs/json.md), the `XX:fr` way to choose a language, the names of the special days and of the places, the inputs of the GitHub Action, `--explain` with the names of what it finds, `check` with the format of the `--known` file, and `rselsewhere_test()` with `STREAMS`.
 
 `--dates all` and `--places all` take in whatever a later version adds. Name the days if new ones must not appear.
 

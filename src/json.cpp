@@ -324,7 +324,7 @@ Json parse_toml(std::string_view text) { return TomlReader(text).all(); }
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
                         const std::vector<CountryReport>& reports, const std::vector<std::string>& hidden_locales,
-                        int exit_code, std::string_view version) {
+                        int exit_code, std::string_view version, const std::vector<Explanation>& why) {
     auto name = [](const auto& s) { return json_string(s); };
     std::vector<std::string> failing;
     for (const auto& [test, detail] : base.failures) failing.push_back(test);
@@ -399,6 +399,20 @@ std::string json_report(const Options& options, Language language, Parts checked
         out += "      \"differences\": " + differences(r) + "\n    }";
     }
     out += places.empty() ? "],\n" : "\n  ],\n";
+    out += "  \"explanations\": [";
+    for (size_t i = 0; i < why.size(); ++i) {
+        const Explanation& e = why[i];
+        out += i ? ",\n    {\n" : "\n    {\n";
+        out += "      \"part\": " + json_string(e.part) + ",\n";
+        out += "      \"tests\": " + array(e.tests, name) + ",\n";
+        out += "      \"traits\": " + array(e.ids, name) + ",\n";
+        out += "      \"where\": " + array(e.where, name) + ",\n";
+        out += "      \"sure\": " + boolean(e.sure) + ",\n";
+        out += "      \"fails_in\": " + array(e.fails_in, name) + ",\n";
+        out += "      \"passes_in\": " + array(e.passes_in, name) + ",\n";
+        out += "      \"lines\": " + array(e.places, [](const CodeLine& l) { return "{\"file\": " + json_string(l.file) + ", \"line\": " + std::to_string(l.line) + "}"; }) + "\n    }";
+    }
+    out += why.empty() ? "],\n" : "\n  ],\n";
     out += "  \"hidden_locales\": " + array(hidden_locales, name) + ",\n";
     out += "  \"summary\": " + totals(countries) + ",\n";
     out += "  \"dates_summary\": " + totals(dates) + ",\n";

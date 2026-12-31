@@ -14,6 +14,7 @@
 
 #include "copies.hpp"
 #include "dates.hpp"
+#include "explain.hpp"
 #include "results.hpp"
 #include "settings.hpp"
 
@@ -31,6 +32,7 @@ struct Options {
     std::optional<std::filesystem::path> logs;
     std::chrono::seconds timeout{0};  // 0: ten times the normal run, at least a minute
     bool find_cause = true;
+    bool explain = false;      // look for what the countries with a difference have in common
     bool in_copy = false;      // never run in the project itself
     std::string known, save_known;  // files with differences that are known
     bool sets_locale = false;  // the user vouches for setlocale() in the tests
@@ -117,6 +119,10 @@ public:
 
     // With options.in_copy: makes the copy all tests run in. Returns why it cannot, or empty.
     std::string isolate();
+    // What the countries have in common in which a test fails. Tries up to `most` further countries for the language and as many for the time zone.
+    std::vector<Explanation> explain(const std::vector<CountryReport>& reports, const Baseline& base, int most, const std::function<void(const Country&)>& trying);
+    // The tests that fail when only one half of a country is set, or nothing if it does not reach them.
+    std::optional<std::map<std::string, std::string>> try_half(const Country& country, Parts half, const Baseline& base);
     const std::filesystem::path& project() const { return copies_->root(); }
     // Build folders that are missing in the copies.
     std::vector<std::string> left_out() const { return copies_ ? copies_->left_out() : std::vector<std::string>(); }
@@ -166,7 +172,7 @@ private:
     std::vector<std::string> command_here() const;
     EnvChanges env_here(const EnvChanges& env) const;
     // Why the settings do not reach the tests, or empty.
-    std::string unreached(const Country& country, const EnvChanges& env);
+    std::string unreached(const Country& country, const EnvChanges& env, Parts parts);
     // Fills in the result of a run without new failures.
     void judge_clean(CountryReport& report, bool reused) const;
     std::filesystem::path marker() const { return scratch_.path() / "cpp-helper-used"; }

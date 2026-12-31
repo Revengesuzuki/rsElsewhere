@@ -2817,6 +2817,11 @@ static void loaded_by_tools() {
     write("q1/a.sh", ". /proc/self/mem\n. /proc/self/clear_refs\n. /proc/kmsg\n. /sys/kernel/notes\nnode /proc/self/mem\n. /\nmake -f /proc/kmsg\njust -f /proc/kmsg\npytest\n");
     CHECK(zone("sh q1/a.sh").empty());
     CHECK(zone("pytest " + std::string(500, '/')).empty() && zone("behave " + std::string(500, '/')).empty());
+    // One very long line. A regular expression needs a piece of the stack for every character.
+    write("q3/conftest.py", "pytest_plugins = [" + std::string(300000, 'x') + "\n"), write("q3/spec/spec_helper.rb", "require '" + std::string(300000, 'x') + "'\nENV['TZ'] = '" + std::string(300000, 'x') + "'\n");
+    write("q3/a.bats", "load " + std::string(300000, 'x') + "\n"), write("q3/pytest.ini", "[pytest]\naddopts = " + std::string(300000, 'x') + "\n"), write("q3/a.runsettings", "<EnvironmentVariables>" + std::string(300000, ' ') + "</EnvironmentVariables>");
+    write("q3/.npmrc", "node-options=" + std::string(19000, 'x')), write("q3/package.json", R"({"scripts": {"test": "jest"}})"), write("q3/composer.json", "{\"scripts\": {\"test\": \"@putenv TZ=" + std::string(300000, 'x') + "\"}}");
+    for (const std::string c : {"pytest", "rspec", "bats a.bats", "dotnet test -s a.runsettings", "npm test", "composer test"}) by("cd q3 && " + c);
     // Values that hold themselves
     write("q2/pyproject.toml", "[tool.taskipy.tasks]\ntest = { cmd = \"{p} pytest\", use_vars = true }\n[tool.taskipy.variables]\np = \"{p}{p}\"\n");
     write("q2/Makefile.toml", "extend = \"Makefile.toml\"\n[env]\nA = \"${A}${A}\"\n[tasks.test]\nextend = \"test\"\ndependencies = [\"test\"]\nrun_task = \"test\"\ncommand = \"${A}\"\n");
@@ -2828,6 +2833,90 @@ static void loaded_by_tools() {
     // The variables that Surefire, Gradle and sbt give the tests
     write("m1/pom.xml", "<environmentVariables><TZ>UTC</TZ></environmentVariables>"), write("m2/build.gradle", "test { environment 'TZ', 'UTC' }"), write("m3/build.sbt", "Test / envVars := Map(\"TZ\" -> \"UTC\")"), write("m4/build.gradle.kts", "environment(\"A\", \"TZ\")");
     CHECK(pinned_by_build(tmp.path() / "m1").zone == "pom.xml" && pinned_by_build(tmp.path() / "m2").zone == "build.gradle" && pinned_by_build(tmp.path() / "m3").zone == "build.sbt" && pinned_by_build(tmp.path() / "m4").zone.empty());
+}
+
+// What the countries with a difference have in common. Every trait on the list is taken for the truth once.
+static void explanations() {
+    std::vector<ZoneFacts> zones;
+    for (const auto& c : all_countries()) zones.push_back(zone_facts(c.zone));
+    const auto& all = all_countries();
+    for (const auto& traits : {language_traits(Language::javascript), language_traits(Language::java), language_traits(Language::python), zone_traits(zones, zone_facts("UTC")), zone_traits(zones, {-300, -300, -240, -300})}) {
+        CHECK(traits.size() > 60);
+        for (const auto& truth : traits) {
+            Search search(traits);
+            bool any = false;
+            for (size_t c = 0; c < all.size(); ++c)
+                if (all[c].tier == Tier::quick) search.saw("a", c, truth.has[c]), any |= truth.has[c];
+            if (!any) {
+                CHECK(!search.next());  // no failure, nothing to look for
+                continue;
+            }
+            for (int runs = 0; runs < 10; ++runs) {
+                const auto c = search.next();
+                if (!c) break;
+                search.saw("a", *c, truth.has[*c]);
+            }
+            const auto answer = search.answer("a");
+            CHECK(answer.traits.size() == 1 && answer.traits[0]->id == truth.id && answer.traits[0]->where == truth.where);
+        }
+    }
+    // Two tests at once, a country that cannot be tried, and countries without a pattern
+    auto place = [&](const std::string& code) { return static_cast<size_t>(std::find_if(all.begin(), all.end(), [&](const auto& c) { return c.code == code; }) - all.begin()); };
+    const auto traits = language_traits(Language::javascript);
+    auto has = [&](const std::string& id, size_t c) { return std::find_if(traits.begin(), traits.end(), [&](const auto& t) { return t.id == id; })->has[c]; };
+    Search search(traits);
+    search.saw("letters", place("TR"), true), search.saw("numbers", place("TR"), true), search.saw("odd", place("TR"), true), search.saw("odd", place("FR"), true), search.saw("odd", place("US"), true), search.saw("odd", place("GB"), false);
+    int runs = 0;
+    for (; runs < 20; ++runs) {
+        const auto c = search.next();
+        if (!c) break;
+        search.leave_out(*c);
+        if (runs == 1) continue;
+        search.saw("letters", *c, has("turkic_i", *c)), search.saw("numbers", *c, has("decimal_mark_not_dot", *c)), search.saw("odd", *c, *c % 2);
+    }
+    CHECK(runs < 20);
+    CHECK(search.answer("letters").traits.size() == 1 && search.answer("letters").traits[0]->id == "turkic_i" && search.answer("letters").sure());
+    CHECK(search.answer("numbers").traits.size() == 1 && search.answer("numbers").traits[0]->id == "decimal_mark_not_dot");
+    CHECK(search.answer("odd").traits.empty() && !search.answer("odd").sure() && search.answer("none").traits.empty());
+
+    const ZoneFacts india = zone_facts("Asia/Kolkata"), york = zone_facts("America/New_York");
+    CHECK(india.now == 330 && india.in_1970 == 330 && york.january == -300 && york.july == -240 && york.in_1970 == -300);
+    CHECK(std::getenv("TZ") == nullptr || std::string(std::getenv("TZ")) != "America/New_York");
+
+    // Where to look
+    const TempDir tmp;
+    auto write = [&](const std::string& file, const std::string& text) {
+        std::filesystem::create_directories((tmp.path() / file).parent_path());
+        std::ofstream(tmp.path() / file) << text;
+    };
+    auto lines = [&](Language l, const std::string& topic, const std::string& said = "") {
+        std::string out;
+        for (const auto& p : places_for(l, topic, tmp.path(), said)) out += p.file + ":" + std::to_string(p.line) + " ";
+        return out;
+    };
+    write("src/B.java", "import java.util.Locale;\n// s.toLowerCase()\nString a = s.toLowerCase();\nString b = s.toLowerCase(Locale.ROOT);\nlist.map(String::toLowerCase);\nString c = String.format(\"%.1f\", x);\nLocalDate d = LocalDate.now();\n");
+    write("src/A.java", "var a = s.toUpperCase();\n"), write("src/test/java/ATest.java", "s.toUpperCase();\n"), write("node_modules/a/x.js", "a.toLocaleString()\n"), write("target/C.java", "s.toUpperCase();\n");
+    CHECK(lines(Language::java, "letters") == "src/A.java:1 src/B.java:3 " && lines(Language::java, "letters", "at B.java:3") == "src/B.java:3 src/A.java:1 ");
+    CHECK(lines(Language::kotlin, "numbers") == "src/B.java:6 " && lines(Language::java, "zone") == "src/B.java:7 " && lines(Language::javascript, "numbers").empty());
+    write("a_test.go", "import \"time\"\nt := time.Now().Day()\nu := time.Now().UTC().Day()\nv := time.Now().Add(time.Hour)\n"), write("m.py", "from datetime import datetime\nx = datetime.now()\nz = datetime.now() - start\ny = datetime.now(tz=timezone.utc)\nprint(f\"{x:n}\")\n");
+    CHECK(lines(Language::go, "zone") == "a_test.go:2 " && places_for(Language::go, "zone", tmp.path(), "")[0].test && lines(Language::python, "zone") == "m.py:2 " && lines(Language::python, "numbers") == "m.py:5 ");
+    write("c/p.cpp", "#include <cstdlib>\ndouble a = strtod(s, 0);\nprintf(\"%d\", 1);\nprintf(\"%5.2f\", a);\nauto t = localtime(&n);\n"), write("P.cs", "using System;\nvar a = double.Parse(s);\nvar b = double.Parse(s, CultureInfo.InvariantCulture);\nvar c = DateTime.Now;\nvar d = s.ToLower();\n");
+    CHECK(lines(Language::cpp, "numbers") == "c/p.cpp:2 c/p.cpp:4 " && lines(Language::cpp, "zone") == "c/p.cpp:5 " && lines(Language::csharp, "numbers") == "P.cs:2 " && lines(Language::csharp, "zone") == "P.cs:4 " && lines(Language::csharp, "letters") == "P.cs:5 ");
+    write("p.php", "<?php\n$a = date('Y');\n$b = $x->date('Y');\n$c = new DateTime($s);\nfunction update() {}\n"), write("r.rb", "a = Time.now.year\nb = Time.now.utc.year\nc = Time.now - 3\n"), write("l.lua", "local a = os.date('*t')\n"), write("q.pl", "use POSIX qw(strftime);\nmy @t = localtime;\n");
+    CHECK(lines(Language::php, "zone") == "p.php:2 p.php:4 " && lines(Language::ruby, "zone") == "r.rb:1 " && lines(Language::lua, "zone") == "l.lua:1 " && lines(Language::perl, "zone") == "q.pl:2 ");
+    CHECK(lines(Language::other, "zone").empty() && lines(Language::ruby, "numbers").empty());
+
+    // The reports
+    Explanation e;
+    e.part = "language", e.tests = {"a|b"}, e.ids = {"decimal_mark_not_dot"}, e.where = {"the decimal mark is not a dot"}, e.sure = true, e.fails_in = {"FR"}, e.passes_in = {"US"}, e.places = {{"a.js", "x.toLocaleString()", 3, false}};
+    Baseline base;
+    base.usable = base.named = true;
+    CountryReport r;
+    r.country = *find_country("FR"), r.outcome = Outcome::differs, r.differences = {{"a|b", "", "language"}};
+    CHECK(markdown_report(Language::javascript, base, {r}, {e}).find("**1 test fails** where the decimal mark is not a dot (fails in 1 countries, passes in 1).\n- <code>a&#46;js&#58;3</code>") != std::string::npos);
+    const Json json = parse_json(json_report(Options{}, Language::javascript, {}, base, {r}, {}, 1, "3", {e}));
+    CHECK(json["explanations"].inside.size() == 1 && json["explanations"].inside[0].second["traits"].inside[0].second.text == "decimal_mark_not_dot" && json["explanations"].inside[0].second["lines"].inside[0].second["line"].text == "3");
+    CHECK(parse_json(json_report(Options{}, Language::javascript, {}, base, {r}, {}, 1, "3"))["schema_version"].text == "1");
 }
 
 int main() {
@@ -2884,6 +2973,7 @@ int main() {
     commands_of_javascript();
     tasks_of_invoke_and_doit();
     loaded_by_tools();
+    explanations();
     std::cout << (failed ? "failed\n" : "ok\n");
     return failed ? 1 : 0;
 }

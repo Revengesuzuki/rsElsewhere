@@ -12,6 +12,7 @@
 | `countries` | list of objects | One per country, in the order they were asked for. Empty when the tests fail at home, when no setting can reach them, or when only dates or places were asked for |
 | `dates` | list of objects | One per date, in the order they were asked for. Empty without `--dates` |
 | `places` | list of objects | One per place, in the order they were asked for. Empty without `--places` |
+| `explanations` | list of objects | What `--explain` found, since 3.0.0. Empty without it |
 | `hidden_locales` | list of strings | Installed locales the tests could not see during the run |
 | `summary` | object | How many countries had each `result`. Dates are not counted here |
 | `dates_summary`, `places_summary` | object | The same for dates and for places |
@@ -43,6 +44,18 @@ Each entry of `countries`:
 | `differences` | list of objects | Tests that failed only there |
 
 Each entry of `differences` has the full name of the `test` (or, in parentheses, what went wrong when no test could be named), the first line or so of the message as `detail` (or null), and a `cause`: `language`, `time_zone`, `either` (each one alone is enough), `together_or_flaky` (neither one alone was enough), or null with `--no-cause`. `known` is true for a difference listed in the file given with `--known`. If all are, `result` is still `differs`, but they do not count for the exit code.
+
+Each entry of `explanations` stands for the tests that fail for the same reason:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `part` | string | `language` or `time_zone` |
+| `tests` | list of strings | Names of the tests |
+| `traits` | list of strings | What the countries have in common, such as `decimal_mark_not_dot` or `behind_utc`. Several if they could not be told apart, none if nothing fits, if the test passed there on another try, or if too few tests ran where it failed |
+| `where` | list of strings | The same in words, in the same order. The words can change in any version |
+| `sure` | true or false | One trait is left, and at least two countries failed and two passed |
+| `fails_in`, `passes_in` | lists of strings | Codes of the countries that were tried |
+| `lines` | list of objects | `file` and `line` of code that depends on it. At most 200 |
 
 Each entry of `dates`:
 

@@ -81,6 +81,10 @@ Options:
   --sets-locale      C, C++ and Lua: the tests call setlocale(LC_ALL, "") or
                      os.setlocale("") themselves
   --timeout SECONDS  per run; default is ten times the normal run
+  --explain          say what the countries have in common in which a test fails,
+                     such as a comma as the decimal mark, and where to look in
+                     the code. Tries up to 10 more countries for the language
+                     and 10 for the time zone
   --no-cause         skip the two extra runs that name the cause
   --list, --doctor, --version, --help
 
@@ -125,7 +129,7 @@ int positive(const std::string& s, const char* problem) {
 }
 
 const std::vector<std::string> kOptions = {"--countries", "--tier", "--only", "--dates", "--places", "--lang", "--jobs", "--junit", "--logs", "--json",
-                                           "--summary", "--known", "--save-known", "--copy", "--here", "--sets-locale", "--timeout", "--no-cause", "--list", "--doctor",
+                                           "--summary", "--known", "--save-known", "--copy", "--here", "--sets-locale", "--timeout", "--explain", "--no-cause", "--list", "--doctor",
                                            "--version", "--help"};
 
 // "--country" -> "--countries". Empty when nothing is close.
@@ -256,6 +260,8 @@ Arguments parse(int argc, char** argv) {
             a.options.timeout = std::chrono::seconds(positive(value(arg), "--timeout takes a whole number of seconds"));
         } else if (arg == "--no-cause") {
             a.options.find_cause = false;
+        } else if (arg == "--explain") {
+            a.options.explain = true;
         } else if (arg == "--list") {
             a.list = true;
         } else if (arg == "--doctor") {
@@ -308,6 +314,40 @@ std::string label(const Country& c) {
 std::string spec(const Country& c) {
     auto standard = find_country(c.code);
     return standard && standard->language != c.language ? c.code + ":" + c.language : c.code;
+}
+
+std::string listed(const std::vector<std::string>& codes) {
+    std::string out;
+    for (size_t i = 0; i < codes.size() && i < 12; ++i) out += (i ? " " : "") + codes[i];
+    return out + (codes.size() > 12 ? " and " + std::to_string(codes.size() - 12) + " more" : "");
+}
+
+void print_explanations(const std::vector<Explanation>& all, const Style& style) {
+    for (const Explanation& e : all) {
+        std::cout << "\n" << (e.tests.size() == 1 ? "1 test fails" : std::to_string(e.tests.size()) + " tests fail");
+        const std::string part = e.part == "language" ? "language" : "time zone";
+        if (e.by_chance) {
+            std::cout << " in one country only, and passed there on another try. That looks like chance, not like the " << part << ".\n";
+        } else if (e.fails_in.empty()) {
+            std::cout << " because of the " << part << ", but too few tests ran there to compare it with other countries.\n";
+        } else if (e.where.empty()) {
+            std::cout << " because of the " << part << ", but nothing that I know of sets these countries apart.\n";
+        } else if (e.where.size() > 4) {
+            std::cout << " because of the " << part << ". " << e.where.size() << " explanations are left, and no other country could be tried.\n";
+        } else {
+            for (size_t i = 0; i < e.where.size(); ++i) std::cout << (i ? "\n  or " : " where ") << e.where[i];
+            std::cout << ".\n";
+        }
+        if (!e.fails_in.empty()) std::cout << style.dim("  Fails in " + std::to_string(e.fails_in.size()) + ": " + listed(e.fails_in) + "\n  Passes in " + std::to_string(e.passes_in.size()) + (e.passes_in.empty() ? "" : ": " + listed(e.passes_in))) << "\n";
+        if (!e.example.empty()) std::cout << "  " << e.example << ".\n";
+        for (size_t i = 0; i < std::min<size_t>(e.tests.size(), 10); ++i) std::cout << "    " << one_line(e.tests[i]) << "\n";
+        if (e.tests.size() > 10) std::cout << "    and " << e.tests.size() - 10 << " more\n";
+        if (e.places.empty()) continue;
+        std::cout << "  Lines that depend on it" << (e.places[0].test ? ", all in tests" : "") << ":\n";
+        for (size_t i = 0; i < std::min<size_t>(e.places.size(), 6); ++i)
+            std::cout << "    " << one_line(e.places[i].file) << ":" << e.places[i].line << "  " << style.dim(one_line(e.places[i].text).substr(0, 100)) << "\n";
+        if (e.places.size() > 6) std::cout << "    and " << (e.places.size() >= 200 ? "many" : std::to_string(e.places.size() - 6)) << " more\n";
+    }
 }
 
 void print_differences(const CountryReport& r, const Options& options, const Style& style) {
@@ -496,13 +536,14 @@ int check(const Options& options) {
         return kStopped;
     }
     std::vector<CountryReport> reports;
+    std::vector<Explanation> why;
     auto finish = [&](int code) {
         if (!options.json.empty())
             write_json(options.json, json_report(options, checker.language(), checker.checked(), base, reports,
-                                                 checker.hidden_locales(), code, RSE_VERSION));
+                                                 checker.hidden_locales(), code, RSE_VERSION, why));
         if (!options.summary.empty()) {
             std::ofstream out(options.summary, std::ios::binary | std::ios::app);
-            if (!(out << markdown_report(checker.language(), base, reports)) || !out.flush())
+            if (!(out << markdown_report(checker.language(), base, reports, why)) || !out.flush())
                 throw std::runtime_error("cannot write " + options.summary);
         }
         return code;
@@ -637,6 +678,14 @@ int check(const Options& options) {
                 break;
         }
         std::cout << std::flush;
+    }
+    if (options.explain && differs) {
+        why = checker.explain(reports, base, 10, [&](const Country& c) {
+            if (style.on) std::cout << "\r\033[K" << style.dim("  looking for the reason: " + label(c)) << std::flush;
+        });
+        if (style.on) std::cout << "\r\033[K";
+        if (interrupted()) return std::cout << "stopped\n", kStopped;
+        print_explanations(why, style);
     }
     std::cout << "\n" << options.countries.size() + options.days.size() + options.places.size() - skipped << " checked, " << differs << " with differences";
     if (all_known) std::cout << ", " << all_known << " with known ones only";

@@ -3,7 +3,7 @@
 # Additional terms: see NOTICE
 
 cmake_minimum_required(VERSION 3.20)
-project(rselsewhere VERSION 2.5.18 LANGUAGES C CXX)
+project(rselsewhere VERSION 3.0.0 LANGUAGES C CXX)
 set(PRERELEASE "")  # empty for a release
 
 if(WIN32)
@@ -17,7 +17,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_library(rse STATIC src/check.cpp src/copies.cpp src/countries.cpp src/dates.cpp src/find_command.cpp src/go_clock.cpp src/js_packages.cpp src/js_script.cpp src/js_syntax.cpp src/js_zone.cpp src/json.cpp src/justfile.cpp src/known.cpp src/launchers.cpp src/mise.cpp src/nox_sessions.cpp src/pinned.cpp src/process.cpp src/python_packages.cpp src/python_script.cpp src/python_syntax.cpp src/results.cpp src/ruby_script.cpp src/ruby_syntax.cpp src/settings.cpp src/simple_tasks.cpp src/summary.cpp src/task_tools.cpp src/taskfile.cpp src/tasks.cpp src/templates.cpp)
+add_library(rse STATIC src/check.cpp src/copies.cpp src/countries.cpp src/dates.cpp src/explain.cpp src/find_command.cpp src/go_clock.cpp src/js_packages.cpp src/js_script.cpp src/js_syntax.cpp src/js_zone.cpp src/json.cpp src/justfile.cpp src/known.cpp src/launchers.cpp src/mise.cpp src/nox_sessions.cpp src/pinned.cpp src/process.cpp src/python_packages.cpp src/python_script.cpp src/python_syntax.cpp src/results.cpp src/ruby_script.cpp src/ruby_syntax.cpp src/settings.cpp src/simple_tasks.cpp src/summary.cpp src/task_tools.cpp src/taskfile.cpp src/tasks.cpp src/templates.cpp)
 target_include_directories(rse PUBLIC src)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
