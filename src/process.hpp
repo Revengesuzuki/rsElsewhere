@@ -21,6 +21,7 @@ struct RunResult {
     bool interrupted = false;
     bool started = true;
     std::string output;  // stdout and stderr, interleaved
+    bool cut = false;    // some of the output is left out, as there was too much
     std::chrono::milliseconds elapsed{0};
 };
 

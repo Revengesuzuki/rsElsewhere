@@ -476,7 +476,7 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
     for (size_t i = 0; i < countries.size(); ++i) {
         if (!runs[i]) continue;
         const Run& r = *runs[i];
-        if (r.process.timed_out || reused_results(r.process.output) || !missing_tests(base, r.tests).empty() ||
+        if (r.process.timed_out || r.process.cut || reused_results(r.process.output) || !missing_tests(base, r.tests).empty() ||
             !other_exit_code(base, r.tests, r.process.exit_code).empty() || !new_failures(base, r.tests, r.process.exit_code).empty())
             continue;
         CountryReport& report = reports[i].emplace();
@@ -493,6 +493,7 @@ std::map<std::string, std::string> Checker::failures(const Run& r, const Baselin
     if (first) {
         first->ran = r.tests.ran;
         first->missing = missing_tests(base, r.tests);
+        if (first->missing.empty() && r.process.cut) first->missing = "more than 256 MB of output, and not all of it was read";
         if (base.named && base.ran == 0 && r.tests.ran <= 0) first->missing = "no tests ran, here or at home";
         if (first->missing.empty()) first->missing = other_exit_code(base, r.tests, code);
     }

@@ -224,6 +224,8 @@ int usable_cpus() { return 0; }
 static bool keep_one_cpu() { return false; }
 #endif
 
+static constexpr size_t kMostOutput = size_t{256} << 20;
+
 RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& env,
                       std::chrono::milliseconds timeout, const Place* place, bool one_cpu) {
     using clock = std::chrono::steady_clock;
@@ -300,6 +302,8 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         if (ready > 0) {
             ssize_t n = read(out[0], buf, sizeof buf);
             if (n > 0) result.output.append(buf, static_cast<size_t>(n));
+            // The start and the end say the most. Without a limit, a test that prints forever would take all memory.
+            if (result.output.size() > kMostOutput) result.cut = true, result.output.erase(kMostOutput / 4, kMostOutput / 4);
             else if (n == 0) eof = true;
         } else if (exited) {
             break;
