@@ -104,11 +104,13 @@ A test that fails in four countries leaves you with the question what those four
 | Language | Decimal mark, thousands mark, digits, calendar, order of a date, 12 or 24 hours, the letter i, writing direction, and whether the language is English |
 | Time zone | Behind or ahead of UTC or of your own clock, not a whole number of hours, clocks that change in summer, and an offset from which on it fails, today, in January, in July or in 1970 |
 
-It needs up to 10 more test runs for the language and 10 for the time zone, however many tests fail. After the 12 default countries it was 2 and 4 on average. The lines come from a search in your code for calls that depend on such a thing, so they are places to look and no proof. Lines that already name a language or a time zone are left out.
+It needs up to 10 more test runs for the language and 10 for the time zone, however many tests fail, and one more for each country that is the only one in which a test fails. If the test passes there now, the report calls it chance. After the 12 default countries it was 2 and 4 on average. The lines come from a search in your code for calls that depend on such a thing, so they are places to look and no proof. Lines that already name a language or a time zone are left out.
 
-If nothing on the list fits, it says so and names the countries. If the cause is a mix of two things, it can name one that fits every country it tried and is still not the whole truth. The countries stand below each answer, so you can judge.
+If nothing on the list fits, or too few tests ran where it failed, it says so. If the cause is a mix of two things, it can name one that fits every country it tried and is still not the whole truth. The countries stand below each answer, so you can judge.
 
 I checked the search with every entry of the list as the hidden cause, and it found all that show up in the 12 default countries. Then I ran it on 22 small test programs in 7 languages whose cause I knew, 6 of them with well-known libraries for dates. It named the right one each time.
+
+Then came 13 open-source projects in Python and JavaScript, and in 7 of them something failed only elsewhere. In two of those it was chance, which `--explain` did not notice at first and now says. For four of the other answers I ran the tests in further time zones that it had not tried, and all four held.
 
 ## Special days
 
@@ -312,6 +314,8 @@ The copy then starts without the old build folder and is compiled once, before t
 Without `check`, the tests run in your project folder, and whatever they write stays there, as when you run them yourself. rsElsewhere sets environment variables for the test command and for nothing else. Your system language, clock and shell files are never touched. With `--dates`, a test that runs as root and tries to set the clock gets an error instead.
 
 If Linux lacks a locale, `localedef` builds it in a temporary folder, without root. That folder is deleted at the end and is the only thing rsElsewhere deletes. If the files for building a locale are missing, which is common in containers, the report names the package to install. With `--jobs`, the copies of your project are in that folder too.
+
+Besides your tests it starts that `localedef`, through `nice`, a small program in the language of your tests that reports the settings, and `true`, which shows whether mounts are allowed. `rselsewhere doctor` does this for every language it finds on your machine, and Go then writes to its usual folders in your home.
 
 rsElsewhere makes no network requests. Your tests still do whatever they normally do.
 

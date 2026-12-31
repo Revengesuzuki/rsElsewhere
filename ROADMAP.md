@@ -15,6 +15,7 @@
 | 2.4 | `rselsewhere check`: finds the test command, leaves the project alone, and tells new differences from known ones. Done. |
 | 2.5 | Looks for a `TZ` or `LC_ALL` that the project sets itself, in scripts, task files and the programs that start the tests, so that the report does not say `passed` for a setting that never arrived. Done. |
 | 3.0 | `--explain`: from "fails in these countries" to "fails where the decimal mark is not a dot", with the lines to look at. |
+| 3.1 | `--explain` compares countries in which the tests stop before the end, and not only those in which every test ran. A failure that comes and goes is told apart before the search and not after it. |
 
 ## Why 3.0 is about the reason
 

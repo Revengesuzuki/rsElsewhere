@@ -41,8 +41,10 @@ runs:
     - name: Build rsElsewhere
       shell: bash
       run: |
-        cmake -S "$GITHUB_ACTION_PATH" -B "$RUNNER_TEMP/rselsewhere" -DBUILD_TESTING=OFF
-        cmake --build "$RUNNER_TEMP/rselsewhere" -j2
+        mkdir -p "$RUNNER_TEMP/rselsewhere"
+        cd "$RUNNER_TEMP/rselsewhere"
+        cmake -S "$GITHUB_ACTION_PATH" -B . -DBUILD_TESTING=OFF
+        cmake --build . -j2
     - name: Run the tests elsewhere
       shell: bash
       working-directory: ${{ inputs.working-directory }}
