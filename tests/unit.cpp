@@ -2817,6 +2817,11 @@ static void loaded_by_tools() {
     write("q1/a.sh", ". /proc/self/mem\n. /proc/self/clear_refs\n. /proc/kmsg\n. /sys/kernel/notes\nnode /proc/self/mem\n. /\nmake -f /proc/kmsg\njust -f /proc/kmsg\npytest\n");
     CHECK(zone("sh q1/a.sh").empty());
     CHECK(zone("pytest " + std::string(500, '/')).empty() && zone("behave " + std::string(500, '/')).empty());
+    // One very long line. A regular expression needs a piece of the stack for every character.
+    write("q3/conftest.py", "pytest_plugins = [" + std::string(300000, 'x') + "\n"), write("q3/spec/spec_helper.rb", "require '" + std::string(300000, 'x') + "'\nENV['TZ'] = '" + std::string(300000, 'x') + "'\n");
+    write("q3/a.bats", "load " + std::string(300000, 'x') + "\n"), write("q3/pytest.ini", "[pytest]\naddopts = " + std::string(300000, 'x') + "\n"), write("q3/a.runsettings", "<EnvironmentVariables>" + std::string(300000, ' ') + "</EnvironmentVariables>");
+    write("q3/.npmrc", "node-options=" + std::string(19000, 'x')), write("q3/package.json", R"({"scripts": {"test": "jest"}})"), write("q3/composer.json", "{\"scripts\": {\"test\": \"@putenv TZ=" + std::string(300000, 'x') + "\"}}");
+    for (const std::string c : {"pytest", "rspec", "bats a.bats", "dotnet test -s a.runsettings", "npm test", "composer test"}) by("cd q3 && " + c);
     // Values that hold themselves
     write("q2/pyproject.toml", "[tool.taskipy.tasks]\ntest = { cmd = \"{p} pytest\", use_vars = true }\n[tool.taskipy.variables]\np = \"{p}{p}\"\n");
     write("q2/Makefile.toml", "extend = \"Makefile.toml\"\n[env]\nA = \"${A}${A}\"\n[tasks.test]\nextend = \"test\"\ndependencies = [\"test\"]\nrun_task = \"test\"\ncommand = \"${A}\"\n");
