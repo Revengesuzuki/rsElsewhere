@@ -356,6 +356,7 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - If only some of the packages of a workspace, or of a Go module, set `TZ`, the time zone counts as not checked for all of them. Run rsElsewhere in the other packages. The same goes for the tests of CTest and Meson. There you can name the tests to run, or leave out the ones that set it with `ctest -E name`.
 - NUnit reports a failure in `OneTimeTearDown` as a warning, and `swift test` on Linux says nothing about one in a `tearDown` of the whole class. Neither command counts it as a failure, so rsElsewhere shows `passed`.
 - `mix test --stale`, sbt's `testQuick`, `pytest --lf` and `--testmon`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` leave out tests on the second run, so they are refused.
+- If a run prints more than 256 MB, the middle of it is not read, and the country counts as `INCOMPLETE`.
 - `prove` mentions skipped tests only with `-v`, and `swift test --parallel` never does. There, a test that is skipped in one country goes unnoticed.
 - `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.
