@@ -55,8 +55,14 @@ std::map<std::string, std::string> package_scripts(const std::string& package) {
         if (package[i] != '"') continue;
         std::string text;
         for (++i; i < package.size() && package[i] != '"'; ++i) {
-            if (package[i] == '\\') ++i;
-            if (i < package.size()) text += package[i];
+            if (package[i] != '\\' || i + 1 >= package.size()) {
+                text += package[i];
+                continue;
+            }
+            const char sign = package[++i];
+            const long code = sign == 'u' && i + 4 < package.size() ? std::strtol(package.substr(i + 1, 4).c_str(), nullptr, 16) : 0;
+            if (code >= ' ' && code < 127) text += static_cast<char>(code), i += 4;
+            else text += sign == 'n' ? '\n' : sign == 't' ? '\t' : sign;
         }
         if (!value) key = text;
         else out.emplace(key, text);

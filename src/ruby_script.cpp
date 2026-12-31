@@ -1770,6 +1770,7 @@ private:
             }
             return of_answer(false);
         }
+        if (name == "ext" && s.find('/') != s.size() - 1) return of_text(fs::path(s).replace_extension(text_of(a)).string());  // Rake adds it
         if (name == "delete_prefix" || name == "delete_suffix") {
             const std::string t = text_of(a);
             return name == "delete_prefix" ? starts_with(s, t) ? of_text(s.substr(t.size())) : of : ends_with(s, t) ? of_text(s.substr(0, s.size() - t.size())) : of;
