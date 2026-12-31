@@ -51,7 +51,7 @@ Each entry of `explanations` stands for the tests that fail for the same reason:
 |---|---|---|
 | `part` | string | `language` or `time_zone` |
 | `tests` | list of strings | Names of the tests |
-| `traits` | list of strings | What the countries have in common, such as `decimal_mark_not_dot` or `behind_utc`. Several if they could not be told apart, none if nothing fits |
+| `traits` | list of strings | What the countries have in common, such as `decimal_mark_not_dot` or `behind_utc`. Several if they could not be told apart, none if nothing fits, if the test passed there on another try, or if too few tests ran where it failed |
 | `where` | list of strings | The same in words, in the same order. The words can change in any version |
 | `sure` | true or false | One trait is left, and at least two countries failed and two passed |
 | `fails_in`, `passes_in` | lists of strings | Codes of the countries that were tried |
