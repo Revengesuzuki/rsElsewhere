@@ -71,6 +71,7 @@ struct Explanation {
     std::vector<std::string> tests;
     std::vector<std::string> ids, where;  // of the traits
     bool sure = false;
+    bool by_chance = false;  // it passed in the same country on another try
     std::vector<std::string> fails_in, passes_in;  // codes
     std::string example;
     std::vector<CodeLine> places;

@@ -10,10 +10,13 @@
 #include <ctime>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <regex>
+#include <set>
 #include <sstream>
 #include <thread>
+#include <tuple>
 
 namespace fs = std::filesystem;
 using namespace std::chrono_literals;
@@ -758,22 +761,41 @@ std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& repo
         }
         if (interrupted()) return out;
 
+        // If no other country agrees, it may have been chance.
+        std::map<size_t, std::vector<std::string>> alone;
+        for (const auto& [test, detail] : tests)
+            if (const auto answer = search.answer(test); answer.fails.size() == 1) alone[answer.fails[0]].push_back(test);
+        std::set<std::string> chance;
+        for (const auto& [country, names] : alone) {
+            trying(countries[country]);
+            const auto found = try_half(countries[country], {language, !language}, base);
+            if (interrupted()) return out;
+            for (const auto& name : names)
+                if (found && !found->count(name)) chance.insert(name);
+        }
+        const auto answer_for = [&](const std::string& test) {
+            auto answer = search.answer(test);
+            // Nothing can be said about a test that was not seen to fail.
+            if (answer.fails.empty() || chance.count(test)) answer.traits.clear();
+            return answer;
+        };
+
         // Tests with the same answer from the same countries stand together.
-        std::map<std::pair<std::vector<std::string>, std::vector<size_t>>, std::vector<std::string>> groups;
+        std::map<std::tuple<std::vector<std::string>, std::vector<size_t>, bool>, std::vector<std::string>> groups;
         for (const auto& [test, detail] : tests) {
-            const auto answer = search.answer(test);
+            const auto answer = answer_for(test);
             std::vector<std::string> where;
             for (const Trait* t : answer.traits) where.push_back(t->where);
-            groups[{where, answer.traits.empty() ? answer.fails : std::vector<size_t>()}].push_back(test);
+            groups[{where, answer.traits.empty() ? answer.fails : std::vector<size_t>(), chance.count(test) > 0}].push_back(test);
         }
         for (const auto& [key, names] : groups) {
             // The one that was seen least decides how sure this is.
-            auto answer = search.answer(names[0]);
+            auto answer = answer_for(names[0]);
             for (const auto& name : names)
-                if (auto other = search.answer(name); other.fails.size() + other.passes.size() < answer.fails.size() + answer.passes.size()) answer = other;
+                if (auto other = answer_for(name); other.fails.size() + other.passes.size() < answer.fails.size() + answer.passes.size()) answer = other;
             Explanation e;
             e.part = language ? "language" : "time_zone";
-            e.tests = names, e.where = key.first, e.sure = answer.sure();
+            e.tests = names, e.where = std::get<0>(key), e.sure = answer.sure(), e.by_chance = std::get<2>(key);
             for (const Trait* t : answer.traits) e.ids.push_back(t->id);
             for (const size_t c : answer.fails) e.fails_in.push_back(countries[c].code);
             for (const size_t c : answer.passes) e.passes_in.push_back(countries[c].code);

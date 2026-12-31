@@ -2078,7 +2078,7 @@ private:
             // node-options=--require ./a.js
             static const std::regex options(R"re((?:^|\n)[ \t]*node-options[ \t]*=[ \t]*["']?([^\n"']+))re");
             const std::string npmrc = read_text(dir / ".npmrc");
-            if (std::smatch m; npmrc.size() < 20000 && std::regex_search(npmrc, m, options)) variables_.put("NODE_OPTIONS", m[1].str());
+            if (std::smatch m; npmrc.size() < 4000 && std::regex_search(npmrc, m, options)) variables_.put("NODE_OPTIONS", m[1].str());
             if (body.find("$npm_") != std::string::npos || body.find("${npm_") != std::string::npos || body.find("INIT_CWD") != std::string::npos) {
                 const Json all = parse_json(read_text(dir / "package.json"));
                 const std::function<void(const Json&, const std::string&)> config = [&](const Json& of, const std::string& before) {
@@ -5055,11 +5055,15 @@ private:
         for (size_t i = 0; i < words.size(); ++i)
             if (words[i] == "-p" && i + 1 < words.size()) names.push_back(words[++i]);
             else if (words[i].rfind("-p", 0) == 0 && words[i].size() > 2) names.push_back(words[i].substr(2));
-        static const std::regex list(R"re(\npytest_plugins\s*=\s*([\[(][^\])]*|[^\n]*))re");
         for (const auto& folder : folders) {
             const std::string text = "\n" + read_text(folder / "conftest.py");
-            if (std::smatch m; std::regex_search(text, m, list))
-                for (const auto& name : quoted_words(m[1].str())) names.push_back(name);
+            const size_t at = text.find("\npytest_plugins");
+            if (at == std::string::npos) continue;
+            size_t from = text.find_first_not_of(" \t", at + 15);
+            if (from == std::string::npos || text[from] != '=') continue;
+            from = std::min(text.find_first_not_of(" \t", from + 1), text.size());
+            const bool several = from < text.size() && (text[from] == '[' || text[from] == '(');
+            for (const auto& name : quoted_words(text.substr(from, std::min(text.find_first_of(several ? "])" : "\n", from), text.size()) - from))) names.push_back(name);
         }
         for (const auto& name : names)
             for (const auto& folder : below)
@@ -5418,7 +5422,7 @@ private:
         std::string put;
         for (const std::string& line : script->second) {
             static const std::regex sets(R"re(^@putenv\s+(TZ|LC_ALL)(?:=.*)?$)re");
-            if (std::smatch m; std::regex_match(line, m, sets)) {
+            if (std::smatch m; line.size() < 4000 && std::regex_match(line, m, sets)) {
                 put = m[1].str();
                 continue;
             }
@@ -5487,6 +5491,7 @@ private:
         static const std::regex zone(R"re(^ENV\[\s*['"]TZ['"]\s*\]\s*=(?!=)(.*)$)re");
         bool before = false;
         each_line(read_text(file), [&](const std::string& line, size_t indent) {
+            if (line.size() > 4000) return;
             if (line.find("before(:suite)") != std::string::npos || line.find("before :suite") != std::string::npos) before = true;
             else if (line == "end" || line == "}") before = false;
             std::smatch m;

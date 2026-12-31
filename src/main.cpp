@@ -326,7 +326,11 @@ void print_explanations(const std::vector<Explanation>& all, const Style& style)
     for (const Explanation& e : all) {
         std::cout << "\n" << (e.tests.size() == 1 ? "1 test fails" : std::to_string(e.tests.size()) + " tests fail");
         const std::string part = e.part == "language" ? "language" : "time zone";
-        if (e.where.empty()) {
+        if (e.by_chance) {
+            std::cout << " in one country only, and passed there on another try. That looks like chance, not like the " << part << ".\n";
+        } else if (e.fails_in.empty()) {
+            std::cout << " because of the " << part << ", but too few tests ran there to compare it with other countries.\n";
+        } else if (e.where.empty()) {
             std::cout << " because of the " << part << ", but nothing that I know of sets these countries apart.\n";
         } else if (e.where.size() > 4) {
             std::cout << " because of the " << part << ". " << e.where.size() << " explanations are left, and no other country could be tried.\n";
@@ -334,7 +338,7 @@ void print_explanations(const std::vector<Explanation>& all, const Style& style)
             for (size_t i = 0; i < e.where.size(); ++i) std::cout << (i ? "\n  or " : " where ") << e.where[i];
             std::cout << ".\n";
         }
-        std::cout << style.dim("  Fails in " + std::to_string(e.fails_in.size()) + ": " + listed(e.fails_in) + "\n  Passes in " + std::to_string(e.passes_in.size()) + (e.passes_in.empty() ? "" : ": " + listed(e.passes_in))) << "\n";
+        if (!e.fails_in.empty()) std::cout << style.dim("  Fails in " + std::to_string(e.fails_in.size()) + ": " + listed(e.fails_in) + "\n  Passes in " + std::to_string(e.passes_in.size()) + (e.passes_in.empty() ? "" : ": " + listed(e.passes_in))) << "\n";
         if (!e.example.empty()) std::cout << "  " << e.example << ".\n";
         for (size_t i = 0; i < std::min<size_t>(e.tests.size(), 10); ++i) std::cout << "    " << one_line(e.tests[i]) << "\n";
         if (e.tests.size() > 10) std::cout << "    and " << e.tests.size() - 10 << " more\n";
