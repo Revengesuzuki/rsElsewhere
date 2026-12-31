@@ -14,6 +14,11 @@
 | 2.3 | The hour that comes twice when the clocks go back, and dates with an hour of their own. Done. |
 | 2.4 | `rselsewhere check`: finds the test command, leaves the project alone, and tells new differences from known ones. Done. |
 | 2.5 | Looks for a `TZ` or `LC_ALL` that the project sets itself, in scripts, task files and the programs that start the tests, so that the report does not say `passed` for a setting that never arrived. Done. |
+| 3.0 | `--explain`: from "fails in these countries" to "fails where the decimal mark is not a dot", with the lines to look at. |
+
+## Why 3.0 is about the reason
+
+In the field tests the report named a test and a country, and I had to find out by hand whether it was the decimal mark, the calendar, the letter i or a clock behind UTC. Everyone who gets such a report has to do the same. The program can do this better, because it knows how 250 countries differ and can choose the next one to try. I also thought about a version for Windows, which has the problem below, and about a search in the code without running tests, which linters already do.
 
 ## Measured and left out
 

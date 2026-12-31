@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.0
+
+- New: `--explain` says what the countries have in common in which a test fails, such as a decimal mark that is not a dot, a clock behind UTC, or an offset that is not a whole number of hours. It tries further countries until one explanation is left, at most 10 for the language and 10 for the time zone, and lists the lines of your code that depend on such a thing. The answer is also in the [JSON report](docs/json.md) and in the job summary of GitHub Actions. Until now the report said only `language` or `time zone`, and finding the rest was up to you. [More about it](README.md#why-it-fails).
+- Everything you can [build on](README.md#good-to-know) works as in 2.5: options, exit codes, JSON fields, the `--known` file and the inputs of the GitHub Action.
+
 ## 2.5.18
 
 - Fixed: the report could say `passed` although every country ran with one time zone, because rsElsewhere did not look at what these load or set before the tests:
