@@ -210,7 +210,7 @@ jobs:
           sed -n '/^git clone/,/^sudo cmake --install/p' "$GITHUB_WORKSPACE/README.md" | sed "s|^git clone .*|git clone '$GITHUB_WORKSPACE' rsElsewhere|" > install.sh
           test "$(wc -l < install.sh)" -eq 5
           sh -ex install.sh
-          cd "$GITHUB_WORKSPACE/tests/fixtures/javascript"
+          cp -R "$GITHUB_WORKSPACE/tests/fixtures/javascript" project && cd project
           rselsewhere check --countries US -- node --test --test-name-pattern=clean
           rselsewhere list --tier world | grep -c .
           rselsewhere help > /dev/null
