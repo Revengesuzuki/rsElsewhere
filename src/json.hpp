@@ -36,6 +36,6 @@ Json parse_toml(std::string_view text);
 
 std::string json_report(const Options& options, Language language, Parts checked, const Baseline& base,
                         const std::vector<CountryReport>& countries, const std::vector<std::string>& hidden_locales,
-                        int exit_code, std::string_view version);
+                        int exit_code, std::string_view version, const std::vector<Explanation>& why = {});
 
 }  // namespace rse

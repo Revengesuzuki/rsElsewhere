@@ -64,7 +64,7 @@ std::string markdown_text(std::string_view s) {
 }
 
 std::string markdown_report(Language language, const Baseline& base,
-                            const std::vector<CountryReport>& countries) {
+                            const std::vector<CountryReport>& countries, const std::vector<Explanation>& why) {
     if (!base.usable) return "### rsElsewhere could not start\n\n" + markdown_text(base.problem) + "\n";
     size_t differs = 0, known = 0, unclear = 0;
     for (const auto& r : countries) {
@@ -91,6 +91,14 @@ std::string markdown_report(Language language, const Baseline& base,
     if (countries.empty()) return out + "**NOT APPLIED** anywhere.\n";
     out += "| | Result |\n|---|---|\n";
     for (const auto& r : countries) out += "| " + markdown_text(r.country.name) + " | " + result(r, language, base.named) + " |\n";
+    for (const Explanation& w : why) {
+        if (w.where.empty() || w.where.size() > 4) continue;
+        std::string part = "\n**" + std::to_string(w.tests.size()) + (w.tests.size() == 1 ? " test fails" : " tests fail") + "** where ";
+        for (size_t i = 0; i < w.where.size(); ++i) part += (i ? ", or " : "") + markdown_text(w.where[i]);
+        part += " (fails in " + std::to_string(w.fails_in.size()) + " countries, " + "passes in " + std::to_string(w.passes_in.size()) + ").\n";
+        for (size_t i = 0; i < w.places.size() && i < 6; ++i) part += "- " + code(one_line(w.places[i].file) + ":" + std::to_string(w.places[i].line)) + " " + code(one_line(w.places[i].text)) + "\n";
+        if (out.size() + part.size() < kMost) out += part;
+    }
     for (const auto& r : countries) {
         if (r.outcome != Outcome::differs) continue;
         const std::string part = failures(r);
