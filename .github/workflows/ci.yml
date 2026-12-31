@@ -204,3 +204,13 @@ jobs:
         env:
           RSELSEWHERE_TEST_ALL: 1
           RSELSEWHERE_TEST_WITHOUT: ${{ matrix.without }}
+      - name: the commands from the README
+        run: |
+          mkdir "$RUNNER_TEMP/readme" && cd "$RUNNER_TEMP/readme"
+          sed -n '/^git clone/,/^sudo cmake --install/p' "$GITHUB_WORKSPACE/README.md" | sed "s|^git clone .*|git clone '$GITHUB_WORKSPACE' rsElsewhere|" > install.sh
+          test "$(wc -l < install.sh)" -eq 5
+          sh -ex install.sh
+          cd "$GITHUB_WORKSPACE/tests/fixtures/javascript"
+          rselsewhere check --countries US -- node --test --test-name-pattern=clean
+          rselsewhere list --tier world | grep -c .
+          rselsewhere help > /dev/null
