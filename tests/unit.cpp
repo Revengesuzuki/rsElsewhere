@@ -504,7 +504,8 @@ static void languages() {
     CHECK(container_problem({"pytest", "tests/docker", "docker"}).empty());
     for (const std::vector<std::string>& hidden : std::vector<std::vector<std::string>>{
              {"sudo", "docker", "run", "x"}, {"env", "-i", "A=1", "docker", "run", "x"}, {"sh", "-c", "A=1 docker compose run app"},
-             {"sh", "-c", "set -e\ncd app\ndocker run x"}, {"sh", "-c", "(docker run x)"}, {"sh", "-c", "if true; then podman run x; fi"}})
+             {"sh", "-c", "set -e\ncd app\ndocker run x"}, {"sh", "-c", "(docker run x)"}, {"sh", "-c", "if true; then podman run x; fi"},
+             {"timeout", "60", "docker", "run", "x"}, {"env", "-u", "A", "docker", "run", "x"}, {"sh", "-c", "nice -n 5 podman run x"}, {"sudo", "-u", "a", "docker", "run", "x"}})
         CHECK(!container_problem(hidden).empty());
     CHECK(container_problem({"sh", "-c", "echo docker && A=docker npm test"}).empty() && container_problem({"env", "A=1", "npm", "test", "docker"}).empty());
     // The name of a test can be that of a tool.
@@ -2327,6 +2328,75 @@ static std::string both(const std::string& file, const std::string& command, con
     return found;
 }
 
+// Compared with the real shells, npm, Yarn, pnpm, Bun, just and Rake before 2.5.17.
+static void ways_to_start() {
+    const std::string right = "s=s/Makefile r= ", a = "make -C \"$1\"\n";
+    // A script needs neither ".sh" nor a first line.
+    for (const char* command : {"sh go @", "bash go @", "dash go @", "env sh go @", "/bin/sh go @", "bash -e go @", "bash +e go @", "bash -euo pipefail go @", "bash -o errexit -- go @", "bash --norc --rcfile x go @",
+                                "sh -s @ < go", "sh -s -- @ <go", "echo a; cat go | sh -s @", "xargs sh go @", "true && sh ./go @", "sh -c 'sh go @'", "find x -exec sh go @ \\;", "bash -c '. ./go @'",
+                                "timeout 60 sh go @", "timeout -k 5 -s INT 1m sh go @", "nohup sh go @", "setsid -w sh go @", "stdbuf -oL -e 0 sh go @", "nice -n 5 sh go @", "ionice -c 3 sh go @", "taskset 1 sh go @",
+                                "chrt -b 0 sh go @", "flock l sh go @", "flock -w 5 l -c 'sh go @'", "env -u A sh go @", "env --unset A sh go @", "sudo -u a sh go @", "time -f %e sh go @", "xvfb-run -a -n 5 sh go @", "timeout 5 nice -n 1 env -u A B=1 sh go @"})
+        CHECK(both("go", command, a) == right);
+    for (const char* name : {"make", "test", "pytest", "if", "cd", "run", "env", "node", "echo"}) CHECK(both(name, std::string("sh ") + name + " @", a) == right);
+    CHECK(both("go", "sh go @", "#!/usr/bin/env python3\n" + a) == right && both("t.txt", "bash t.txt @", a) == right && both("go", "sh go", "sh two @\n", {{"two", a}}) == right);
+    CHECK(both("go", "sh go @", std::string("\177ELF\0", 5) + a) == "s= r= " && both("go", "cat go; sh gone @", a) == "s= r= " && both("go", "echo sh go @", a) == "s= r= ");
+    {
+        const TempDir tmp;
+        std::filesystem::create_directories(tmp.path() / "bin");
+        std::ofstream(tmp.path() / "go") << "export TZ=UTC\n";
+        std::ofstream(tmp.path() / "bin/go2") << "export TZ=UTC\n";
+        CHECK(pinned_by_files({"./go"}, tmp.path()).zone.empty());  // nobody can start it like that
+        for (const char* f : {"go", "bin/go2"}) std::filesystem::permissions(tmp.path() / f, std::filesystem::perms::owner_all);
+        CHECK(pinned_by_files({"./go"}, tmp.path()).zone == "go" && pinned_by_files({"go"}, tmp.path()).zone.empty());
+        CHECK(pinned_by_files({"sh", "-c", "PATH=" + tmp.path().string() + "/bin:$PATH go2"}, tmp.path()).zone == "bin/go2");
+        // A program is no script.
+        std::ofstream(tmp.path() / "big") << std::string((1u << 20) + 10, 'x');
+        std::filesystem::permissions(tmp.path() / "big", std::filesystem::perms::owner_all);
+        std::filesystem::create_directories(tmp.path() / "tests");
+        std::ofstream(tmp.path() / "tests/__init__.py") << "import os, time\nos.environ['TZ'] = 'UTC'\ntime.tzset()\n";
+        std::filesystem::rename(tmp.path() / "big", tmp.path() / "python3");
+        CHECK(pinned_by_files({(tmp.path() / "python3").string(), "-m", "unittest"}, tmp.path()).zone == "tests/__init__.py");
+    }
+    // What a script does to TZ
+    const auto sets = [](const std::string& text, const std::string& more = "") {
+        const TempDir tmp;
+        std::ofstream(tmp.path() / "go") << text;
+        std::ofstream(tmp.path() / "e") << more;
+        return pinned_by_files({"sh", "go"}, tmp.path()).zone;
+    };
+    for (const char* text : {"for TZ in UTC; do make; done\n", "read -r TZ <<< UTC\n", "printf -v TZ UTC\n", "TZ+=x\n", "n=TZ\nexport \"$n=UTC\"\nmake\n", "for v in LC_ALL TZ; do export \"$v=C\"; done\n"}) CHECK(sets(text) == "go");
+    for (const char* text : {"for tz in UTC; do make; done\n", "read -r TZDATA\n", "n=TY\nexport \"$n=UTC\"\nmake\n", "echo for TZinfo in\n"}) CHECK(sets(text).empty());
+    for (const char* text : {"export $(cat e)\n", "export $(grep -v '^#' e | xargs)\n", "source <(sed 's/^/export /' e)\n", "while read -r l; do export \"$l\"; done < e\n", "while IFS== read -r k v; do\n  export \"$k=$v\"\ndone < e\n"})
+        CHECK(sets(text, "TZ=UTC\n") == "e" && sets(text, "TY=UTC\n").empty());
+
+    // npm and its kind
+    const auto package = [&](const std::string& command, const std::string& scripts, const std::string& more = "") { return both("package.json", command, "{\"scripts\":{" + scripts + "}" + more + "}"); };
+    for (const char* command : {"npm rum test", "npm urn test", "npm --loglevel error test", "npm --script-shell bash test", "npm it", "timeout 60 npm test", "nice -n 5 yarn test", "pnpm --reporter append-only test", "pnpm run '/^te/'"})
+        CHECK(package(command, "\"test\":\"make -C @\"") == right);
+    for (const char* command : {"npm x -c 'make -C @'", "npm exec -c 'make -C @'", "npx --call='make -C @'", "npx -p a -c 'make -C @'", "npx -y make -C @", "pnpm exec make -C @", "pnpm exec -c 'make -C @'", "pnpm make -C @", "yarn cross-env A=1 make -C @"})
+        CHECK(package(command, "") == right);
+    CHECK(package("npm test", "\"test\":\"$npm_execpath run u\",\"u\":\"make -C @\"") == right && package("npm test", "\"test\":\"node $npm_execpath run u\",\"u\":\"make -C @\"") == right);
+    CHECK(package("npm run @", "\"@\":\"make -C $npm_lifecycle_event\"") == right && package("npm test", "\"test\":\"make -C $npm_package_config_d\"", ",\"config\":{\"d\":\"@\"}") == right);
+    CHECK(package("npm test", "\"test\":\"cd x && make -C $INIT_CWD/@\"") == right);
+    CHECK(package("npm test", "\"test\":\"m\\u0061ke -C @\"") == right && package("npm test", "\"test\":\"true\\nmake -C $npm_package_config_a_d\"", ",\"config\":{\"a\":{\"d\":\"@\"}}") == right);
+    const std::map<std::string, std::string> workspace = {{"pk/a/package.json", "{\"name\":\"a\"}"}, {"pk/b/package.json", "{\"name\":\"b\"}"}, {"pnpm-workspace.yaml", "packages:\n  - pk/*\n"}};
+    for (const char* command : {"pnpm -r exec make -C ../../@", "pnpm --filter a exec make -C ../../@", "pnpm -r --workspace-concurrency 1 exec make -C ../../@", "npm exec -w a -c 'make -C ../../@'", "npm exec --workspaces -c 'make -C ../../@'"})
+        CHECK(both("package.json", command, "{\"workspaces\":[\"pk/*\"]}", workspace) == right);
+
+    // Options in front of the command
+    for (const char* command : {"python3 -W error m.py", "python3 -X dev -m m", "python3 -Im m", "coverage run --source . -m m", "coverage run -p --context a m.py", "python3 -m coverage run --rcfile x -m m", "uv run --with a --python 3.12 m.py", "uv run --group dev python m.py",
+                                "uv run -m m", "uvx --from a make -C @", "cd x && uv run --directory .. m.py", "timeout 9 uv run --extra a coverage run --omit x m.py", "c8 -r text make -C @", "npx nyc --reporter text -x a make -C @", "c8 --reporter=text make -C @"})
+        CHECK(both("m.py", command, "import os\nos.system('make -C @')\n") == right);
+    // The exec of mise is its own.
+    for (const char* command : {"mise exec -- make -C @", "mise x -- timeout 5 make -C @", "exec make -C @", "exec -a x make -C @"}) CHECK(both("mise.toml", command, "") == right);
+
+    // just and Rake
+    CHECK(both("justfile", "just a", "mod m\nalias a := m::t\n", {{"m.just", "t:\n  make -C @\n"}}) == right && both("justfile", "just t --d", "[arg(\"d\", long, value=\"@\")]\nt d=\"x\":\n  make -C {{d}}\n") == right);
+    CHECK(both("Rakefile", "rake 't[x, @]'", "task(:t, [:a, :d]) { |_, a| sh \"make -C #{a.d}\" }\n") == right && both("Rakefile", "ruby -S rake t", "task(:t) { sh \"timeout 5 make -C @\" }\n") == right);
+    CHECK(both("Rakefile", "rake", "task(default: \"a.x\".ext(\"y\"))\nrule(\".y\" => \".x\") { sh \"make -C @\" }\n", {{"a.x", ""}}) == right);
+    CHECK(both("x/a", "ruby -e 'a = \"@\"' -e 'b = a' -e 'system \"make -C #{b}\"'", "") == right && both("x/a", "ruby -e 'a = 1' -e 'p a' && make -C @", "") == right);
+}
+
 static void tasks_of_tools() {
     const auto is = [](const std::string& file, const std::string& command, const std::string& text, const std::map<std::string, std::string>& more = {}) { return both(file, command, text, more); };
     const std::string right = "s=s/Makefile r= ";
@@ -2693,6 +2763,7 @@ int main() {
     zone_in_maps();
     options_behind_python_tools();
     commands_of_ruby();
+    ways_to_start();
     tasks_of_tools();
     tasks_of_task_and_mise();
     commands_of_python();
