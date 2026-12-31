@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.5.18
+
+- Fixed: the report could say `passed` although every country ran with one time zone, because rsElsewhere did not look at what these load or set before the tests:
+  - RSpec: `.rspec`, `.rspec-local`, `--options` and `--require`, the files that `spec_helper.rb` requires, and the configuration of Rails
+  - Python: the packages that unittest, nose2, green, trial and stestr import, `environment.py` of behave, and `-p` and `pytest_plugins` of pytest
+  - JavaScript: `.mocharc.js`, the configuration of Playwright, Karma and Craco, the `jest` part of `package.json` with `react-scripts`, `preload` of Bun and Deno, `NODE_OPTIONS`, and `node-options` in `.npmrc`
+  - .NET: `<EnvironmentVariables>` of a `.runsettings` file, named in the command, a project or `Directory.Build.props`
+  - Java and Scala: the variables that Surefire, Gradle and sbt give the tests
+  - Bats: what stands in `setup` and `setup_file`, and what `load` brings in
+  - Go: `var _ = os.Setenv("TZ", ...)` outside of a function
+- Fixed: the same for tasks of Deno, Wireit, taskipy, cargo-make and `rushx`, for a `build.ninja`, `@putenv` of Composer, and commands behind `foreman run`, `honcho run` and `direnv exec`.
+- Changed: with Playwright the language no longer counts as checked, unless the configuration sets `locale` from outside. Playwright opens its pages in American English, whatever the system says.
+- nose2, green, trial, stestr, behave, Karma, Playwright and `rushx` no longer need `--lang`.
+- Fixed: a Meson test with a `TZ` of its own was missed when the build folder did not exist yet.
+- Fixed: a script that names a file in `/proc` could crash rsElsewhere or keep it waiting, and `pytest` with a very long row of slashes took all memory. I gave the new readers about two million commands with broken files.
+- I ran 207 small projects with the real tools and wrote down which time zone each test saw. 2.5.17 said `passed` wrongly for 99 of them, and now it is 4. In those a file with tests sets the zone for itself, in Python, Perl or Deno, which the [README](README.md#good-to-know) lists as not read. Five get a warning they do not need.
+- I went through 14,644 commands of npm packages, Go projects, gems, Python packages and crates, without running them. The only new warnings are for the language of Playwright.
+
 ## 2.5.17
 
 - Fixed: rsElsewhere skipped what stands behind `timeout 60`, `nohup`, `setsid`, `stdbuf`, `ionice`, `chrt`, `taskset`, `flock`, `strace` or `unshare`, and behind `nice -n 5`, `env -u A` or `sudo -u a`. The report could say `passed` for `timeout 60 npm test` although the script had set the time zone. It also missed `docker` behind some of them.

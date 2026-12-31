@@ -13,6 +13,7 @@
 | 2.2 | Other things that change on somebody else's computer, but only those that found real bugs when measured first: a space in the temporary folder, and a single processor. Done. |
 | 2.3 | The hour that comes twice when the clocks go back, and dates with an hour of their own. Done. |
 | 2.4 | `rselsewhere check`: finds the test command, leaves the project alone, and tells new differences from known ones. Done. |
+| 2.5 | Looks for a `TZ` or `LC_ALL` that the project sets itself, in scripts, task files and the programs that start the tests, so that the report does not say `passed` for a setting that never arrived. Done. |
 
 ## Measured and left out
 
