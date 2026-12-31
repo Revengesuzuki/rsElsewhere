@@ -3,6 +3,8 @@
 // Additional terms: see NOTICE
 
 #include "settings.hpp"
+
+#include "launchers.hpp"
 #include "paths.hpp"
 
 #include <algorithm>
@@ -784,23 +786,25 @@ std::string container_problem(const std::vector<std::string>& cmd) {
             if (base_name(w) == n) return true;
         return w[0] == '-';  // "env -i"
     };
-    bool front = true;
-    for (const auto& arg : cmd) {
-        const bool script = arg.find(' ') != std::string::npos;
-        if (!script && !front) continue;
+    // An argument with a space in it is a script of its own, as behind "sh -c".
+    std::vector<std::string> texts(1);
+    for (const auto& arg : cmd) arg.find(' ') == std::string::npos ? texts[0] += arg + " " : texts.emplace_back(arg);
+    for (const auto& arg : texts) {
         std::string text;
         for (char c : arg) text += c == '\n' ? std::string(" ; ") : c == '(' || c == ')' ? std::string(1, ' ') + c + ' ' : std::string(1, c);
-        std::istringstream words(text);
-        bool first = true;
+        std::istringstream words(text + " ; ");
+        std::vector<std::string> command;
         for (std::string w; words >> w;) {
-            if (first)
-                for (std::string_view n : {"docker", "docker-compose", "podman", "sail", "ddev", "lando"})
-                    if (base_name(w) == n)
-                        return "settings do not reach inside " + base_name(w) + ". Run rselsewhere in the container instead.";
-            if (first && base_name(w) == "xcodebuild")
-                return "xcodebuild does not hand these settings to the tests. Use swift test instead.";
-            first = w == "&&" || w == "||" || w == "|" || w == "(" || w == "then" || w == "do" || w.back() == ';' || (first && in_front(w));
-            if (!script) front = first;
+            const bool ends = w == "&&" || w == "||" || w == "|" || w == "(" || w == "then" || w == "do" || w.back() == ';';
+            if (!ends || w.size() > 1) command.push_back(ends ? w.substr(0, w.find_last_not_of(';') + 1) : w);
+            if (!ends) continue;
+            command = plainly(command);
+            const auto first = std::find_if_not(command.begin(), command.end(), in_front);
+            const std::string program = first == command.end() ? "" : base_name(*first);
+            for (std::string_view n : {"docker", "docker-compose", "podman", "sail", "ddev", "lando"})
+                if (program == n) return "settings do not reach inside " + program + ". Run rselsewhere in the container instead.";
+            if (program == "xcodebuild") return "xcodebuild does not hand these settings to the tests. Use swift test instead.";
+            command.clear();
         }
     }
     if (clears_env(cmd)) return "env -i takes the settings away from the tests. Leave out -i.";

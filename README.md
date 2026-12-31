@@ -126,7 +126,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v2.5.16
+- uses: Revengesuzuki/rsElsewhere@v2.5.17
   with:
     command: npm test
 ```
@@ -141,16 +141,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-2.5.16-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-2.5.17-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-2.5.16-linux-x86_64.tar.gz
-sudo install rselsewhere-2.5.16-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-2.5.17-linux-x86_64.tar.gz
+sudo install rselsewhere-2.5.17-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-2.5.16-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-2.5.17-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -346,7 +346,7 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - Turborepo, Nx and Wireit do the same. rsElsewhere stops when a test task came from their cache. Put `TURBO_FORCE=true` or `NX_SKIP_NX_CACHE=true` in front of `rselsewhere`. With Wireit, name the test tool itself.
 - Bazel gives the tests variables of its own. Add `--test_env=TZ --test_env=LC_ALL`, or rsElsewhere refuses the command.
 - If one command starts several test tools, all of those [it was tried with](#what-it-can-check) are compared. Of any other, only the exit code of the whole command tells, so a new failure there goes unnoticed when that code is the same at home.
-- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env.TZ` changed in only one test, in a package that the test uses, in a file that is imported under a name only Vite knows, or by code that takes `process.env` out of a `WeakMap` with an object as its key, as in `fields.get(this)`; `projects` of Jest and Vitest outside of the folder of their configuration, if only code knows the path; targets of Nx that a plugin of your own makes; in the shell, a folder that stands in a variable that you set before you start rsElsewhere; in a `noxfile.py`, words that a function of another module gives; tasks that `include_script` of poe adds; a `Taskfile.yml` that another one includes from a URL, and tasks of other projects in a monorepo of mise, as in `mise //app:test`; in a program in Python, JavaScript or Ruby, commands that it starts through a package that rsElsewhere does not know, such as sh or plumbum, whole commands that it gets from another program or from the network, and what it starts late if it is so long that rsElsewhere stops looking; commands that a script starts with `Bun.spawn`, `Bun.$` or `Deno.Command`, and the tasks of Gulp, Grunt and Jake; commands that a program in another language than Python, JavaScript, Ruby or the shell starts, such as a `test.pl` with `system('make test')`; in Ruby, commands that a gem starts, such as tty-command, those of a command line tool built with Thor, and all but the first of several `ruby -e`; tasks of Rake that come from a gem; an `include` in `CMakePresets.json` with a `$penv{}` that a Makefile or a script sets; a `.env` file that wins through a library other than dotenv for Node.js and Ruby, python-dotenv, environs, django-environ, godotenv and dotenvy, or through one that is loaded outside of the folder where the tests start; a time zone that a single test, a base class or a file further down the line sets.
+- A `TZ` or `LC_ALL` of your own is looked for only where it can be read without running anything. These places are not read, and the report can say `passed` although every country ran with the same setting: `process.env.TZ` changed in only one test, in a package that the test uses, in a file that is imported under a name only Vite knows, or by code that takes `process.env` out of a `WeakMap` with an object as its key, as in `fields.get(this)`; `projects` of Jest and Vitest outside of the folder of their configuration, if only code knows the path; targets of Nx that a plugin of your own makes; in the shell, a folder that stands in a variable that you set before you start rsElsewhere, a command behind a program that rsElsewhere does not know, such as `parallel` or `script -c`, and a `TZ` that is set through an alias, `declare -n`, `mapfile`, `env -S`, or a name that `eval` puts together; scripts in `node_modules/.bin`; options such as `npm test --dir=a` that a script reads as `$npm_config_dir`; in a `noxfile.py`, words that a function of another module gives; tasks that `include_script` of poe adds; a `Taskfile.yml` that another one includes from a URL, and tasks of other projects in a monorepo of mise, as in `mise //app:test`; in a program in Python, JavaScript or Ruby, commands that it starts through a package that rsElsewhere does not know, such as sh or plumbum, whole commands that it gets from another program or from the network, and what it starts late if it is so long that rsElsewhere stops looking; commands that a script starts with `Bun.spawn`, `Bun.$` or `Deno.Command`, and the tasks of Gulp, Grunt and Jake; commands that a program in another language than Python, JavaScript, Ruby or the shell starts, such as a `test.pl` with `system('make test')`; in Ruby, commands that a gem starts, such as tty-command, and those of a command line tool built with Thor; tasks of Rake that come from a gem; an `include` in `CMakePresets.json` with a `$penv{}` that a Makefile or a script sets; a `.env` file that wins through a library other than dotenv for Node.js and Ruby, python-dotenv, environs, django-environ, godotenv and dotenvy, or through one that is loaded outside of the folder where the tests start; a time zone that a single test, a base class or a file further down the line sets.
 - If code puts together the `projects` of Jest or Vitest, as in `names.map(...)`, every configuration below that folder counts, also one that is not in the list. For `^target` in Nx every other project counts if `nx.json` has a plugin that is not one of Nx's own for JavaScript. So the report can say `NOT APPLIED` although your tests saw the setting. Then start the test tool itself in the package you want to check.
 - If `$(shell ...)` in a Makefile gives names that only running it could tell, every target counts that such a name would fit. If a `.env` file sets `TZ`, it counts as soon as any file below the folder where the tests start lets it win, also one that no test uses. There too, the report can say `NOT APPLIED` although your tests saw the setting. Name the target you want to check, or take `TZ` out of the `.env` file for the run.
 - If a file with JavaScript tests sets `process.env.TZ` for all tests in it, itself or through what it imports, those tests never see the time zone of a country. With Mocha, tape, uvu and Jasmine all files share one process, so that can go for every file, and the time zone counts as not checked. With `node --test`, Vitest, tap, borp and AVA it goes for that file only. The report then names it and still says `passed` for the others. In Jest it changes nothing, and neither does it in AVA, unless it runs with `--no-worker-threads` or is older than version 4. If Mocha runs such tests last, the ones before them did see the setting, and the report is too careful.
@@ -356,6 +356,7 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - If only some of the packages of a workspace, or of a Go module, set `TZ`, the time zone counts as not checked for all of them. Run rsElsewhere in the other packages. The same goes for the tests of CTest and Meson. There you can name the tests to run, or leave out the ones that set it with `ctest -E name`.
 - NUnit reports a failure in `OneTimeTearDown` as a warning, and `swift test` on Linux says nothing about one in a `tearDown` of the whole class. Neither command counts it as a failure, so rsElsewhere shows `passed`.
 - `mix test --stale`, sbt's `testQuick`, `pytest --lf` and `--testmon`, `rspec --only-failures`, `jest --onlyFailures` and `ctest --rerun-failed` leave out tests on the second run, so they are refused.
+- If a run prints more than 256 MB, the middle of it is not read, and the country counts as `INCOMPLETE`.
 - `prove` mentions skipped tests only with `-v`, and `swift test --parallel` never does. There, a test that is skipped in one country goes unnoticed.
 - `xcodebuild` does not hand its environment to the tests. Use `swift test`.
 - Settings do not reach into containers. Run rsElsewhere inside the container, not in front of `docker` or `podman`.

@@ -39,6 +39,7 @@ struct Parameter {
     bool exported = false, has_usual = false;
     char several = 0;  // * or +
     Words options;     // of [arg("name", long="name")]
+    std::optional<std::string> with_option;  // of [arg("name", long, value="a")], where the option takes no word
 };
 struct Call {
     Words path;
@@ -146,6 +147,7 @@ public:
             while (i < words.size() && !recipe && in) {
                 size_t colons;
                 std::string word = words[i++];
+                if (const auto alias = top.aliases.find(word); path.empty() && alias != top.aliases.end()) word = alias->second;  // alias a := m::t
                 while ((colons = word.find("::")) != std::string::npos) path.push_back(word.substr(0, colons)), word.erase(0, colons + 2);
                 path.push_back(word);
                 in = &top, recipe = nullptr;
@@ -170,6 +172,7 @@ public:
                 const auto named = std::find_if(recipe->parameters.begin(), recipe->parameters.end(), [&](const Parameter& p) { return std::find(p.options.begin(), p.options.end(), words[i].substr(0, words[i].find('='))) != p.options.end(); });
                 if (words[i][0] == '-' && named != recipe->parameters.end()) {
                     if (const size_t equals = words[i].find('='); equals != std::string::npos) options[named->name] = words[i].substr(equals + 1);
+                    else if (named->with_option) options[named->name] = *named->with_option;
                     else options[named->name] = i + 1 < words.size() ? words[++i] : "";
                     ++i;
                 } else if (arguments.size() < most) arguments.push_back(words[i++]);
@@ -192,6 +195,7 @@ private:
         std::map<std::string, Words> attributes;
         std::vector<std::pair<std::string, std::string>> env;
         std::map<std::string, Words> options;
+        std::map<std::string, std::string> with_option;
         Recipe* current = nullptr;
         std::set<std::string> own;
         for (size_t i = 0; i < s.size();) {
@@ -226,6 +230,7 @@ private:
                             const std::string kind = trimmed(with[w].substr(0, equals)), is = equals == std::string::npos ? plain(with[0]) : plain(trimmed(with[w].substr(equals + 1)));
                             if (kind == "long") to.push_back("--" + is);
                             if (kind == "short") to.push_back("-" + is);
+                            if (kind == "value") with_option[plain(with[0])] = is;
                         }
                     } else attributes[name] = with;
                 }
@@ -273,7 +278,10 @@ private:
                 Recipe recipe;
                 head(s.substr(i, colon - i), recipe);
                 recipe.file = shown, recipe.attributes = attributes, recipe.env = env;
-                for (auto& p : recipe.parameters) p.options = options[p.name];
+                for (auto& p : recipe.parameters) {
+                    p.options = options[p.name];
+                    if (const auto is = with_option.find(p.name); is != with_option.end()) p.with_option = is->second;
+                }
                 calls(s.substr(colon + 1, end - colon - 1), recipe);
                 const bool here = runs_here(recipe);
                 if (into.first.empty() && main && here && !recipe.name.empty()) into.first = recipe.name;
@@ -282,7 +290,7 @@ private:
                     current = &(into.recipes[recipe.name] = recipe);
                 }
             }
-            attributes.clear(), env.clear(), options.clear();
+            attributes.clear(), env.clear(), options.clear(), with_option.clear();
             i = end + 1;
         }
     }

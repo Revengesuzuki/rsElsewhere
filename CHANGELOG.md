@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.5.17
+
+- Fixed: rsElsewhere skipped what stands behind `timeout 60`, `nohup`, `setsid`, `stdbuf`, `ionice`, `chrt`, `taskset`, `flock`, `strace` or `unshare`, and behind `nice -n 5`, `env -u A` or `sudo -u a`. The report could say `passed` for `timeout 60 npm test` although the script had set the time zone. It also missed `docker` behind some of them.
+- Fixed: the same for options that take a word, as in `coverage run --source app -m pytest`, `python -X dev -m pytest`, `uv run --with a pytest`, `uv run --directory app pytest`, `c8 -r text mocha` and `nyc --reporter lcov ava`.
+- Fixed: a shell script counted only if its name ended in `.sh` or its first line named a shell. Now `sh go`, `bash -e ci/test`, `dash x`, `sh < go`, `cat go | sh`, `./go` without a first line and a script in a folder that you put in `PATH` count too, also with options such as `-o pipefail`.
+- Fixed: in a script, `for TZ in`, `read TZ`, `printf -v TZ`, `TZ+=`, `export "$name=UTC"`, `export $(cat FILE)` with any name of a file, `source <(...)` and a loop that exports the lines of a file were not read. Neither were the arguments of `. ./script a`.
+- Fixed: the commands of `pnpm exec`, `npm exec -c`, `pnpm -r exec`, `npx -p a`, `pnpm run "/^test:/"`, `npm rum`, `npm --loglevel error test` and `pnpm make`, and scripts that use `$npm_execpath`, `$npm_lifecycle_event`, `$npm_package_config_...` or `$INIT_CWD`.
+- Fixed: the second of several `ruby -e`, `ruby -S rake`, `rake "test[a, b]"` with a space, aliases of just for a recipe in a module, `[arg("a", long, value="b")]`, and files that start with `#!/usr/bin/env -S just --justfile`.
+- Fixed: a control character in a script could crash rsElsewhere, and a script or a package script that starts itself with more and more arguments could take all memory or ten seconds. I gave the reader about 600,000 broken commands, scripts, `package.json` files and justfiles.
+- Fixed: when a Rust test ended the whole program with `exit(0)` in only one country, the report could still say `passed`, because `cargo test` then runs the next test programs and as many tests as at home had run. In my example that was 10 of 40 runs, and now it is none of 80.
+- Fixed: a test that prints without end took all memory, and the system stopped rsElsewhere. It now keeps at most 256 MB of the output of a run and calls the country `INCOMPLETE` if there was more.
+- I compared 963 more commands with what the shells, npm, Yarn, pnpm, Bun, just, Rake, uv, coverage.py, c8 and nyc do. 2.5.16 got 230 of them wrong as `passed`, and now it is 12. Eleven of these are in the list of what is [not read](README.md#good-to-know), and one has quotes inside of the same quotes in an `f'...'` of just. 16 get a warning they do not need.
+- I went through 11335 commands of npm packages, Go projects, gems, Python packages and crates, without running them. Three get a new warning, all in one project, for files that do set `LC_ALL`.
+
 ## 2.5.16
 
 - New: rsElsewhere looks for the commands that a program in Ruby starts, as in `ruby test.rb` with `system "make test"`. It reads `system`, backticks, `%x`, `exec`, `spawn`, `IO.popen` and `Open3`. It goes through the program without running it, and follows its methods, blocks, classes and modules, the files it requires from your project, `ARGV` (with `OptionParser`), changes to `ENV`, and `Dir.chdir`. That also goes for `ruby -e`, `ruby -r` and scripts that start with `#!/usr/bin/env ruby`. Until now it skipped them, so the report could say `passed` although a script had set the time zone.

@@ -397,7 +397,8 @@ void parse_go(const std::vector<std::string_view>& lines, TestResults& into) {
 }
 
 void parse_rust(const std::vector<std::string_view>& lines, TestResults& into) {
-    static const std::regex running(R"(^\s+Running .*\((?:.*/)?(.+)-[0-9a-f]{16}\)$)");
+    // A test that ends the whole program leaves its own line without an end: "test a ...      Running tests/b.rs (...)"
+    static const std::regex running(R"(^(?:test .* \.\.\. )?\s+Running .*\((?:.*/)?(.+)-[0-9a-f]{16}\)$)");
     static const std::regex block(R"(^---- (.+) stdout ----$)");
     std::string binary;
     std::map<std::string, std::string> details;
@@ -408,8 +409,8 @@ void parse_rust(const std::vector<std::string_view>& lines, TestResults& into) {
         if (line.size() > 2000) continue;
         if (std::regex_match(line, m, running)) {
             binary = m[1].str() + " ";
-        } else if (starts(line, "   Doc-tests ")) {
-            binary = std::string(trim(line).substr(10)) + " ";
+        } else if (const size_t docs = line.find("   Doc-tests "); docs == 0 || (docs != std::string::npos && starts(line, "test "))) {
+            binary = std::string(trim(std::string_view(line).substr(docs)).substr(10)) + " ";
         } else if (std::regex_match(line, m, block)) {
             for (size_t j = i + 1; j < lines.size() && j < i + 40 && !starts(lines[j], "----"); ++j) {
                 if (!starts(lines[j], "thread '")) continue;

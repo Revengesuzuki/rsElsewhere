@@ -83,9 +83,9 @@ jobs:
       - run: |
           try() {
             echo "::group::$1"
-            docker run --rm -v "$PWD:/src:ro" "$1" sh -euc "$2"'
+            docker run --rm -e RSELSEWHERE_TEST_ALL=1 -v "$PWD:/src:ro" "$1" sh -euc "$2"'
               for t in usage stable check jobs python perl dates dates-python dates-perl places places-python; do
-                python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t
+                python3 /src/tests/end_to_end.py /src/dist/rselsewhere-*/rselsewhere $t || test $? = 77  # skipped today
               done'
             echo "::endgroup::"
           }
@@ -152,13 +152,13 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          docker run --rm -v "$PWD:/src:ro" alpine sh -euc '
+          docker run --rm -e RSELSEWHERE_TEST_ALL=1 -v "$PWD:/src:ro" alpine sh -euc '
             apk add -q g++ cmake make python3 tzdata php nodejs perl perl-utils lua5.4 R
             cmake -S /src -B /tmp/build
             cmake --build /tmp/build -j4
             /tmp/build/tests/unit
             for t in musl check threads dates dates-python dates-javascript dates-perl dates-lua dates-cpp places places-python; do
-              python3 /src/tests/end_to_end.py /tmp/build/rselsewhere $t
+              python3 /src/tests/end_to_end.py /tmp/build/rselsewhere $t || test $? = 77  # skipped today
             done'
 
   macos:
