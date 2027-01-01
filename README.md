@@ -63,7 +63,7 @@ The exit code is 0 when nothing differs, 1 when something does, 3 when some coun
 
 **Your project is not touched.** `check` copies the whole repository to the temporary folder, runs everything there and deletes the copy at the end. Then it compares your files with the state before the run and tells you if any changed. If a copy is not possible, it says why and stops. `--here` runs the tests in the project after all.
 
-`--json` and `--save-known` refuse to replace a file that they did not write themselves. `--json` also takes an empty one.
+`--json`, `--save-known` and `--logs` refuse to replace a file that they did not write themselves, and `--summary` adds only to an earlier report or to the summary page of GitHub Actions. Empty files are fine for `--json` and `--summary`. `--logs` keeps a list of its files in `.rselsewhere-logs`, next to them.
 
 Some files write down where the project is, and in a copy they would lead back to it. On most Linux systems the copy therefore takes the place of the original, for your tests only. macOS cannot do that, and [Ubuntu needs a profile](#allow-mounts-on-ubuntu) for it. There, `check` corrects the paths in Python's virtual environments. It leaves out the build folders of Cargo, Maven, Gradle, sbt, .NET, Swift and Mix if they contain the path, so your build tool makes them again. Reports and logs of earlier runs may contain it. If any other file does, `check` stops. For CMake, [put the build into the command](#cmake-in-a-copy).
 
@@ -159,7 +159,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v3.0.1
+- uses: Revengesuzuki/rsElsewhere@v3.0.2
   with:
     command: npm test
 ```
@@ -174,16 +174,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-3.0.1-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-3.0.2-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-3.0.1-linux-x86_64.tar.gz
-sudo install rselsewhere-3.0.1-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-3.0.2-linux-x86_64.tar.gz
+sudo install rselsewhere-3.0.2-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-3.0.1-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-3.0.2-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
