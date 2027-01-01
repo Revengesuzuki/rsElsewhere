@@ -2817,6 +2817,13 @@ static void loaded_by_tools() {
     write("q1/a.sh", ". /proc/self/mem\n. /proc/self/clear_refs\n. /proc/kmsg\n. /sys/kernel/notes\nnode /proc/self/mem\n. /\nmake -f /proc/kmsg\njust -f /proc/kmsg\npytest\n");
     CHECK(zone("sh q1/a.sh").empty());
     CHECK(zone("pytest " + std::string(500, '/')).empty() && zone("behave " + std::string(500, '/')).empty());
+    // Nested as deep as no program is, and the reader must not run out of stack.
+    for (const std::string deep : {"a=>", "("}) {
+        std::string text = "process.env.TZ = ";
+        for (int i = 0; i < 20000; ++i) text += deep;
+        write("q4/a.test.js", text), by("cd q4 && node --test a.test.js");
+    }
+    write("q4/a.rb", "x = 1\n" + std::string(20001, '\'')), by("cd q4 && ruby a.rb");
     // One very long line. A regular expression needs a piece of the stack for every character.
     write("q3/conftest.py", "pytest_plugins = [" + std::string(300000, 'x') + "\n"), write("q3/spec/spec_helper.rb", "require '" + std::string(300000, 'x') + "'\nENV['TZ'] = '" + std::string(300000, 'x') + "'\n");
     write("q3/a.bats", "load " + std::string(300000, 'x') + "\n"), write("q3/pytest.ini", "[pytest]\naddopts = " + std::string(300000, 'x') + "\n"), write("q3/a.runsettings", "<EnvironmentVariables>" + std::string(300000, ' ') + "</EnvironmentVariables>");

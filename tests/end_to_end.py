@@ -291,7 +291,8 @@ elif which == "javascript":
         assert [(w["traits"], w["sure"], w["fails_in"], w["lines"]) for w in why] == [([], False, ["NP"], [])], why
         (pathlib.Path(tmp) / "a.test.js").write_text(there + "if (nepal) process.kill(process.ppid, 'SIGKILL')\nrequire('node:test')('b', () => {})\n")
         out = run(tmp, "--countries", "NP,US", "--explain", "--", "node", "--test", code=1)
-        assert "fails where" not in out and "Fails in 0" not in out and "too few tests ran" in out, out
+        # It fails there each time, and that is enough to go by. Countries where tests are missing never count as passed.
+        assert "1 test fails where the clock is UTC+5:45" in out and "  Fails in 1: NP" in out, out
     # A script of package.json puts its own time zone over ours, here two scripts away.
     with tempfile.TemporaryDirectory() as tmp:
         shutil.copy(fixtures / "javascript/report.test.js", tmp)
@@ -777,6 +778,25 @@ elif which == "check":
         run(project, "check", *quick, "--summary", str(page), *says, code=0)
         assert page.read_text().startswith("# My page\n### rsElsewhere")
         del env["GITHUB_STEP_SUMMARY"]
+        # Wrong places for a report are noticed before the tests run.
+        for args, text in ((["--json", str(tmp / "one"), "--summary", str(tmp / "one")], "--json and --summary name the same file"),
+                           (["--json", f"{project}/new", "--save-known", f"{project}/x/../new"], "--json and --save-known name the same file"),
+                           (["--json", "test_a.py/x"], "cannot write")):
+            out = subprocess.run([exe, "check", *quick, *args, *says], cwd=project, env=env, capture_output=True, text=True)
+            assert out.returncode == 2 and text in out.stderr and "Your settings" not in out.stdout, out
+        # Every run has a log of its own.
+        run(project, "check", "--countries", "CH:fr,CH:it,CH", "--only", "zone", "--lang", "python", "--logs", str(logs), *says, code=0)
+        assert {"CH.log", "CH-fr.log", "CH-it.log"} <= {p.name for p in logs.iterdir()}
+        if not mac:
+            run(project, "check", "--lang", "other", "--dates", "2030-06-15,2030-06-15@Asia/Tokyo", "--logs", str(logs), *says, code=0)
+            assert {"2030-06-15.log", "2030-06-15@Asia_Tokyo.log"} <= {p.name for p in logs.iterdir()}
+        shutil.rmtree(logs)
+        # GitHub Actions takes a line that starts with two colons for a command, also behind spaces.
+        loud = "import time; print('1..1'); print('not ok 1 - ::error::evil' if time.timezone else 'ok 1 - ::error::evil')"
+        env["GITHUB_ACTIONS"] = "true"
+        out = run(project, "check", *quick, "--", sys.executable, "-c", loud, code=1)
+        del env["GITHUB_ACTIONS"]
+        assert "::error::evil" in out and not any(line.strip().startswith("::") for line in out.splitlines()), out
         # Our own logs are no change to the project.
         (tmp / "clean.py").write_text("print('ok 1 - a')\n")
         clean = ["--only", "NP:zone", "--", sys.executable, str(tmp / "clean.py")]
