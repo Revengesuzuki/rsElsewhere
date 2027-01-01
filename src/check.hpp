@@ -86,6 +86,10 @@ struct Baseline {
 };
 
 // "a/12/b7" -> "a/#/b#"
+// How the log of a run is called, without the ending. Two runs never share one.
+std::string log_name(const Country& country);
+std::string log_name(const Day& day);
+
 std::string without_numbers(const std::string& name);
 
 // New failures in `run`: absent from the baseline and not flaky.
@@ -122,8 +126,12 @@ public:
     std::string isolate();
     // What the countries have in common in which a test fails. Tries up to `most` further countries for the language and as many for the time zone.
     std::vector<Explanation> explain(const std::vector<CountryReport>& reports, const Baseline& base, int most, const std::function<void(const Country&)>& trying);
-    // The tests that fail when only one half of a country is set, or nothing if it does not reach them.
-    std::optional<std::map<std::string, std::string>> try_half(const Country& country, Parts half, const Baseline& base);
+    struct Half {
+        std::map<std::string, std::string> failures;
+        bool complete;  // as many tests ran as at home
+    };
+    // What happens when only one half of a country is set, or nothing if it does not reach the tests.
+    std::optional<Half> try_half(const Country& country, Parts half, const Baseline& base);
     const std::filesystem::path& project() const { return copies_->root(); }
     // Build folders that are missing in the copies.
     std::vector<std::string> left_out() const { return copies_ ? copies_->left_out() : std::vector<std::string>(); }

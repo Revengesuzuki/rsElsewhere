@@ -30,6 +30,7 @@
 #include "python_script.hpp"
 #include "ruby_script.hpp"
 #include "paths.hpp"
+#include "process.hpp"
 #include "settings.hpp"
 #include "tasks.hpp"
 
@@ -7355,9 +7356,13 @@ Pinned pinned_by_files(const std::vector<std::string>& cmd, const fs::path& dir)
     // "sh -c 'cd app && npm test'" arrives as one argument, so all of it is read as one text.
     std::string text;
     for (const auto& arg : cmd) text += without_signs(arg) + " ";
-    Follower follower(dir);
-    follower.command(text, dir, "");
-    return follower.found;
+    Pinned found;
+    with_deep_stack([&] {
+        Follower follower(dir);
+        follower.command(text, dir, "");
+        found = std::move(follower.found);
+    });
+    return found;
 }
 
 }  // namespace rse

@@ -4,6 +4,7 @@
 
 #include "copies.hpp"
 #include "paths.hpp"
+#include "results.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -196,7 +197,7 @@ fs::path project_root(const fs::path& dir) {
     const fs::path home = env_or_empty("HOME");
     std::error_code ec;
     for (fs::path p = dir; p != folder_of(p) && !fs::equivalent(p, home, ec); p = folder_of(p))
-        if (fs::exists(p / ".git")) return p;
+        if (fs::exists(p / ".git", ec)) return p;
     return dir;
 }
 
@@ -385,7 +386,7 @@ Copies::Copies(const fs::path& dir, const fs::path& scratch, int count, bool cma
             if (const std::string file = detach(folder, spellings_, left_out_, cmake_again); !file.empty()) {
                 for (fs::path p = folder_of(folder / file); p != folder && cmake_build_.empty(); p = folder_of(p))
                     if (fs::exists(p / "CMakeCache.txt")) cmake_build_ = p.lexically_relative(folder / dir.lexically_relative(root_)).string();
-                problem_ = file + " contains the path of this folder, so a copy would test the original";
+                problem_ = full_name(file) + " contains the path of this folder, so a copy would test the original";
                 places_.clear();
                 return;
             }
