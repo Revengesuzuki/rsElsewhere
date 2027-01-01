@@ -1,0 +1,41 @@
+# https://github.com/Revengesuzuki/rsGuard looks for malware that is posted as a fix.
+# This file checks pull requests, reviews, releases and commit comments every three hours and after a push to main.
+name: rsGuard sweep
+on:
+  schedule:
+    - cron: '6 2-23/3 * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rsguard:
+    # two runs at once would do the same work twice
+    concurrency: rsguard-sweep
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      discussions: write
+    steps:
+      # Remembers what was read, so files are read again only after a new commit and a late run
+      # goes back to the one before it. Without the two cache steps rsGuard works too, but reads more.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - uses: Revengesuzuki/rsguard@858f15a5404d95db4a2fe42607f79498ec1b8f6d # v3.1.0
+        id: rsguard
+        with:
+          mode: protect
+          state-file: rsguard-state.json
+      - if: ${{ !cancelled() && steps.rsguard.outputs.state-changed == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-${{ github.run_id }}-${{ github.run_attempt }}

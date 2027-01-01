@@ -1,0 +1,45 @@
+# https://github.com/Revengesuzuki/rsGuard looks for malware that is posted as a fix.
+# This file checks each new post. rsguard-sweep.yml checks pull requests, reviews and commit comments.
+name: rsGuard
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  discussion:
+    types: [created, edited]
+  discussion_comment:
+    types: [created, edited]
+  release:
+    types: [published, edited]
+
+permissions: {}
+
+jobs:
+  rsguard:
+    # Posts by maintainers need no check. Releases always do.
+    if: >-
+      github.event_name == 'release' || !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'),
+      github.event.comment.author_association || github.event.issue.author_association || github.event.discussion.author_association)
+    # One run at a time in each thread, the others wait. They would overwrite each other's warning.
+    concurrency:
+      group: rsguard-thread-${{ github.event.issue.number || github.event.discussion.number || github.run_id }}
+      queue: max
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      discussions: write
+    steps:
+      # Tells when the last sweep was. After a quiet hour this run also checks the newest 20 pull requests.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rsguard-state.json
+          key: rsguard-state-none
+          restore-keys: rsguard-state-
+      - uses: Revengesuzuki/rsguard@858f15a5404d95db4a2fe42607f79498ec1b8f6d # v3.1.0
+        with:
+          mode: protect
+          state-file: rsguard-state.json
