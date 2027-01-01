@@ -334,14 +334,14 @@ std::pair<size_t, std::string> changed_files(const TreeState& before, const Tree
 
 Copies::Copies(const fs::path& dir, const fs::path& scratch, int count, bool cmake_again)
     : root_(project_root(dir)) {
-    if (within(scratch, root_)) {
+    std::error_code ec;
+    if (const fs::path real = fs::canonical(scratch, ec); within(ec ? scratch : real, root_)) {
         problem_ = "the temporary folder is inside the project";
         return;
     }
     spellings_ = {root_.string()};
     // The shell may have come here through a link.
     if (const fs::path pwd = env_or_empty("PWD"); pwd.is_absolute()) {
-        std::error_code ec;
         const std::string below = dir.string().substr(root_.string().size());
         const std::string shown = pwd.string();
         if (shown != dir.string() && fs::equivalent(pwd, dir, ec) && shown.size() > below.size() &&

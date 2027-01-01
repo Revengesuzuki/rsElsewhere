@@ -438,12 +438,35 @@ int doctor() {
     return kSame;
 }
 
+// Never over a file of somebody else. Devices, pipes and empty files have nothing to lose.
+bool can_replace(const std::string& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) == 0) return true;
+    std::string start(200, '\0');
+    std::ifstream in(file, std::ios::binary);
+    in.read(start.data(), static_cast<std::streamsize>(start.size()));
+    return start.find("\"schema_version\"") != std::string::npos && start.find("\"rselsewhere\"") != std::string::npos;
+}
+
+// A relative TMPDIR, or one with "..", does not show whether it is inside the project.
+void settle_temp_folder() {
+    for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"}) {
+        const char* value = std::getenv(name);
+        if (!value || !*value) continue;
+        const fs::path folder = value;
+        if (folder.is_absolute() && std::find(folder.begin(), folder.end(), "..") == folder.end()) continue;
+        std::error_code ec;
+        if (const fs::path real = fs::canonical(folder, ec); !ec) setenv(name, real.c_str(), 1);
+    }
+}
+
 // With "-" the report has moved to stderr, see main().
 void write_json(const std::string& file, const std::string& text) {
     if (file == "-") {
         std::fwrite(text.data(), 1, text.size(), stdout);
         return;
     }
+    if (!can_replace(file)) throw std::runtime_error(file + " appeared while the tests ran and was not written by --json, so it stays as it is");
     std::ofstream out(file, std::ios::binary);
     if (!(out << text) || !out.flush()) throw std::runtime_error("cannot write " + file);
 }
@@ -463,6 +486,8 @@ int check(const Options& options) {
         if (fs::is_directory(file, ec) || access((there ? fs::path(file) : folder_of(fs::path(file))).c_str(), W_OK) != 0)
             throw UsageError("cannot write " + file);
     }
+    if (!options.json.empty() && options.json != "-" && !can_replace(options.json))
+        throw UsageError(options.json + " was not written by --json, so it stays as it is. Delete it or choose another name");
     if (options.logs)
         if (std::error_code ec; fs::create_directories(*options.logs, ec), ec || access(options.logs->c_str(), W_OK) != 0)
             throw UsageError("cannot write to " + options.logs->string());
@@ -740,6 +765,7 @@ int main(int argc, char** argv) {
         }
         set_self_path(self_path(argv[0]));
         install_signal_handlers();
+        settle_temp_folder();
 
         Arguments a = parse(argc, argv);
         if (a.list) {
