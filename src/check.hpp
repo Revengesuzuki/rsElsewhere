@@ -7,6 +7,7 @@
 #include <chrono>
 #include <functional>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -154,7 +155,12 @@ public:
     // What the build of a JVM project does not let through.
     const Pinned& pinned() const { return pinned_; }
 
+    // Logs that were not written, because a file of that name belongs to somebody else.
+    const std::set<std::string>& unsaved_logs() const { return unsaved_logs_; }
+
 private:
+    std::mutex unsaved_;
+    std::set<std::string> unsaved_logs_;
     struct Run {
         RunResult process;
         TestResults tests;

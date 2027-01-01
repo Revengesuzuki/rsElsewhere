@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.2
+
+- Fixed: `--logs DIR` replaced a file in that folder if it had the name of a log, such as `NP.log`. It now stops before the tests start and leaves the file alone. To know its own logs, it writes their names to `.rselsewhere-logs` in the same folder. Logs of earlier versions are not on that list, so delete them once or choose another folder.
+- Fixed: `--summary FILE` added its report to any file, such as a source file of your project. It now takes only a new or empty file, an earlier report, or the summary page of GitHub Actions.
+
 ## 3.0.1
 
 - Fixed: `--json FILE` wrote over any file of that name, such as a source file of your project, and the report still said that no file was changed. It now replaces only an empty file or an earlier report and refuses any other before the tests start. `--save-known` already did so. Please update if you use `--json`.

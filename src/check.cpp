@@ -3,6 +3,7 @@
 // Additional terms: see NOTICE
 
 #include "check.hpp"
+#include "logs.hpp"
 #include "paths.hpp"
 
 #include <algorithm>
@@ -253,7 +254,10 @@ Checker::Run Checker::run(EnvChanges env, std::chrono::milliseconds timeout, con
     Run r;
     r.process = run_process(command, env, timeout, place, one_cpu);
     r.tests = collect_results(dir, since, reports, r.process.output);
-    if (options_.logs) std::ofstream(*options_.logs / (log_name + ".log"), std::ios::binary) << r.process.output;
+    if (options_.logs && !write_log(*options_.logs, log_name + ".log", r.process.output)) {
+        const std::lock_guard<std::mutex> guard(unsaved_);
+        unsaved_logs_.insert(log_name + ".log");
+    }
     return r;
 }
 
