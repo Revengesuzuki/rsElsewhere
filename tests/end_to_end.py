@@ -732,6 +732,51 @@ elif which == "check":
         del env["TMPDIR"]
         (tmp / "link").unlink()
         (project / "in").rmdir()
+        # --logs and --summary leave the files of somebody else alone, and a log that was changed since.
+        quick = ["--only", "NP:zone", "--lang", "python"]
+        says = ["--", sys.executable, "-c", "print('ok 1 - a')"]
+        logs = tmp / "logs"
+        for name in "NP.log", "baseline-1.log", "FR-explain-zone.log", ".rselsewhere-logs":
+            logs.mkdir()
+            (logs / name).write_text("mine")
+            out = subprocess.run([exe, "check", *quick, "--logs", str(logs), *says], cwd=project, env=env, capture_output=True, text=True)
+            assert {p.name: p.read_text() for p in logs.iterdir()} == {name: "mine"}, f"--logs wrote over {name}"
+            assert out.returncode == 2 and f"{name} was not written by --logs" in out.stderr and "Your settings" not in out.stdout
+            shutil.rmtree(logs)
+        logs.mkdir()
+        (logs / "np.txt").write_text("mine")
+        (logs / "app.log").write_text("mine")
+        for _ in range(2):
+            run(project, "check", *quick, "--logs", str(logs), *says, code=0)
+            assert (logs / "NP.log").read_text().startswith("ok 1") and (logs / "app.log").read_text() == (logs / "np.txt").read_text() == "mine"
+        (logs / "NP.log").write_text("noted")
+        run(project, "check", *quick, "--logs", str(logs), *says, code=2)
+        assert (logs / "NP.log").read_text() == "noted"
+        (logs / "NP.log").unlink()
+        (tmp / "far.txt").write_text("far")
+        (logs / "NP.log").symlink_to(tmp / "far.txt")
+        run(project, "check", *quick, "--logs", str(logs), *says, code=2)
+        assert (tmp / "far.txt").read_text() == "far"
+        (logs / "NP.log").unlink()
+        makes = f"import pathlib; pathlib.Path({str(logs / 'NP.log')!r}).write_text('late'); print('ok 1 - a')"
+        out = run(project, "check", *quick, "--logs", str(logs), "--", sys.executable, "-c", makes, code=0)
+        assert "NP.log was not saved" in out and (logs / "NP.log").read_text() == "late"
+        shutil.rmtree(logs)
+        (project / "price.py").write_text("PRICE = 1\n")
+        out = subprocess.run([exe, "check", *quick, "--summary", "price.py", *says], cwd=project, env=env, capture_output=True, text=True)
+        assert (project / "price.py").read_text() == "PRICE = 1\n", "--summary added to a file of the project"
+        assert out.returncode == 2 and "price.py was not written by --summary" in out.stderr and "Your settings" not in out.stdout
+        (project / "price.py").unlink()
+        page = tmp / "page.md"
+        for start, reports in ("", 1), (None, 2):
+            if start is not None: page.write_text(start)
+            run(project, "check", *quick, "--summary", str(page), *says, code=0)
+            assert page.read_text().count("### rsElsewhere") == reports
+        page.write_text("# My page\n")  # an earlier command of the same step wrote this
+        env["GITHUB_STEP_SUMMARY"] = str(page)
+        run(project, "check", *quick, "--summary", str(page), *says, code=0)
+        assert page.read_text().startswith("# My page\n### rsElsewhere")
+        del env["GITHUB_STEP_SUMMARY"]
         # Our own logs are no change to the project.
         (tmp / "clean.py").write_text("print('ok 1 - a')\n")
         clean = ["--only", "NP:zone", "--", sys.executable, str(tmp / "clean.py")]
