@@ -20,6 +20,7 @@
 #include "check.hpp"
 #include "find_command.hpp"
 #include "json.hpp"
+#include "logs.hpp"
 #include "paths.hpp"
 #include "known.hpp"
 #include "summary.hpp"
@@ -448,6 +449,17 @@ bool can_replace(const std::string& file) {
     return start.find("\"schema_version\"") != std::string::npos && start.find("\"rselsewhere\"") != std::string::npos;
 }
 
+// --summary adds to the end, but only of an earlier report or of the page that GitHub shows.
+bool can_add(const std::string& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) == 0) return true;
+    if (const char* page = std::getenv("GITHUB_STEP_SUMMARY"); page && *page && fs::equivalent(file, page, ec)) return true;
+    constexpr std::string_view title = "### rsElsewhere";
+    std::string start(title.size(), '\0');
+    std::ifstream(file, std::ios::binary).read(start.data(), static_cast<std::streamsize>(start.size()));
+    return start == title;
+}
+
 // A relative TMPDIR, or one with "..", does not show whether it is inside the project.
 void settle_temp_folder() {
     for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"}) {
@@ -488,9 +500,18 @@ int check(const Options& options) {
     }
     if (!options.json.empty() && options.json != "-" && !can_replace(options.json))
         throw UsageError(options.json + " was not written by --json, so it stays as it is. Delete it or choose another name");
-    if (options.logs)
+    if (!options.summary.empty() && !can_add(options.summary))
+        throw UsageError(options.summary + " was not written by --summary, so nothing is added to it. Choose another name");
+    if (options.logs) {
         if (std::error_code ec; fs::create_directories(*options.logs, ec), ec || access(options.logs->c_str(), W_OK) != 0)
             throw UsageError("cannot write to " + options.logs->string());
+        std::vector<std::string> names = {"baseline"};
+        for (const Country& c : all_countries()) names.push_back(c.code);
+        for (const Day& day : options.days) names.push_back(day.when());
+        names.insert(names.end(), options.places.begin(), options.places.end());
+        if (const std::string file = foreign_log(*options.logs, names); !file.empty())
+            throw UsageError(file + " was not written by --logs or was changed since, so it stays as it is. Delete it or choose another folder");
+    }
 
     const FolderLock lock(fs::current_path());
     if (lock.taken())
@@ -566,7 +587,10 @@ int check(const Options& options) {
         if (!options.json.empty())
             write_json(options.json, json_report(options, checker.language(), checker.checked(), base, reports,
                                                  checker.hidden_locales(), code, RSE_VERSION, why));
+        for (const auto& log : checker.unsaved_logs())
+            std::cout << log << " was not saved, because another file of that name is in the folder of --logs.\n";
         if (!options.summary.empty()) {
+            if (!can_add(options.summary)) throw std::runtime_error(options.summary + " appeared while the tests ran and was not written by --summary, so nothing is added to it");
             std::ofstream out(options.summary, std::ios::binary | std::ios::app);
             if (!(out << markdown_report(checker.language(), base, reports, why)) || !out.flush())
                 throw std::runtime_error("cannot write " + options.summary);
