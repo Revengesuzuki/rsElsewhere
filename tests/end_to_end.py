@@ -703,6 +703,35 @@ elif which == "check":
         for option in "--json", "--summary", "--save-known":
             out = subprocess.run([exe, "check", option, "no-such-folder/x", *cmd], cwd=project, env=env, capture_output=True, text=True)
             assert out.returncode == 2 and "cannot write" in out.stderr and "Your settings" not in out.stdout
+        # --json replaces only what it wrote itself.
+        (project / "price.py").write_text("PRICE = 1\n")
+        out = subprocess.run([exe, "check", "--json", "price.py", *cmd], cwd=project, env=env, capture_output=True, text=True)
+        assert (project / "price.py").read_text() == "PRICE = 1\n", "--json wrote over a file of the project"
+        assert out.returncode == 2 and "price.py was not written by --json" in out.stderr and "Your settings" not in out.stdout
+        (project / "price.py").unlink()
+        mine = tmp / "mine.json"
+        mine.write_text("")  # as mktemp makes it
+        for _ in range(2):
+            run(project, "check", "--only", "NP:zone", "--json", str(mine), *cmd, code=1)
+            assert json.loads(mine.read_text(encoding="utf-8"))["schema_version"] == 1
+        run(project, "check", "--only", "NP:zone", "--json", "/dev/null", *cmd, code=1)
+        # Nor does it replace a file that came while the tests ran.
+        late = tmp / "late.json"
+        makes = f"import pathlib; pathlib.Path({str(late)!r}).write_text('late'); print('ok 1 - a')"
+        run(project, "check", "--only", "NP:zone", "--lang", "python", "--json", str(late), "--", sys.executable, "-c", makes, code=5)
+        assert late.read_text() == "late"
+        # The temporary folder can be written in many ways.
+        (tmp / "other").mkdir()
+        (project / "in").mkdir()
+        (tmp / "link").symlink_to(project / "in")
+        for folder, code in (f"{project}/../other", 1), ("../other", 1), ("in", 2), (f"{project}/../link", 2), (str(tmp / "link"), 2):
+            env["TMPDIR"] = folder
+            out = subprocess.run([exe, "check", "--only", "NP:zone", *cmd], cwd=project, env=env, capture_output=True, text=True)
+            assert out.returncode == code and ("the temporary folder is inside the project" in out.stderr) == (code == 2), (folder, out)
+            assert not list((tmp / "other").iterdir()) and not list((project / "in").iterdir()), folder
+        del env["TMPDIR"]
+        (tmp / "link").unlink()
+        (project / "in").rmdir()
         # Our own logs are no change to the project.
         (tmp / "clean.py").write_text("print('ok 1 - a')\n")
         clean = ["--only", "NP:zone", "--", sys.executable, str(tmp / "clean.py")]

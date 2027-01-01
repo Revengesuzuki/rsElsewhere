@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.1
+
+- Fixed: `--json FILE` wrote over any file of that name, such as a source file of your project, and the report still said that no file was changed. It now replaces only an empty file or an earlier report and refuses any other before the tests start. `--save-known` already did so. Please update if you use `--json`.
+- Fixed: `check` refused to run if `TMPDIR` led out of the project with `..`. If `TMPDIR` was inside the project but written as a relative path or a link, it copied its own copies until the path was too long. It now says at once that the folder is inside the project.
+
 ## 3.0.0
 
 - New: `--explain` says what the countries have in common in which a test fails, such as a decimal mark that is not a dot, a clock behind UTC, or an offset that is not a whole number of hours. It tries further countries until one explanation is left, at most 10 for the language and 10 for the time zone, and lists the lines of your code that depend on such a thing. The answer is also in the [JSON report](docs/json.md) and in the job summary of GitHub Actions. Until now the report said only `language` or `time zone`, and finding the rest was up to you. [More about it](README.md#why-it-fails).

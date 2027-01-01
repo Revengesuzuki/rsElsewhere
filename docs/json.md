@@ -1,6 +1,6 @@
 # The JSON report
 
-`rselsewhere --json FILE -- <test command>` writes one object. With `-` it goes to standard output and the readable report moves to standard error. Nothing is written after wrong usage (exit code 2), an internal error (5) or Ctrl-C (130).
+`rselsewhere --json FILE -- <test command>` writes one object. With `-` it goes to standard output and the readable report moves to standard error. A file that is already there is replaced only if it is empty or an earlier report; otherwise rsElsewhere stops before the tests. Nothing is written after wrong usage (exit code 2), an internal error (5) or Ctrl-C (130).
 
 | Field | Type | Meaning |
 |---|---|---|
