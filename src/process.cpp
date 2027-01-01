@@ -9,11 +9,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <poll.h>
+#include <pthread.h>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -187,6 +189,30 @@ std::string env_or_empty(const char* name) {
     return v ? v : "";
 }
 
+void with_deep_stack(const std::function<void()>& work) {
+    struct Job {
+        const std::function<void()>& work;
+        std::exception_ptr error;
+    } job{work, nullptr};
+    auto start = [](void* given) -> void* {
+        auto& job = *static_cast<Job*>(given);
+        try {
+            job.work();
+        } catch (...) {
+            job.error = std::current_exception();
+        }
+        return nullptr;
+    };
+    pthread_t thread;
+    pthread_attr_t attributes;
+    pthread_attr_init(&attributes);
+    const bool started = pthread_attr_setstacksize(&attributes, size_t{512} << 20) == 0 && pthread_create(&thread, &attributes, start, &job) == 0;
+    pthread_attr_destroy(&attributes);
+    if (!started) return work();  // not enough address space, so the usual stack has to do
+    pthread_join(thread, nullptr);
+    if (job.error) std::rethrow_exception(job.error);
+}
+
 void set_usual_place(const Place* place) { g_usual_place = place; }
 
 void install_signal_handlers() {
@@ -288,6 +314,7 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
     char buf[65536];
     int status = 0;
     bool exited = false, eof = false;
+    size_t after = 0;  // bytes read since the command ended
     int signals = 0;
     clock::time_point next_signal{};
     std::map<pid_t, long long> started;  // by the command, some of it perhaps in a session of its own
@@ -302,6 +329,8 @@ RunResult run_process(const std::vector<std::string>& argv, const EnvChanges& en
         if (ready > 0) {
             ssize_t n = read(out[0], buf, sizeof buf);
             if (n > 0) result.output.append(buf, static_cast<size_t>(n));
+            // What the command wrote still fits into the pipe. More comes from a program that it left behind.
+            if (exited && n > 0 && (after += static_cast<size_t>(n)) > (size_t{1} << 20)) break;
             // The start and the end say the most. Without a limit, a test that prints forever would take all memory.
             if (result.output.size() > kMostOutput) result.cut = true, result.output.erase(kMostOutput / 4, kMostOutput / 4);
             else if (n == 0) eof = true;

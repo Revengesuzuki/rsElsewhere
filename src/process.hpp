@@ -5,6 +5,7 @@
 #pragma once
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -81,5 +82,9 @@ private:
 };
 
 std::string env_or_empty(const char* name);
+
+// Calls this on a thread with a stack of 512 MB, of which only what is used takes memory. For reading code of others,
+// which can be nested as deep as it likes.
+void with_deep_stack(const std::function<void()>& work);
 
 }  // namespace rse

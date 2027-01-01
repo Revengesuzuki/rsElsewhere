@@ -159,7 +159,7 @@ Before adding these I tried eight such changes by hand on about 50 open-source p
 ```yaml
 - uses: actions/checkout@v6
 # set up your language and install what the tests need, as usual
-- uses: Revengesuzuki/rsElsewhere@v3.0.2
+- uses: Revengesuzuki/rsElsewhere@v3.1.0
   with:
     command: npm test
 ```
@@ -174,16 +174,16 @@ It runs on Linux and macOS. For x86_64 Linux with glibc 2.17 or newer (tried on 
 
 ```sh
 url=https://github.com/Revengesuzuki/rsElsewhere/releases/latest/download
-curl -fLO $url/rselsewhere-3.0.2-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
+curl -fLO $url/rselsewhere-3.1.0-linux-x86_64.tar.gz -O $url/SHA256SUMS.txt
 sha256sum -c SHA256SUMS.txt
-tar xzf rselsewhere-3.0.2-linux-x86_64.tar.gz
-sudo install rselsewhere-3.0.2-linux-x86_64/rselsewhere /usr/local/bin/
+tar xzf rselsewhere-3.1.0-linux-x86_64.tar.gz
+sudo install rselsewhere-3.1.0-linux-x86_64/rselsewhere /usr/local/bin/
 ```
 
 GitHub Actions builds the archive from the tagged commit and signs a record of that. With the GitHub CLI you can check it:
 
 ```sh
-gh attestation verify rselsewhere-3.0.2-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
+gh attestation verify rselsewhere-3.1.0-linux-x86_64.tar.gz --repo Revengesuzuki/rsElsewhere
 ```
 
 On macOS, Alpine and other processors, build it. You need CMake 3.20 and a C++20 compiler.
@@ -403,6 +403,8 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 - Tests are recognised by name. If a name contains a date or a number that is printed differently abroad, the `cause` can be wrong, and a test that already fails at home shows up again.
 - Go says how many tests ran only with `-v` or `-json`. Without them, a test that is skipped in one country goes unnoticed.
 - There is no Windows version.
+- `--explain` takes a failure that comes and goes for one of the country until it has looked for the reason, so such a test can cost up to 20 test runs.
+- If a file of your project is nested some 10,000 levels deep, which only a generated file is, looking for a `TZ` in it can take a long time.
 - Java does not take its temporary folder from the environment, so `temp-with-space` is `NOT APPLIED` to Java, Kotlin and Scala. The same goes for tests that write no temporary files.
 - A statically linked test program does not see another date. The report then says `NOT APPLIED`.
 - In C, `nftw()` and `fts_read()` still report the real time of a file on another date.
@@ -414,7 +416,7 @@ The text on the screen, the Markdown summary, the output of `rselsewhere doctor`
 
 </details>
 
-Plans for later versions are in the [roadmap](ROADMAP.md), and past changes in the [changelog](CHANGELOG.md).
+No new features are planned. What was measured and left out is in the [roadmap](ROADMAP.md), and past changes in the [changelog](CHANGELOG.md).
 
 ## License
 

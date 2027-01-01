@@ -81,6 +81,17 @@ std::string cause_of(bool with_language, bool with_zone) {
 
 const std::string kCommandItself = "(the command itself)", kMoreFailed = "(more failed tests than at home)";
 
+std::string log_name(const Country& country) {
+    const auto standard = find_country(country.code);
+    return standard && standard->language != country.language ? country.code + "-" + country.language : country.code;
+}
+
+std::string log_name(const Day& day) {
+    std::string name = day.spec();
+    std::replace(name.begin(), name.end(), '/', '_');
+    return name;
+}
+
 std::string without_numbers(const std::string& name) {
     std::string out;
     for (char c : name) {
@@ -465,7 +476,7 @@ std::vector<std::optional<CountryReport>> Checker::check_in_copies(const Baselin
         for (size_t i; (i = next++) < countries.size() && !interrupted();) {
             if (!reports[i]) {
                 try {
-                    runs[i] = run(envs[i], limit(base), countries[i].code, copy);
+                    runs[i] = run(envs[i], limit(base), log_name(countries[i]), copy);
                 } catch (const std::exception&) {
                     // Left empty, so it runs again alone.
                 }
@@ -539,7 +550,7 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
     report.reason = dates_unsupported(language_);
     if (report.reason.empty() && !day.zone.empty() && !pinned_.zone.empty()) report.reason = pinned_.zone + " fixes the time zone of the tests";
     std::map<std::string, std::string> found;
-    if (report.reason.empty()) found = failures(run_on(day, base, day.when(), report.reason), base, &report);
+    if (report.reason.empty()) found = failures(run_on(day, base, log_name(day), report.reason), base, &report);
     if (interrupted()) return report;
     if (!report.reason.empty()) {
         report.outcome = Outcome::not_applied;
@@ -558,9 +569,9 @@ CountryReport Checker::check(const Day& day, const Baseline& base) {
         std::string why;
         if (!day.zone.empty())
             with_zone = failures(run(settings_env(language_, Country{"date", "", "", day.zone}, {false, true}, locales_),
-                                     limit(base), day.when() + "-zone"), base, nullptr);
+                                     limit(base), log_name(day) + "-zone"), base, nullptr);
         if (!interrupted()) {
-            const Run r = run_on(ordinary, base, day.when() + "-ordinary", why);
+            const Run r = run_on(ordinary, base, log_name(day) + "-ordinary", why);
             if (why.empty()) on_ordinary = failures(r, base, nullptr);
         }
         if (interrupted() || !why.empty()) return add_differences(report, found, [](const std::string&) { return ""; });
@@ -657,7 +668,7 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
 
     bool reused = false;
     auto fails_with = [&](Parts parts, const std::string& suffix) {
-        const Run r = run(settings_env(language_, country, parts, locales_), limit(base), country.code + suffix);
+        const Run r = run(settings_env(language_, country, parts, locales_), limit(base), log_name(country) + suffix);
         reused |= reused_results(r.process.output);
         return failures(r, base, suffix.empty() ? &report : nullptr);
     };
@@ -706,16 +717,14 @@ CountryReport Checker::check(const Country& country, const Baseline& base) {
     return report;
 }
 
-std::optional<std::map<std::string, std::string>> Checker::try_half(const Country& country, Parts half, const Baseline& base) {
+std::optional<Checker::Half> Checker::try_half(const Country& country, Parts half, const Baseline& base) {
     const EnvChanges env = settings_env(language_, country, half, locales_);
     if (!unreached(country, env, half).empty()) return std::nullopt;
-    const Run r = run(env, limit(base), country.code + (half.language ? "-explain-language" : "-explain-zone"));
+    const Run r = run(env, limit(base), log_name(country) + (half.language ? "-explain-language" : "-explain-zone"));
     if (interrupted() || reused_results(r.process.output) || r.process.cut) return std::nullopt;
     CountryReport report;
     auto found = failures(r, base, &report);
-    // Fewer tests than at home: those that are missing neither failed nor passed.
-    if (!report.missing.empty()) return std::nullopt;
-    return found;
+    return Half{std::move(found), report.missing.empty()};
 }
 
 std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& reports, const Baseline& base, int most, const std::function<void(const Country&)>& trying) {
@@ -739,13 +748,14 @@ std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& repo
         std::map<std::string, size_t> places;
         for (size_t i = 0; i < countries.size(); ++i) places[countries[i].code] = i;
         for (const auto& r : reports) {
-            if (r.day || !r.place.empty() || (r.outcome != Outcome::same && r.outcome != Outcome::differs) || !r.missing.empty()) continue;
+            if (r.day || !r.place.empty() || (r.outcome != Outcome::same && r.outcome != Outcome::differs)) continue;
             const size_t at = places.at(r.country.code);
             if (language && countries[at].language != r.country.language) continue;  // one of the other languages of a country
             search.leave_out(at);
             for (const auto& [test, detail] : tests) {
                 const auto d = std::find_if(r.differences.begin(), r.differences.end(), [&, name = test](const auto& one) { return one.test == name; });
-                if (d == r.differences.end()) search.saw(test, at, false);
+                // Fewer tests than at home: those that are missing neither failed nor passed.
+                if (d == r.differences.end()) { if (r.missing.empty()) search.saw(test, at, false); }
                 else if (d->cause == cause || d->cause == either) search.saw(test, at, true);
                 else if (d->cause == cause_of(!language, language)) search.saw(test, at, false);  // the other half did it
             }
@@ -756,12 +766,13 @@ std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& repo
             search.leave_out(*next);
             trying(countries[*next]);
             const auto found = try_half(countries[*next], {language, !language}, base);
-            if (!found) {
+            if (!found || (!found->complete && found->failures.empty())) {
                 ++missed;
                 continue;
             }
             ++runs;
-            for (const auto& [test, detail] : tests) search.saw(test, *next, found->count(test) > 0);
+            for (const auto& [test, detail] : tests) 
+                if (const bool failed = found->failures.count(test) > 0; failed || found->complete) search.saw(test, *next, failed);
         }
         if (interrupted()) return out;
 
@@ -775,7 +786,7 @@ std::vector<Explanation> Checker::explain(const std::vector<CountryReport>& repo
             const auto found = try_half(countries[country], {language, !language}, base);
             if (interrupted()) return out;
             for (const auto& name : names)
-                if (found && !found->count(name)) chance.insert(name);
+                if (found && found->complete && !found->failures.count(name)) chance.insert(name);
         }
         const auto answer_for = [&](const std::string& test) {
             auto answer = search.answer(test);

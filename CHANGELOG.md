@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.1.0
+
+This version only fixes defects.
+
+- Fixed: `--explain` said that too few tests ran to compare a country, although the test had failed there, if other tests were missing. A failure now always counts. Only a test that is missing is left out.
+- Fixed: two runs could share one log in the folder of `--logs`, and the second replaced the first. This happened with two languages of one country, as in `CH:fr,CH:it`, and with one date in two time zones. Those logs are now called `CH-fr.log` and `2030-06-15@Asia_Tokyo.log`.
+- Fixed: `--json`, `--summary` and `--save-known` with the same file, or with a file as their folder, were noticed only after all tests had run. Now they are refused at the start.
+- Fixed: in a step of GitHub Actions that runs `rselsewhere` itself, a test name that starts with `::` was taken for a command. The report now puts a backslash in front of it. The action was not affected.
+- Fixed: rsElsewhere could crash on a file of the project whose code is nested thousands of levels deep.
+
 ## 3.0.2
 
 - Fixed: `--logs DIR` replaced a file in that folder if it had the name of a log, such as `NP.log`. It now stops before the tests start and leaves the file alone. To know its own logs, it writes their names to `.rselsewhere-logs` in the same folder. Logs of earlier versions are not on that list, so delete them once or choose another folder.

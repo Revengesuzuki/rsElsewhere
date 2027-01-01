@@ -323,6 +323,11 @@ std::string listed(const std::vector<std::string>& codes) {
     return out + (codes.size() > 12 ? " and " + std::to_string(codes.size() - 12) + " more" : "");
 }
 
+// GitHub Actions takes a line that starts with two colons for a command, also behind spaces. Names come from the project.
+std::string harmless(const std::string& line) {
+    return line.rfind("::", 0) == 0 && !env_or_empty("GITHUB_ACTIONS").empty() ? "\\" + line : line;
+}
+
 void print_explanations(const std::vector<Explanation>& all, const Style& style) {
     for (const Explanation& e : all) {
         std::cout << "\n" << (e.tests.size() == 1 ? "1 test fails" : std::to_string(e.tests.size()) + " tests fail");
@@ -330,7 +335,7 @@ void print_explanations(const std::vector<Explanation>& all, const Style& style)
         if (e.by_chance) {
             std::cout << " in one country only, and passed there on another try. That looks like chance, not like the " << part << ".\n";
         } else if (e.fails_in.empty()) {
-            std::cout << " because of the " << part << ", but too few tests ran there to compare it with other countries.\n";
+            std::cout << " because of the " << part << ", but it could not be compared with other countries.\n";
         } else if (e.where.empty()) {
             std::cout << " because of the " << part << ", but nothing that I know of sets these countries apart.\n";
         } else if (e.where.size() > 4) {
@@ -341,12 +346,12 @@ void print_explanations(const std::vector<Explanation>& all, const Style& style)
         }
         if (!e.fails_in.empty()) std::cout << style.dim("  Fails in " + std::to_string(e.fails_in.size()) + ": " + listed(e.fails_in) + "\n  Passes in " + std::to_string(e.passes_in.size()) + (e.passes_in.empty() ? "" : ": " + listed(e.passes_in))) << "\n";
         if (!e.example.empty()) std::cout << "  " << e.example << ".\n";
-        for (size_t i = 0; i < std::min<size_t>(e.tests.size(), 10); ++i) std::cout << "    " << one_line(e.tests[i]) << "\n";
+        for (size_t i = 0; i < std::min<size_t>(e.tests.size(), 10); ++i) std::cout << "    " << harmless(one_line(e.tests[i])) << "\n";
         if (e.tests.size() > 10) std::cout << "    and " << e.tests.size() - 10 << " more\n";
         if (e.places.empty()) continue;
         std::cout << "  Lines that depend on it" << (e.places[0].test ? ", all in tests" : "") << ":\n";
         for (size_t i = 0; i < std::min<size_t>(e.places.size(), 6); ++i)
-            std::cout << "    " << one_line(e.places[i].file) << ":" << e.places[i].line << "  " << style.dim(one_line(e.places[i].text).substr(0, 100)) << "\n";
+            std::cout << "    " << harmless(one_line(e.places[i].file)) << ":" << e.places[i].line << "  " << style.dim(one_line(e.places[i].text).substr(0, 100)) << "\n";
         if (e.places.size() > 6) std::cout << "    and " << (e.places.size() >= 200 ? "many" : std::to_string(e.places.size() - 6)) << " more\n";
     }
 }
@@ -360,8 +365,8 @@ void print_differences(const CountryReport& r, const Options& options, const Sty
         const size_t shown = r.day && cause == "time zone" ? 3 : 10;
         if (!cause.empty()) std::cout << "  cause: " << cause << "\n";
         for (size_t i = 0; i < std::min(tests.size(), shown); ++i) {
-            std::cout << "    " << one_line(tests[i]->test) << "\n";
-            if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(tests[i]->detail) << "\n";
+            std::cout << "    " << harmless(one_line(tests[i]->test)) << "\n";
+            if (!tests[i]->detail.empty()) std::cout << "      " << style.dim(harmless(tests[i]->detail)) << "\n";
         }
         if (tests.size() > shown) std::cout << "    and " << tests.size() - shown << " more\n";
 
@@ -491,11 +496,16 @@ int check(const Options& options) {
     if (std::string problem = container_problem(options.command); !problem.empty()) throw UsageError(problem);
 
     // Now, and not after the last test.
+    const std::pair<const char*, std::string> written[] = {{"--json", options.json}, {"--summary", options.summary}, {"--save-known", options.save_known}};
+    for (size_t i = 0; i < 3; ++i)
+        for (size_t k = i + 1; k < 3; ++k)
+            if (const auto &a = written[i].second, &b = written[k].second; !a.empty() && a != "-" && !b.empty() && fs::path(a).lexically_normal() == fs::path(b).lexically_normal())
+                throw UsageError(std::string(written[i].first) + " and " + written[k].first + " name the same file");
     for (const std::string& file : {options.json, options.summary, options.save_known}) {
         if (file.empty() || file == "-") continue;
         std::error_code ec;
         const bool there = fs::exists(file, ec);
-        if (fs::is_directory(file, ec) || access((there ? fs::path(file) : folder_of(fs::path(file))).c_str(), W_OK) != 0)
+        if (fs::is_directory(file, ec) || (!there && !fs::is_directory(folder_of(fs::path(file)), ec)) || access((there ? fs::path(file) : folder_of(fs::path(file))).c_str(), W_OK) != 0)
             throw UsageError("cannot write " + file);
     }
     if (!options.json.empty() && options.json != "-" && !can_replace(options.json))
@@ -507,7 +517,7 @@ int check(const Options& options) {
             throw UsageError("cannot write to " + options.logs->string());
         std::vector<std::string> names = {"baseline"};
         for (const Country& c : all_countries()) names.push_back(c.code);
-        for (const Day& day : options.days) names.push_back(day.when());
+        for (const Day& day : options.days) names.push_back(log_name(day));
         names.insert(names.end(), options.places.begin(), options.places.end());
         if (const std::string file = foreign_log(*options.logs, names); !file.empty())
             throw UsageError(file + " was not written by --logs or was changed since, so it stays as it is. Delete it or choose another folder");
@@ -552,16 +562,16 @@ int check(const Options& options) {
         std::cout << style.dim("The tests run in a copy of " + checker.project().string()) << "\n";
         if (const auto names = checker.left_out(); !names.empty())
             std::cout << style.dim("Not copied, because your build tool makes " + std::string(names.size() == 1 ? "it" : "them") +
-                                   " again: " + names[0] + (names.size() == 1 ? "" : " and " + std::to_string(names.size() - 1) + " more")) << "\n";
+                                   " again: " + full_name(names[0]) + (names.size() == 1 ? "" : " and " + std::to_string(names.size() - 1) + " more")) << "\n";
         if (const std::string env = checker.way_back(); !env.empty())
-            std::cout << "The project is installed in " << env << " with a link to its folder,\nso the tests may use the original files and not the copy.\n";
+            std::cout << "The project is installed in " << full_name(env) << " with a link to its folder,\nso the tests may use the original files and not the copy.\n";
     }
     auto untouched = [&] {
         if (!options.in_copy) return;
         const auto [count, name] = changed_files(before, project_files());
         if (count)
-            std::cout << style.red((count == 1 ? "1 file in your project changed meanwhile: " + name + "."
-                                               : std::to_string(count) + " files in your project changed meanwhile, " + name + " among them."))
+            std::cout << style.red((count == 1 ? "1 file in your project changed meanwhile: " + full_name(name) + "."
+                                               : std::to_string(count) + " files in your project changed meanwhile, " + full_name(name) + " among them."))
                       << style.dim(" If that was not you, a test wrote there by another way.") << "\n";
         else std::cout << style.dim("No file in your project was changed.") << "\n";
     };
@@ -611,7 +621,7 @@ int check(const Options& options) {
     size_t shown = 0;
     for (const auto& [test, detail] : base.failures) {
         if (shown++ == 5) break;
-        std::cout << style.dim("    " + one_line(test)) << "\n";
+        std::cout << style.dim("    " + harmless(one_line(test))) << "\n";
     }
     if (base.failures.size() > 5) std::cout << style.dim("    and " + std::to_string(base.failures.size() - 5) + " more") << "\n";
     if (!base.named) std::cout << style.dim("  No test names found in the output, so only exit codes are compared.") << "\n";
@@ -626,12 +636,12 @@ int check(const Options& options) {
     for (const auto& [file, part, wanted] : {std::tuple(checker.pinned().language, "language", abroad && options.parts.language),
                                              std::tuple(checker.pinned().zone, "time zone", options.parts.zone)})
         if (wanted && !file.empty())
-            std::cout << style.dim("  " + file + " fixes the " + part + ", so it does not count as checked.") << "\n";
+            std::cout << style.dim("  " + full_name(file) + " fixes the " + part + ", so it does not count as checked.") << "\n";
     if (!base.own_zone.empty()) {
         std::cout << style.dim("  " + std::to_string(base.own_zone.size()) + " of " + std::to_string(base.test_files) + " test files " + (base.own_zone.size() == 1 ? "sets" : "set") +
                                " a time zone, so tests in there did not see ours:") << "\n";
         const size_t most = base.own_zone.size() > 6 ? 5 : base.own_zone.size();
-        for (size_t i = 0; i < most; ++i) std::cout << style.dim("    " + base.own_zone[i]) << "\n";
+        for (size_t i = 0; i < most; ++i) std::cout << style.dim("    " + harmless(full_name(base.own_zone[i]))) << "\n";
         if (most < base.own_zone.size()) std::cout << style.dim("    and " + std::to_string(base.own_zone.size() - most) + " more") << "\n";
     }
     if (checker.language() == Language::other)
@@ -706,7 +716,7 @@ int check(const Options& options) {
                 ++skipped;
                 no_locale += r.reason.rfind("this system has no", 0) == 0;
                 if (const std::string reason = without_locale(r.reason, r.country); reason != last_reason) {
-                    std::cout << "NOT APPLIED  " << style.dim(r.reason) << "\n";
+                    std::cout << "NOT APPLIED  " << style.dim(full_name(r.reason)) << "\n";
                     last_reason = reason;
                 } else {
                     std::cout << "NOT APPLIED  " << style.dim("for the same reason") << "\n";
